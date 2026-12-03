@@ -622,7 +622,7 @@ func (g *guiApp) layoutDoc(gtx layout.Context, r image.Rectangle) {
 	// The scroll bar: it can be dragged, and a press on its track jumps.
 	if h, y, ok := dv.thumb(gtx); ok {
 		col := color.NRGBA{A: 70}
-		if g.th.Name == "dark" {
+		if g.th.Dark {
 			col = color.NRGBA{R: 255, G: 255, B: 255, A: 70}
 		}
 		if dv.dragBar {
@@ -809,7 +809,7 @@ func openInBrowser(dest string) {
 func (g *guiApp) drawMarkdown(gtx layout.Context, local image.Rectangle, origin image.Point) {
 	dv := g.doc
 	dv.links = dv.links[:0] // docInput already used the previous frame's
-	dark := g.th.Name == "dark"
+	dark := g.th.Dark
 	pal := func(c color.NRGBA) color.NRGBA { return docPalette(c, dark) }
 	paint.FillShape(gtx.Ops, pal(mdPage), clip.Rect(local).Op())
 	px := float32(gtx.Dp(docBodyDp)) * dv.zoom
@@ -899,7 +899,7 @@ func (g *guiApp) drawMarkdown(gtx layout.Context, local image.Rectangle, origin 
 func (g *guiApp) drawPDF(gtx layout.Context, local image.Rectangle) {
 	dv := g.doc
 	desk := docDeskBg
-	if g.th.Name == "dark" {
+	if g.th.Dark {
 		desk = color.NRGBA{R: 38, G: 42, B: 48, A: 255}
 	}
 	paint.FillShape(gtx.Ops, desk, clip.Rect(local).Op())

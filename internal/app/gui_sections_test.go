@@ -82,7 +82,7 @@ func TestGUISidebarGroupsByState(t *testing.T) {
 			heads = append(heads, r.label)
 		}
 	}
-	if len(heads) != 3 || heads[0] != "Unread" || heads[1] != "Working" || heads[2] != "Idle" {
+	if len(heads) != 3 || heads[0] != "Done" || heads[1] != "Working" || heads[2] != "Idle" {
 		t.Fatalf("state headings = %v", heads)
 	}
 }

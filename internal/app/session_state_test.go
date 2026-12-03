@@ -36,7 +36,7 @@ func TestSessionPhaseWireValues(t *testing.T) {
 			t.Errorf("%d: %q, want %q", p, p.String(), want)
 		}
 	}
-	if stateUnread.Label() != "Unread" || stateWorking.Label() != "Working" || stateIdle.Label() != "Idle" {
+	if stateUnread.Label() != "Done" || stateWorking.Label() != "Working" || stateIdle.Label() != "Idle" {
 		t.Error("sidebar headings changed")
 	}
 }

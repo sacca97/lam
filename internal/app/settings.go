@@ -35,7 +35,7 @@ type uiSettings struct {
 	UI                string   `json:"ui,omitempty"`                // "tui" makes lam ssh use the terminal interface instead of the window
 	TailscaleAutoUp   bool     `json:"tailscaleAutoUp,omitempty"`   // turn Tailscale on without asking before reaching a tailnet host
 	TailnetHosts      []string `json:"tailnetHosts,omitempty"`      // hosts seen as machines of the tailnet
-	GUITheme          string   `json:"guiTheme,omitempty"`          // "dark" (default) or "light"
+	GUITheme          string   `json:"guiTheme,omitempty"`          // "dark" (default), "light", "catppuccin", "gruvbox", "nord" or "dracula"
 	GUISidebarWidth   float32  `json:"guiSidebarWidth,omitempty"`   // lam-gui sidebar width in dp; 0 keeps the default
 }
 

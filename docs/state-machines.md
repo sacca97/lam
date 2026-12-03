@@ -19,12 +19,14 @@ the notifier and the footer count read `Activity` through the same named
 constants (`activityActive`, `activityQuiet`) rather than `Phase`.
 
 ```
-Working ──finishes, nobody looking──▶ Unread ──selected / attached──▶ Idle
-Idle ──works again──▶ Working            Unread wins over Working
+Working ──finishes, nobody looking──▶ Done ──selected / attached──▶ Idle
+Idle ──works again──▶ Working            Done wins over Working
 ```
 
 `lam ls --json` and `lam ps --json` carry it as `"state": "working" | "unread" | "idle"`
-next to the older `activity` and `unread` fields, which are unchanged. Agents
+next to the older `activity` and `unread` fields, which are unchanged. The
+window labels the unread phase "Done" (`Label`); the machine-readable name
+stays `"unread"` (`String`). Agents
 should read `state`.
 
 ### Document tab (`doc_state.go`)

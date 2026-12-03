@@ -39,7 +39,7 @@ func (g *guiApp) styleWindow() {
 		return
 	}
 	dark := C.int(1)
-	if g.th.Name == "light" {
+	if !g.th.Dark {
 		dark = 0
 	}
 	C.lamStyleWindow(C.uintptr_t(g.nsView), dark)

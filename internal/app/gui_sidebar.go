@@ -72,7 +72,7 @@ func (g *guiApp) statusOf(s sessionInfo, now time.Time) (status string, col colo
 	}
 	switch {
 	case s.Unread:
-		return "unread", g.th.Unread, age
+		return "done", g.th.Unread, age
 	case s.Working():
 		return "working", g.th.Accent, age
 	}
@@ -224,22 +224,36 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 	}) {
 		g.hideSide = true
 	}
-	active, idle := 0, 0
+	// The sessions of every machine by state, in the words of the headings:
+	// what is working, what is done and waiting for you, what is idle.
+	var counts [len(sessionPhaseNames)]int
 	for _, s := range g.allSessions() {
-		switch {
-		case s.Shell:
-		case s.Working():
-			active++
-		default:
-			idle++
+		if !s.Shell {
+			counts[s.Phase()]++
 		}
 	}
 	x := pad + gtx.Dp(4)
-	dot := image.Pt(x+gtx.Dp(3), fcy)
-	paint.FillShape(gtx.Ops, g.th.Accent, clip.Ellipse{Min: dot.Sub(image.Pt(gtx.Dp(3), gtx.Dp(3))), Max: dot.Add(image.Pt(gtx.Dp(3), gtx.Dp(3)))}.Op(gtx.Ops))
-	x += gtx.Dp(12)
-	x += g.drawTextMid(gtx, image.Pt(x, fcy), g.th.TinySize, font.Normal, g.th.TextDim, fmt.Sprintf("%d active", active), 1<<20)
-	g.drawTextMid(gtx, image.Pt(x, fcy), g.th.TinySize, font.Normal, g.th.TextFaint, fmt.Sprintf("  ·  %d idle", idle), 1<<20)
+	for _, st := range []sessionPhase{stateWorking, stateUnread, stateIdle} {
+		if counts[st] == 0 && st != stateWorking {
+			continue
+		}
+		col, textCol := g.th.Idle, g.th.TextFaint
+		switch st {
+		case stateWorking:
+			col, textCol = g.th.Accent, g.th.TextDim
+		case stateUnread:
+			col, textCol = g.th.Unread, g.th.TextDim
+		}
+		text := fmt.Sprintf("%d %s", counts[st], strings.ToLower(st.Label()))
+		_, tw, _ := g.shape(gtx, g.th.TinySize, font.Normal, text, 1<<20)
+		if x+gtx.Dp(11)+tw > tr.Min.X-gtx.Dp(6) {
+			break // a narrow sidebar keeps what fits, working and done first
+		}
+		dot := image.Pt(x+gtx.Dp(3), fcy)
+		paint.FillShape(gtx.Ops, col, clip.Ellipse{Min: dot.Sub(image.Pt(gtx.Dp(3), gtx.Dp(3))), Max: dot.Add(image.Pt(gtx.Dp(3), gtx.Dp(3)))}.Op(gtx.Ops))
+		x += gtx.Dp(11)
+		x += g.drawTextMid(gtx, image.Pt(x, fcy), g.th.TinySize, font.Normal, textCol, text, 1<<20) + gtx.Dp(12)
+	}
 	// A newer release: a quiet button before the icons.
 	if tag, ok := g.upd.available(); ok {
 		chip := image.Pt(tr.Min.X-gtx.Dp(8), fcy)
@@ -490,10 +504,8 @@ func (g *guiApp) layoutStateHead(gtx layout.Context, r guiRow, pad int) layout.D
 	case stateWorking:
 		col = g.th.Accent
 	}
+	// The rows carry the dots; the heading is the state's name in its colour.
 	x := pad + gtx.Dp(6)
-	dot := image.Pt(x+gtx.Dp(3), cy)
-	paint.FillShape(gtx.Ops, col, clip.Ellipse{Min: dot.Sub(image.Pt(gtx.Dp(3), gtx.Dp(3))), Max: dot.Add(image.Pt(gtx.Dp(3), gtx.Dp(3)))}.Op(gtx.Ops))
-	x += gtx.Dp(14)
 	x += g.drawTextMid(gtx, image.Pt(x, cy), g.th.TinySize, font.Bold, col, strings.ToUpper(r.label), w) + gtx.Dp(8)
 	count := fmt.Sprint(r.count)
 	_, cw, _ := g.shape(gtx, g.th.TinySize, font.Normal, count, 1<<20)
@@ -503,37 +515,6 @@ func (g *guiApp) layoutStateHead(gtx layout.Context, r guiRow, pad int) layout.D
 		paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect{Min: image.Pt(x, cy), Max: image.Pt(end, cy+max(1, gtx.Dp(1)))}.Op())
 	}
 	return layout.Dimensions{Size: image.Pt(w, gap+h)}
-}
-
-// agentBadge draws the small square that says which program a session runs.
-func (g *guiApp) agentBadge(gtx layout.Context, r image.Rectangle, s sessionInfo) {
-	letter, tint := "?", g.th.TextDim
-	switch providerName(s) {
-	case "Claude Code":
-		letter, tint = "C", color.NRGBA{R: 0xd9, G: 0x77, B: 0x57, A: 0xff}
-	case "Codex":
-		letter, tint = "X", color.NRGBA{R: 0x7a, G: 0xa2, B: 0xf7, A: 0xff}
-	case "opencode":
-		letter, tint = "O", color.NRGBA{R: 0x7d, G: 0xd3, B: 0xc0, A: 0xff}
-	case "pi":
-		letter, tint = "π", color.NRGBA{R: 0xc3, G: 0xa6, B: 0xff, A: 0xff}
-	case "Oh My Pi":
-		letter, tint = "Ω", color.NRGBA{R: 0xe0, G: 0xa3, B: 0xff, A: 0xff}
-	case "Antigravity":
-		letter, tint = "A", color.NRGBA{R: 0xf2, G: 0xc4, B: 0x6d, A: 0xff}
-	case "Gemini":
-		letter, tint = "G", color.NRGBA{R: 0x8a, G: 0xb4, B: 0xf8, A: 0xff}
-	case "Shell":
-		letter = "$"
-	default:
-		if name := providerName(s); name != "" {
-			letter = strings.ToUpper(string([]rune(name)[:1]))
-		}
-	}
-	bg := tint
-	bg.A = 0x2a
-	paint.FillShape(gtx.Ops, bg, clip.UniformRRect(r, gtx.Dp(6)).Op(gtx.Ops))
-	g.drawTextCentered(gtx, r, g.th.TinySize, font.Bold, tint, letter)
 }
 
 func (g *guiApp) layoutEmptyList(gtx layout.Context, listErr string, pad int) {
@@ -740,20 +721,16 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time)
 			paint.FillShape(gtx.Ops, g.th.Selected, rr.Op(gtx.Ops))
 		case hovered || menuOpen:
 			paint.FillShape(gtx.Ops, g.th.Hover, rr.Op(gtx.Ops))
-		case s.Unread: // waiting for you: a faint wash of the unread colour
-			wash := g.th.Unread
-			wash.A = 22
-			paint.FillShape(gtx.Ops, wash, rr.Op(gtx.Ops))
 		}
 		pointer.CursorPointer.Add(gtx.Ops)
 		return layout.Dimensions{Size: image.Pt(w, itemH)}
 	})
 
-	// One line: who it is, its name and where it is, then how long and its dot.
+	// One line, one signal: its state, its name and where it is, then how long
+	// it has been in that state. The program is in the tooltip.
 	cy := itemH / 2
-	badge := image.Rect(inner.Min.X+gtx.Dp(8), cy-gtx.Dp(10), inner.Min.X+gtx.Dp(28), cy+gtx.Dp(10))
-	g.agentBadge(gtx, badge, s)
-	x := badge.Max.X + gtx.Dp(8)
+	g.statusDot(gtx, image.Pt(pad+gtx.Dp(10), cy), s, now)
+	x := pad + gtx.Dp(24)
 	right := inner.Max.X - gtx.Dp(10)
 	if showMore {
 		mr := image.Rect(right-gtx.Dp(26), cy-gtx.Dp(12), right+gtx.Dp(2), cy+gtx.Dp(12))
@@ -768,8 +745,7 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time)
 		}
 		right = mr.Min.X - gtx.Dp(4)
 	} else {
-		g.statusDot(gtx, image.Pt(right-gtx.Dp(3), cy), s, now)
-		right -= gtx.Dp(16)
+		right -= gtx.Dp(2)
 		if _, _, age := g.statusOf(s, now); age != "" {
 			_, aw, _ := g.shape(gtx, g.th.TinySize, font.Normal, age, 1<<20)
 			g.drawTextRightMid(gtx, image.Pt(right, cy), g.th.TinySize, g.th.TextFaint, age)
@@ -829,8 +805,8 @@ func (g *guiApp) statusDot(gtx layout.Context, c image.Point, s sessionInfo, now
 	case s.Working():
 		phase := 0.5 + 0.5*math.Sin(float64(now.UnixMilli()%1600)/1600*2*math.Pi)
 		halo := g.th.Accent
-		halo.A = uint8(40 + 50*phase)
-		circle(r+float32(gtx.Dp(2.5))+float32(phase)*float32(gtx.Dp(1.5)), halo)
+		halo.A = uint8(25 + 35*phase)
+		circle(r+float32(gtx.Dp(1.5))+float32(phase)*float32(gtx.Dp(1.5)), halo)
 		circle(r, g.th.Accent)
 	default:
 		var p clip.Path

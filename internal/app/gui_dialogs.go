@@ -757,11 +757,7 @@ func (g *guiApp) changeSetting(row, step int) {
 	case settingTextSize:
 		s.GUIFontSize = min(max(g.fontSize()+float32(step)*0.5, minGUIFontSize), maxGUIFontSize)
 	case settingTheme:
-		if g.th.Name == "light" {
-			s.GUITheme = "dark"
-		} else {
-			s.GUITheme = "light"
-		}
+		s.GUITheme = nextTheme(g.th.Name, step)
 		g.setTheme(s.GUITheme)
 	case settingTailscale:
 		s.TailscaleAutoUp = !s.TailscaleAutoUp
@@ -803,10 +799,7 @@ func (g *guiApp) settingValues() [guiSettingsRows][2]string {
 	if s.MuteNotifications {
 		notify = "Off"
 	}
-	theme := "Dark"
-	if g.th.Name == "light" {
-		theme = "Light"
-	}
+	theme := g.th.Title
 	tailscale := "Ask first"
 	if s.TailscaleAutoUp {
 		tailscale = "Turn on"

@@ -10,12 +10,14 @@ package app
 //	          output / CPU / agent says "working"
 //	   ┌─────────────────────────────────────────────┐
 //	   ▼                                             │
-//	Working ──(finishes, nobody looking)──▶ Unread ──(selected / attached)──▶ Idle
+//	Working ──(finishes, nobody looking)──▶ Done ──(selected / attached)──▶ Idle
 //	   │                                                                       │
 //	   └───────────────(finishes, somebody looking)────────────────────────────┘
 //	                                                                          Idle ──(works again)──▶ Working
 //
-// Working and Idle come from Activity; Unread is a flag a finished agent sets.
+// Working and Idle come from Activity; Done is the Unread flag a finished agent
+// sets. People see "Done" (it finished and is waiting for you); the wire and
+// `lam ls --json` keep the older name, "unread".
 
 // The values Activity takes on the wire (the host's judgment, native.go
 // sessionActivitySnapshot.State and the remote protocol); "" is unknown.
@@ -29,7 +31,7 @@ type sessionPhase int
 
 // In the order the sidebar lists them.
 const (
-	stateUnread  sessionPhase = iota // finished, and not looked at yet
+	stateUnread  sessionPhase = iota // done: finished, and not looked at yet
 	stateWorking                     // producing output or computing
 	stateIdle                        // quiet, or not known to be working
 )
@@ -45,11 +47,12 @@ func (st sessionPhase) String() string {
 	return sessionPhaseNames[st]
 }
 
-// Label is the name for a person: a sidebar group heading.
+// Label is the name for a person: a sidebar group heading, the header, the
+// tooltip and the footer.
 func (st sessionPhase) Label() string {
 	switch st {
 	case stateUnread:
-		return "Unread"
+		return "Done"
 	case stateWorking:
 		return "Working"
 	}
