@@ -5,34 +5,13 @@ package app
 import (
 	"image/color"
 	"image/png"
-	"math"
 	"os"
 	"testing"
 )
 
-// luminance and contrast as WCAG defines them.
-func luminance(c color.NRGBA) float64 {
-	ch := func(v uint8) float64 {
-		x := float64(v) / 255
-		if x <= 0.03928 {
-			return x / 12.92
-		}
-		return math.Pow((x+0.055)/1.055, 2.4)
-	}
-	return 0.2126*ch(c.R) + 0.7152*ch(c.G) + 0.0722*ch(c.B)
-}
-
-func contrast(a, b color.NRGBA) float64 {
-	la, lb := luminance(a), luminance(b)
-	if la < lb {
-		la, lb = lb, la
-	}
-	return (la + 0.05) / (lb + 0.05)
-}
-
-// Every theme is complete and readable: body text and the terminal clear 7:1,
-// secondary text 4.5:1, the faint labels and the state colours 3:1, on the
-// grounds they are drawn on.
+// Every theme is complete and readable: body text, the terminal and
+// secondary text clear 7:1, the faint labels 4.5:1 and the state colours
+// 3:1, on the grounds they are drawn on.
 func TestGUIThemesAreReadable(t *testing.T) {
 	seen := map[string]bool{}
 	for _, e := range guiThemes {
@@ -52,9 +31,10 @@ func TestGUIThemesAreReadable(t *testing.T) {
 			{"text", th.Text, th.Bg, 7},
 			{"text on the sidebar", th.Text, th.Sidebar, 7},
 			{"terminal text", th.TermFg, th.TermBg, 7},
-			{"secondary text", th.TextDim, th.Sidebar, 4.5},
-			{"secondary text on a selected row", th.TextDim, th.Selected, 4.5},
-			{"faint labels", th.TextFaint, th.Sidebar, 3},
+			{"secondary text", th.TextDim, th.Sidebar, 7},
+			{"secondary text on a selected row", th.TextDim, th.Selected, 7},
+			{"faint labels", th.TextFaint, th.Sidebar, 4.5},
+			{"faint labels on the terminal", th.TextFaint, th.TermBg, 4.5},
 			{"working", th.Accent, th.Sidebar, 3},
 			{"done", th.Unread, th.Sidebar, 3},
 			{"danger", th.Danger, th.Surface, 3},

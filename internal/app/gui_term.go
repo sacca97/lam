@@ -79,6 +79,8 @@ type termView struct {
 	// (positive towards the newest output).
 	sub     float32
 	pending float32
+
+	legibleCache map[[3]color.NRGBA]color.NRGBA
 }
 
 type termModes struct {
@@ -386,6 +388,13 @@ func (v *termView) readRow(line *termLine) {
 				}
 			}
 		}
+		if c.text != "" && c.fg != c.bg { // the same colour is hidden on purpose
+			want := 3.0
+			if styled && st.HasStyling && st.Faint {
+				want = 2
+			}
+			c.fg = v.legible(c.fg, c.bg, want)
+		}
 		if v.sel.active {
 			if selected, _ := v.rc.Selected(); selected {
 				c.bg = v.th.Selection
@@ -396,6 +405,35 @@ func (v *termView) readRow(line *termLine) {
 		}
 		line.cells = append(line.cells, c)
 	}
+}
+
+// legible is fg, moved toward black or white until it reads on bg: a program
+// that picks white text on a coloured ground for a dark terminal stays
+// readable in a light theme, and the other way round (Ghostty's and iTerm's
+// "minimum contrast"). Answers are kept, as a screen has few colour pairs.
+func (v *termView) legible(fg, bg color.NRGBA, want float64) color.NRGBA {
+	key := [3]color.NRGBA{fg, bg, {A: uint8(want * 10)}}
+	if c, ok := v.legibleCache[key]; ok {
+		return c
+	}
+	out := fg
+	if contrast(fg, bg) < want {
+		black, white := color.NRGBA{A: 255}, color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+		to := white
+		if contrast(black, bg) > contrast(white, bg) {
+			to = black
+		}
+		for t := float32(0.1); t <= 1; t += 0.1 {
+			if out = mix(fg, to, t); contrast(out, bg) >= want {
+				break
+			}
+		}
+	}
+	if v.legibleCache == nil || len(v.legibleCache) > 4096 {
+		v.legibleCache = map[[3]color.NRGBA]color.NRGBA{}
+	}
+	v.legibleCache[key] = out
+	return out
 }
 
 // drawRow rasterizes a row into the image its next frame shows.

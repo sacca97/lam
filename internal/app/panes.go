@@ -22,8 +22,10 @@ type paneNode struct {
 	A     *paneNode `json:"a,omitempty"`
 	B     *paneNode `json:"b,omitempty"`
 
-	rect image.Rectangle // laid out last frame, in main-area coordinates
-	tag  bool            // the divider, for dragging
+	rect  image.Rectangle // laid out last frame, in main-area coordinates
+	tag   bool            // the divider, for dragging
+	hover bool            // the pointer is over the divider, or drags it
+	drag  bool            // the divider is being dragged
 }
 
 func (n *paneNode) leaf() bool { return n.A == nil || n.B == nil }

@@ -4,6 +4,7 @@ package app
 
 import (
 	"image/color"
+	"math"
 	"slices"
 
 	"gioui.org/unit"
@@ -71,7 +72,53 @@ func themeNamed(name string) guiTheme {
 	}
 	guiThemes[i].apply(&t)
 	t.Name, t.Title = guiThemes[i].name, guiThemes[i].title
+	t.legible()
 	return t
+}
+
+// legible lifts the secondary and tertiary text until they read on every
+// ground they are drawn on: 4.5:1 for the faintest text (WCAG AA), 7:1 for
+// the secondary. Palettes keep their hue; only the lightness moves.
+func (t *guiTheme) legible() {
+	grounds := []color.NRGBA{t.Bg, t.Sidebar, t.Surface, t.Selected, t.TermBg}
+	lift := func(c color.NRGBA, want float64) color.NRGBA {
+		for step := float32(0); step <= 1; step += 0.05 {
+			m := mix(c, t.Text, step)
+			ok := true
+			for _, g := range grounds {
+				if contrast(m, g) < want {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				return m
+			}
+		}
+		return t.Text
+	}
+	t.TextFaint = lift(t.TextFaint, 4.5)
+	t.TextDim = lift(t.TextDim, 7)
+}
+
+// contrast is the WCAG contrast ratio of two colours.
+func contrast(a, b color.NRGBA) float64 {
+	la, lb := luminance(a), luminance(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
+}
+
+func luminance(c color.NRGBA) float64 {
+	ch := func(v uint8) float64 {
+		x := float64(v) / 255
+		if x <= 0.03928 {
+			return x / 12.92
+		}
+		return math.Pow((x+0.055)/1.055, 2.4)
+	}
+	return 0.2126*ch(c.R) + 0.7152*ch(c.G) + 0.0722*ch(c.B)
 }
 
 // nextTheme is the theme step places after name in guiThemes, going round.

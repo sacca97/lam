@@ -305,11 +305,13 @@ func (g *guiApp) layoutPanes(gtx layout.Context, body image.Rectangle) {
 	}
 	root := g.currentLayout()
 	if root != nil {
-		multi := !root.leaf() && !g.zoomed
 		if g.zoomed || root.leaf() {
-			g.layoutLeaf(gtx, g.selected, body, multi)
+			g.layoutLeaf(gtx, g.selected, body, false)
 		} else {
-			g.layoutNode(gtx, root, body)
+			// Split panes are cards on the sidebar's ground, a gap apart.
+			paint.FillShape(gtx.Ops, g.th.Sidebar, clip.Rect(body).Op())
+			gap := gtx.Dp(paneGap)
+			g.layoutNode(gtx, root, image.Rect(body.Min.X+gap, body.Min.Y+gap, body.Max.X-gap, body.Max.Y-gap))
 		}
 	}
 	for name, gp := range g.panes {
@@ -325,7 +327,7 @@ func (g *guiApp) layoutNode(gtx layout.Context, n *paneNode, r image.Rectangle) 
 		g.layoutLeaf(gtx, n.Name, r, true)
 		return
 	}
-	line := max(1, gtx.Dp(1))
+	line := gtx.Dp(paneGap)
 	g.dragDivider(gtx, n)
 	ratio := min(max(n.Ratio, 0.1), 0.9)
 	var a, b, div image.Rectangle
@@ -340,14 +342,22 @@ func (g *guiApp) layoutNode(gtx layout.Context, n *paneNode, r image.Rectangle) 
 	}
 	g.layoutNode(gtx, n.A, a)
 	g.layoutNode(gtx, n.B, b)
-	paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect(div).Op())
-	g.edgeHandle(gtx, div.Inset(-gtx.Dp(3)), &n.tag, cursor)
+	if n.hover {
+		// A grip in the middle of the gap, while the pointer is on it.
+		c, l, w := div.Min.Add(div.Size().Div(2)), gtx.Dp(36), max(2, gtx.Dp(3))
+		grip := image.Rect(c.X-w/2, c.Y-l/2, c.X-w/2+w, c.Y-l/2+l)
+		if n.Dir == splitDown {
+			grip = image.Rect(c.X-l/2, c.Y-w/2, c.X-l/2+l, c.Y-w/2+w)
+		}
+		paint.FillShape(gtx.Ops, g.th.TextFaint, clip.UniformRRect(grip, w/2).Op(gtx.Ops))
+	}
+	g.edgeHandle(gtx, div, &n.tag, cursor)
 }
 
 // dragDivider moves a split's divider with the pointer.
 func (g *guiApp) dragDivider(gtx layout.Context, n *paneNode) {
 	for {
-		ev, ok := gtx.Event(pointer.Filter{Target: &n.tag, Kinds: pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel})
+		ev, ok := gtx.Event(pointer.Filter{Target: &n.tag, Kinds: pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel | pointer.Enter | pointer.Leave})
 		if !ok {
 			return
 		}
@@ -357,7 +367,14 @@ func (g *guiApp) dragDivider(gtx layout.Context, n *paneNode) {
 		}
 		r := n.rect
 		switch pe.Kind {
+		case pointer.Enter, pointer.Press:
+			n.hover, n.drag = true, n.drag || pe.Kind == pointer.Press
+			gtx.Execute(op.InvalidateCmd{})
+		case pointer.Leave:
+			n.hover = n.drag
+			gtx.Execute(op.InvalidateCmd{})
 		case pointer.Drag:
+			n.hover = true
 			if n.Dir == splitRight && r.Dx() > 0 {
 				n.Ratio = (pe.Position.X - float32(r.Min.X)) / float32(r.Dx())
 			} else if r.Dy() > 0 {
@@ -366,13 +383,19 @@ func (g *guiApp) dragDivider(gtx layout.Context, n *paneNode) {
 			n.Ratio = min(max(n.Ratio, 0.1), 0.9)
 			gtx.Execute(op.InvalidateCmd{})
 		case pointer.Release, pointer.Cancel:
+			n.hover, n.drag = false, false
 			g.saveLayouts()
+			gtx.Execute(op.InvalidateCmd{})
 		}
 	}
 }
 
-// layoutLeaf draws one pane: with others beside it, a strip on top says
-// which session it is, with a line along it on the pane that has the keyboard.
+// paneGap is the room between split panes, and around them.
+const paneGap = 6
+
+// layoutLeaf draws one pane. Among split panes it is a card with a header:
+// the session's state, name and what it is doing, and its buttons; the card
+// with the keyboard has an accent outline.
 func (g *guiApp) layoutLeaf(gtx layout.Context, name string, r image.Rectangle, multi bool) {
 	var s sessionInfo
 	found := false
@@ -385,40 +408,81 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name string, r image.Rectangle, 
 	pad := gtx.Dp(g.th.TermPad)
 	focused := name == g.selected
 	if multi {
-		strip := gtx.Dp(26)
 		g.mu.Lock()
 		windowFocused := g.windowFocused
 		g.mu.Unlock()
-		if focused && windowFocused && g.dlg.kind == dlgNone && g.focus != focusFilter {
-			paint.FillShape(gtx.Ops, g.th.Accent, clip.Rect(image.Rect(r.Min.X, r.Min.Y, r.Max.X, r.Min.Y+max(1, gtx.Dp(2)))).Op())
+		keys := focused && windowFocused && g.dlg.kind == dlgNone && g.focus != focusFilter
+		radius, cardR := gtx.Dp(8), r
+		card := clip.UniformRRect(cardR, radius)
+		paint.FillShape(gtx.Ops, g.th.TermBg, card.Op(gtx.Ops))
+		border, bw := g.th.Border, float32(max(1, gtx.Dp(1)))
+		if keys {
+			border, bw = g.th.Accent, float32(max(1, gtx.Dp(1.5)))
 		}
-		lx, ly := r.Min.X+pad, r.Min.Y+strip/2+gtx.Dp(2)
-		room := r.Dx() - 2*pad - gtx.Dp(30)
+		defer func() {
+			// The outline goes over the terminal, which fills the card.
+			paint.FillShape(gtx.Ops, border, clip.Stroke{Path: clip.UniformRRect(cardR, radius).Path(gtx.Ops), Width: bw}.Op())
+		}()
+		defer card.Push(gtx.Ops).Pop()
+		strip := gtx.Dp(32)
+		hp := gtx.Dp(12)
+		lx, ly := r.Min.X+hp, r.Min.Y+strip/2
 		if found {
-			_, dot, _ := g.statusOf(s, time.Now())
-			d := gtx.Dp(7)
-			paint.FillShape(gtx.Ops, dot, clip.Ellipse{Min: image.Pt(lx, ly-d/2), Max: image.Pt(lx+d, ly-d/2+d)}.Op(gtx.Ops))
-			lx += d + gtx.Dp(8)
-			nameCol := g.th.TextDim
-			if focused {
-				nameCol = g.th.Text
+			// The buttons, right to left: the focused pane has them all.
+			bx, cb := r.Max.X-gtx.Dp(6), gtx.Dp(26)
+			ir := float32(gtx.Dp(7))
+			btn := func(id, tip string, icon func(gtx layout.Context, c image.Point, col color.NRGBA)) bool {
+				br := image.Rect(bx-cb, ly-cb/2, bx, ly-cb/2+cb)
+				bx -= cb + gtx.Dp(2)
+				return g.ghostButton(gtx, id+"-"+name, br, tip, false, icon)
 			}
-			w := g.drawTextMid(gtx, image.Pt(lx, ly), g.th.SmallSize, font.SemiBold, nameCol, s.Name, room-d)
-			note := s.Title
-			if note == "" {
-				note = shortenHomePath(s.CWD, g.sourceFor(s.Host))
+			mod := "Ctrl+Shift+"
+			if guiMac {
+				mod = "⌘"
 			}
-			if rest := room - d - w - gtx.Dp(10); rest > gtx.Dp(30) {
-				g.drawTextMid(gtx, image.Pt(lx+w+gtx.Dp(10), ly), g.th.TinySize, font.Normal, g.th.TextFaint, note, rest)
-			}
-			cb := gtx.Dp(24)
-			if g.ghostButton(gtx, "pane-close-"+name, image.Rect(r.Max.X-pad/2-cb, ly-cb/2, r.Max.X-pad/2, ly-cb/2+cb), "Close pane", false, func(gtx layout.Context, c image.Point, col color.NRGBA) {
+			if btn("pane-close", "Close pane", func(gtx layout.Context, c image.Point, col color.NRGBA) {
 				iconCross(gtx, c, float32(gtx.Dp(3.5)), float32(max(1, gtx.Dp(1.3))), col)
 			}) {
 				g.closePane(s)
 			}
+			if focused {
+				if btn("pane-zoom", "Zoom  "+mod+"Z", func(gtx layout.Context, c image.Point, col color.NRGBA) {
+					iconMaximize(gtx, c, ir*0.75, false, col)
+				}) {
+					g.zoomed = true
+				}
+				if btn("pane-down", "Split down  "+mod+"T", func(gtx layout.Context, c image.Point, col color.NRGBA) {
+					iconSplit(gtx, c, ir, splitDown, col)
+				}) {
+					g.splitPane(splitDown)
+				}
+				if btn("pane-right", "Split right  "+mod+"D", func(gtx layout.Context, c image.Point, col color.NRGBA) {
+					iconSplit(gtx, c, ir, splitRight, col)
+				}) {
+					g.splitPane(splitRight)
+				}
+			}
+			room := bx - lx - gtx.Dp(6)
+			_, dot, _ := g.statusOf(s, time.Now())
+			d := gtx.Dp(7)
+			paint.FillShape(gtx.Ops, dot, clip.Ellipse{Min: image.Pt(lx, ly-d/2), Max: image.Pt(lx+d, ly-d/2+d)}.Op(gtx.Ops))
+			lx += d + gtx.Dp(8)
+			room -= d + gtx.Dp(8)
+			nameCol, noteCol := g.th.TextDim, g.th.TextFaint
+			if focused {
+				nameCol, noteCol = g.th.Text, g.th.TextDim
+			}
+			w := g.drawTextMid(gtx, image.Pt(lx, ly), g.th.SmallSize, font.SemiBold, nameCol, s.Name, room)
+			note := s.Title
+			if note == "" {
+				note = shortenHomePath(s.CWD, g.sourceFor(s.Host))
+			}
+			if rest := room - w - gtx.Dp(10); rest > gtx.Dp(30) {
+				g.drawTextMid(gtx, image.Pt(lx+w+gtx.Dp(10), ly), g.th.SmallSize, font.Normal, noteCol, note, rest)
+			}
 		}
 		r.Min.Y += strip
+		r = image.Rect(r.Min.X-pad/2+gtx.Dp(6), r.Min.Y-pad/2, r.Max.X, r.Max.Y) // a card needs less margin than the window
 	}
 	inner := image.Rect(r.Min.X+pad, r.Min.Y+pad/2, r.Max.X-pad/2, r.Max.Y-pad/2)
 	if !found {
