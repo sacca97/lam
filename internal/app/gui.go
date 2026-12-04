@@ -93,6 +93,8 @@ type guiApp struct {
 	lastStatus    map[string]string
 	askReq        *sshAsk        // a question from the SSH client, to show
 	connRes       *connectResult // a finished connection attempt
+	login         *sshLogin      // a pane where ssh asks to log in
+	loginTried    string         // the host just logged in to: if ssh still asks, say so
 
 	// Everything below belongs to the UI goroutine.
 	connID    int          // the connection attempt that counts
@@ -702,6 +704,7 @@ func (g *guiApp) layout(gtx layout.Context) layout.Dimensions {
 	g.runUITasks()
 	g.flushProgramCopies(gtx)
 	g.pollConnect()
+	g.watchSSHLogin()
 	if g.autoConnect != "" && g.dlg.kind == dlgNone {
 		host := g.autoConnect
 		g.autoConnect = ""

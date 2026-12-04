@@ -153,11 +153,13 @@ func startRemoteRPCVia(host string, unattended, builtin bool) (*muxClient, error
 func sshArgs(unattended bool, host, command string) []string {
 	// Without a tty ssh marks its packets as bulk traffic (DSCP CS1), which
 	// Wi-Fi puts in the background queue; this connection carries keystrokes.
-	args := []string{"-T", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "IPQoS=af21"}
+	args := append(managedSSHArgs(), "-T", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "IPQoS=af21")
 	if unattended {
 		args = append(args, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10")
 	}
-	return append(args, "--", host, command)
+	port, dest := sshDestination(host)
+	args = append(args, port...)
+	return append(args, "--", dest, command)
 }
 
 // newSSHCommand prepares ssh to run command on host. An attended command shows
@@ -385,17 +387,14 @@ func newSSHSessionBackendVia(host string, builtin bool) (*sshSessionBackend, err
 	return b, nil
 }
 
-// newSSHSessionBackendKeysFirst connects the way people expect: with the ssh
-// binary and no questions, which uses their keys, agent, certificates and
-// ~/.ssh/config exactly as in a terminal. Only when that is refused for a
-// reason a person can fix (a password is needed, the host is new) does it
-// fall back to lam's own client, which can ask in the window.
+// newSSHSessionBackendKeysFirst connects the way people expect: with your
+// ssh, asking nothing, on lam's shared connection (ssh_managed.go). When ssh
+// would have to ask (a password, a passphrase, a host it does not know yet)
+// it returns errSSHNeedsLogin, and the window opens a pane where you log in
+// with ssh itself; the connection after that goes through the login. Only a
+// machine without ssh uses lam's own client.
 func newSSHSessionBackendKeysFirst(host string) (*sshSessionBackend, error) {
 	if _, err := exec.LookPath("ssh"); err != nil {
-		return newSSHSessionBackendVia(host, true)
-	}
-	// host:port is lam's spelling; the ssh binary would take it as a name.
-	if _, _, port, err := parseSSHHost(host); err == nil && port != "" {
 		return newSSHSessionBackendVia(host, true)
 	}
 	client, err := startRemoteRPCVia(host, true, false) // BatchMode: never asks
@@ -404,19 +403,16 @@ func newSSHSessionBackendKeysFirst(host string) (*sshSessionBackend, error) {
 		b.supervise(func() (*muxClient, error) { return startRemoteRPCVia(host, true, false) })
 		return b, nil
 	}
-	// Your ssh is the one used. Only what it cannot do without asking (a
-	// password, a passphrase, a host it does not know yet) goes to lam's own
-	// client, which can ask in the window; any other failure is ssh's to report.
-	if !sshNeedsAnAnswer(err) {
-		return nil, err
+	if sshNeedsAnAnswer(err) {
+		return nil, &errSSHNeedsLogin{host: host, msg: err.Error()}
 	}
-	return newSSHSessionBackendVia(host, true)
+	return nil, err
 }
 
 // sshNeedsAnAnswer is whether ssh, run with BatchMode, failed only because it
 // would have had to ask something.
 func sshNeedsAnAnswer(err error) bool {
-	for _, s := range []string{"Permission denied", "Host key verification failed", "No more authentication methods", "passphrase"} {
+	for _, s := range []string{"Permission denied", "Host key verification failed", "No more authentication methods", "passphrase", "Too many authentication failures", "signing failed"} {
 		if strings.Contains(err.Error(), s) {
 			return true
 		}

@@ -7,9 +7,9 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"os/exec"
 	"strings"
 
-	"golang.org/x/crypto/ssh"
 	"testing"
 	"time"
 
@@ -602,58 +602,47 @@ func TestGUIButtonsRespondToClicks(t *testing.T) {
 	}
 }
 
-// TestGUIConnectAsksAboutUnknownHost connects to an SSH test server from the
-// connect dialog: the unknown host key is asked about in the window, and
-// answering yes completes the connection.
-func TestGUIConnectAsksAboutUnknownHost(t *testing.T) {
-	useTestBackend(t)
+// TestGUIConnectLogsInInAPane connects to an SSH test server whose host key
+// ssh does not know: as herdr does, lam does not answer for ssh. It opens a
+// pane running ssh, where the question is asked and answered as in a
+// terminal, and connects when that pane is done.
+func TestGUIConnectLogsInInAPane(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("no ssh")
+	}
+	backend := useTestBackend(t)
 	env := newSSHTestEnv(t)
 	hostKey, _ := newTestSigner(t)
 	srv := startTestSSHServer(t, hostKey, env.signer.PublicKey())
-	t.Cleanup(func() { builtinSSH, guiSSHOptions = false, nil })
+	t.Cleanup(func() { guiSSHOptions = nil })
 
 	g := newGUIState()
 	g.settings = defaultSettings()
 	g.windowFocused = true
 	d := &guiDriver{t: t, g: g}
 	d.frame()
-	d.router.Queue(key.Event{Name: "O", Modifiers: key.ModCtrl | key.ModShift, State: key.Press})
-	d.frame()
-	if g.dlg.kind != dlgConnect {
-		t.Fatalf("Ctrl+Shift+O opened dialog %d", g.dlg.kind)
-	}
-	d.router.Queue(key.Event{Name: "O", State: key.Release})
-	d.router.Queue(key.EditEvent{Text: "tester@" + srv.addr})
-	d.frame()
-	d.router.Queue(key.Event{Name: key.NameReturn, State: key.Press})
-	d.frame()
-	if !g.dlg.busy {
-		t.Fatalf("not connecting: %q", g.dlg.err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for g.dlg.kind != dlgAsk && time.Now().Before(deadline) {
+	g.openConnect()
+	g.dlg.field.set("tester@" + srv.addr)
+	g.startConnect("tester@" + srv.addr)
+	deadline := time.Now().Add(10 * time.Second)
+	for g.login == nil && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 		d.frame()
 	}
-	if g.dlg.kind != dlgAsk || !g.dlg.ask.yesNo {
-		t.Fatalf("no host key question: dialog %d", g.dlg.kind)
+	if g.login == nil {
+		t.Fatalf("no login pane: dialog %d, %q", g.dlg.kind, g.dlg.err)
 	}
-	if !strings.Contains(g.dlg.ask.text, ssh.FingerprintSHA256(hostKey.PublicKey())) {
-		t.Errorf("question lacks the fingerprint: %q", g.dlg.ask.text)
+	select {
+	case s := <-backend.created:
+		if !strings.Contains(s.Command, "BatchMode=no") || !strings.Contains(s.Command, "'ssh'") {
+			t.Fatalf("the login pane runs %q", s.Command)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no login session was started")
 	}
-	d.router.Queue(key.Event{Name: key.NameReturn, State: key.Press})
-	d.frame()
-	var res *connectResult
-	for res == nil && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-		g.mu.Lock()
-		res = g.connRes
-		g.mu.Unlock()
+	if g.dlg.kind != dlgNone || g.selected != g.login.session {
+		t.Fatalf("the login pane is not in front: dialog %d, selected %q", g.dlg.kind, g.selected)
 	}
-	if res == nil || res.err != nil {
-		t.Fatalf("connection did not complete: %+v", res)
-	}
-	res.b.Close()
 }
 
 // A click inside the Help card stays in it; only a click outside dismisses it.

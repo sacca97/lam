@@ -3,6 +3,8 @@
 package app
 
 import (
+	"errors"
+	"os"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -80,7 +82,6 @@ func (g *guiApp) startConnect(host string) {
 	d.busy, d.err = true, ""
 	usedStored := new(atomic.Value) // the keychain account tried
 	sshGlobalsMu.Lock()
-	builtinSSH = true
 	guiSSHOptions = func(unattended bool) SSHOptions { return g.sshOptions(id, unattended, usedStored) }
 	sshGlobalsMu.Unlock()
 	knownTailnet := append([]string(nil), g.settings.TailnetHosts...)
@@ -269,6 +270,14 @@ func (g *guiApp) pollConnect() {
 		}
 		return
 	}
+	var login *errSSHNeedsLogin
+	if errors.As(res.err, &login) && g.loginTried != res.host {
+		// ssh has a question (a password, a new host): it asks it in a pane.
+		g.closeDialog()
+		g.openSSHLogin(res.host)
+		return
+	}
+	g.loginTried = ""
 	if res.err != nil {
 		if g.dlg.kind == dlgAsk {
 			g.dlg = g.askPrev
@@ -291,6 +300,57 @@ func (g *guiApp) pollConnect() {
 	saveSettings(g.settings)
 	g.switchBackend(res.b)
 	g.sideHost = res.host
+}
+
+// sshLogin is a pane where ssh asks what it needs to log in to a host; when
+// its session ends the window connects through the login.
+type sshLogin struct {
+	host, session string
+	listed        bool // the session showed up in the list
+	started       time.Time
+}
+
+// openSSHLogin starts a session on this machine running ssh to host, free to
+// ask, and shows it: you log in there, with ssh itself, as in a terminal.
+func (g *guiApp) openSSHLogin(host string) {
+	taken := g.sessionsOn("")
+	home, _ := os.UserHomeDir()
+	go func() {
+		name := generatedSessionName("ssh "+host, taken)
+		err := newSession(name, home, sshLoginCommand(host))
+		g.onUI(func() {
+			if err != nil {
+				g.say("Log in to %s: %v", host, err)
+				return
+			}
+			g.login = &sshLogin{host: host, session: name, started: time.Now()}
+			g.pending[name] = time.Now()
+			g.selectSession(name)
+			g.setFocus(focusMain)
+			g.say("Log in to %s in this pane; lam connects when it is done", host)
+			g.refreshAsync()
+		})
+	}()
+}
+
+// watchSSHLogin connects once the login pane's session has ended. It runs at
+// the start of each frame.
+func (g *guiApp) watchSSHLogin() {
+	l := g.login
+	if l == nil {
+		return
+	}
+	live := slices.ContainsFunc(g.allSessions(), func(s sessionInfo) bool { return s.Name == l.session })
+	switch {
+	case live:
+		l.listed = true
+	case l.listed || time.Since(l.started) > 10*time.Second:
+		g.login = nil
+		g.loginTried = l.host // a second refusal is reported, not asked again
+		g.dlg = dialog{kind: dlgConnect}
+		g.dlg.field.set(l.host)
+		g.startConnect(l.host)
+	}
 }
 
 // switchBackend connects the window to b as its remote host (nil leaves the

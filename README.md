@@ -60,10 +60,15 @@ lam ssh device2                          # open the window with the sessions of 
 lam ssh device2 --tui                    # the same in this terminal
 ```
 
-`lam` and `lam ssh` open the desktop window and give the terminal back, like `code .`; the
-connection, host-key and password questions are asked in the window. They use the terminal interface
+`lam` and `lam ssh` open the desktop window and give the terminal back, like `code .`. They use the terminal interface
 instead when `--tui` is given, when `LAM_UI=tui` or `"ui": "tui"` is in the settings file, or when no
 window can open (a terminal-only build, no display, or a plain SSH login).
+
+lam connects with your `ssh`, as [herdr](https://github.com/ogulcancelik/herdr) does: your `~/.ssh/config`,
+keys, agent, certificates and `ProxyJump` work as in a terminal. All connections to a host share one
+login (an OpenSSH master of lam's own, kept for ten minutes after its last use), so reconnecting is
+instant. When ssh needs to ask something (a password, a passphrase, whether to trust a new host), the
+window opens a pane running ssh where you answer it, and connects once you are logged in.
 
 `lam-tui` (installed next to `lam`) is the same command with the terminal interface as its default.
 
