@@ -51,8 +51,8 @@ func layoutCells(n *paneNode, r image.Rectangle, leaves *[]tuiLeaf, divs *[]tuiD
 	layoutCells(n.B, image.Rect(r.Min.X, r.Min.Y+ah, r.Max.X, r.Max.Y), leaves, divs)
 }
 
-// paneTitle is a pane's title row: its state, name and what it is doing,
-// green on the pane that has the keyboard.
+// paneTitle is a pane's title row: its state and name, green on the pane
+// that has the keyboard. What it is doing is the pane itself.
 func paneTitle(s sessionInfo, known, focused bool, width int) string {
 	name := s.Name
 	if !known {
@@ -63,13 +63,6 @@ func paneTitle(s sessionInfo, known, focused bool, width int) string {
 		col = "\033[1;38;5;108m"
 	}
 	text := " " + activityMarker(s) + " " + col + name + "\033[22;39m"
-	note := s.Title
-	if note == "" {
-		note = s.CWD
-	}
-	if note != "" {
-		text += "\033[38;5;243m · " + note + "\033[39m"
-	}
 	return "\033[48;5;235m" + fitCell(text, width) + "\033[0m"
 }
 

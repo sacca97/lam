@@ -362,65 +362,8 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name string, r image.Rectangle, 
 			paint.FillShape(gtx.Ops, border, clip.Stroke{Path: clip.UniformRRect(cardR, radius).Path(gtx.Ops), Width: bw}.Op())
 		}()
 		defer card.Push(gtx.Ops).Pop()
-		strip := gtx.Dp(32)
-		hp := gtx.Dp(12)
-		lx, ly := r.Min.X+hp, r.Min.Y+strip/2
-		if found {
-			// The buttons, right to left: the focused pane has them all.
-			bx, cb := r.Max.X-gtx.Dp(6), gtx.Dp(26)
-			ir := float32(gtx.Dp(7))
-			btn := func(id, tip string, icon func(gtx layout.Context, c image.Point, col color.NRGBA)) bool {
-				br := image.Rect(bx-cb, ly-cb/2, bx, ly-cb/2+cb)
-				bx -= cb + gtx.Dp(2)
-				return g.ghostButton(gtx, id+"-"+name, br, tip, false, icon)
-			}
-			mod := "Ctrl+Shift+"
-			if guiMac {
-				mod = "⌘"
-			}
-			if btn("pane-close", "Close pane", func(gtx layout.Context, c image.Point, col color.NRGBA) {
-				iconCross(gtx, c, float32(gtx.Dp(3.5)), float32(max(1, gtx.Dp(1.3))), col)
-			}) {
-				g.closePane(s)
-			}
-			if focused {
-				if btn("pane-zoom", "Zoom  "+mod+"Z", func(gtx layout.Context, c image.Point, col color.NRGBA) {
-					iconMaximize(gtx, c, ir*0.75, false, col)
-				}) {
-					g.zoomed = true
-				}
-				if btn("pane-down", "Split down  "+mod+"T", func(gtx layout.Context, c image.Point, col color.NRGBA) {
-					iconSplit(gtx, c, ir, splitDown, col)
-				}) {
-					g.splitPane(splitDown)
-				}
-				if btn("pane-right", "Split right  "+mod+"D", func(gtx layout.Context, c image.Point, col color.NRGBA) {
-					iconSplit(gtx, c, ir, splitRight, col)
-				}) {
-					g.splitPane(splitRight)
-				}
-			}
-			room := bx - lx - gtx.Dp(6)
-			_, dot, _ := g.statusOf(s, time.Now())
-			d := gtx.Dp(7)
-			paint.FillShape(gtx.Ops, dot, clip.Ellipse{Min: image.Pt(lx, ly-d/2), Max: image.Pt(lx+d, ly-d/2+d)}.Op(gtx.Ops))
-			lx += d + gtx.Dp(8)
-			room -= d + gtx.Dp(8)
-			nameCol, noteCol := g.th.TextDim, g.th.TextFaint
-			if focused {
-				nameCol, noteCol = g.th.Text, g.th.TextDim
-			}
-			w := g.drawTextMid(gtx, image.Pt(lx, ly), g.th.SmallSize, font.SemiBold, nameCol, s.Name, room)
-			note := s.Title
-			if note == "" {
-				note = shortenHomePath(s.CWD, g.sourceFor(s.Host))
-			}
-			if rest := room - w - gtx.Dp(10); rest > gtx.Dp(30) {
-				g.drawTextMid(gtx, image.Pt(lx+w+gtx.Dp(10), ly), g.th.SmallSize, font.Normal, noteCol, note, rest)
-			}
-		}
-		r.Min.Y += strip
-		r = image.Rect(r.Min.X-pad/2+gtx.Dp(6), r.Min.Y-pad/2, r.Max.X, r.Max.Y) // a card needs less margin than the window
+		// No heading, as in herdr: a border, and the accent on the pane the keys go to.
+		r = image.Rect(r.Min.X-pad/2+gtx.Dp(6), r.Min.Y+gtx.Dp(4), r.Max.X, r.Max.Y)
 	}
 	inner := image.Rect(r.Min.X+pad, r.Min.Y+pad/2, r.Max.X-pad/2, r.Max.Y-pad/2)
 	if !found {

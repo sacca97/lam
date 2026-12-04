@@ -71,11 +71,6 @@ func (g *guiApp) paletteAll() []paletteItem {
 		}
 	}
 	add("Toggle the sidebar", mod+"B", func() { g.hideSide = !g.hideSide })
-	if g.settings.GUIGroup == "folder" {
-		add("Group sessions by state", "", func() { g.settings.GUIGroup = "state"; saveSettings(g.settings); g.rowsVer.Add(1) })
-	} else {
-		add("Group sessions by folder", "", func() { g.settings.GUIGroup = "folder"; saveSettings(g.settings); g.rowsVer.Add(1) })
-	}
 	add("Search sessions", mod+"F", func() { g.focus, g.hideSide = focusFilter, false })
 	add("Settings", mod+",", func() { g.dlg = dialog{kind: dlgSettings} })
 	add("Keyboard shortcuts", "F1", func() { g.dlg = dialog{kind: dlgHelp} })

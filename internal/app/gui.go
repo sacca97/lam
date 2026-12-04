@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"gioui.org/app"
-	"gioui.org/f32"
 	"gioui.org/font"
 	"gioui.org/font/gofont"
 	giofont "gioui.org/font/opentype"
@@ -593,7 +592,7 @@ func (g *guiApp) selectSession(name string) {
 func (g *guiApp) stepSession(step int) {
 	var list []sessionInfo
 	for _, r := range g.cachedRows() {
-		if !r.header && !r.stateHead {
+		if !r.header {
 			list = append(list, r.s)
 		}
 	}
@@ -1063,10 +1062,17 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 	if !ok {
 		return
 	}
-	if btn("stop", "Stop session  "+mod+"W", color.NRGBA{}, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-		iconStop(gtx, c, ir, col)
+	if btn("stop", "Close pane  "+mod+"W", color.NRGBA{}, func(gtx layout.Context, c image.Point, col color.NRGBA) {
+		iconCross(gtx, c, ir*0.55, float32(max(1, gtx.Dp(1.3))), col)
 	}) {
-		g.openStop(s)
+		g.closePane(s)
+	}
+	if root := g.currentLayout(); root != nil && !root.leaf() {
+		if btn("zoom", "Zoom  "+mod+"Z", color.NRGBA{}, func(gtx layout.Context, c image.Point, col color.NRGBA) {
+			iconMaximize(gtx, c, ir*0.75, g.zoomed, col)
+		}) {
+			g.zoomed = !g.zoomed
+		}
 	}
 	if btn("rename", "Rename  "+mod+"R", color.NRGBA{}, func(gtx layout.Context, c image.Point, col color.NRGBA) {
 		iconPencil(gtx, c, ir*0.9, col)
@@ -1084,41 +1090,8 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 		g.splitPane(splitRight)
 	}
 
-	// Title: the session, then its folder and state.
-	tx := pad
-	w := g.drawTextMid(gtx, image.Pt(tx, cy), g.th.UISize, font.SemiBold, g.th.Text, s.Name, x-tx-gtx.Dp(20))
-	tx += w + gtx.Dp(12)
-	status, col, age := g.statusOf(s, time.Now())
-	if gp := g.focusedPane(); gp != nil && gp.p.done.Load() {
-		status, col, age = "ended", g.th.Unread, ""
-	}
-	if s.CWD != "" && tx < x-gtx.Dp(120) {
-		w = g.drawTextMid(gtx, image.Pt(tx, cy), g.th.TinySize, font.Normal, g.th.TextFaint, shortenHomePath(s.CWD, g.sourceFor(s.Host)), x-tx-gtx.Dp(110))
-		tx += w + gtx.Dp(12)
-	}
-	if status != "" && tx < x-gtx.Dp(70) {
-		// A small chip: the state, and since when.
-		label := status
-		if age != "" {
-			label += " · " + age
-		}
-		gl, lw, _ := g.shape(gtx, g.th.TinySize, font.Medium, label, x-tx)
-		ch := gtx.Dp(22)
-		cr := image.Rect(tx, cy-ch/2, tx+lw+gtx.Dp(26), cy-ch/2+ch)
-		bg := col
-		bg.A = 28
-		paint.FillShape(gtx.Ops, bg, clip.UniformRRect(cr, ch/2).Op(gtx.Ops))
-		d := gtx.Dp(6)
-		paint.FillShape(gtx.Ops, col, clip.Ellipse{Min: image.Pt(cr.Min.X+gtx.Dp(9), cy-d/2), Max: image.Pt(cr.Min.X+gtx.Dp(9)+d, cy-d/2+d)}.Op(gtx.Ops))
-		if len(gl) > 0 {
-			asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
-			g.paintGlyphs(gtx, gl, image.Pt(cr.Min.X+gtx.Dp(20), cy+(asc-desc)/2), col)
-		}
-		tx = cr.Max.X + gtx.Dp(12)
-	}
-	if s.Title != "" && tx < x-gtx.Dp(60) { // what the agent says it is doing
-		g.drawTextMid(gtx, image.Pt(tx, cy), g.th.TinySize, font.Normal, g.th.TextDim, s.Title, x-tx-gtx.Dp(20))
-	}
+	// The session's name, as herdr names its tab; its state is in the sidebar.
+	g.drawTextMid(gtx, image.Pt(pad, cy), g.th.UISize, font.SemiBold, g.th.Text, shortName(s.Name), x-pad-gtx.Dp(20))
 }
 
 // button draws a pill button with its right (alignRight) or left edge at
@@ -1443,16 +1416,16 @@ func (g *guiApp) filterInsert(text string) {
 
 // guiRow is one line of the session list: a project heading or a session.
 type guiRow struct {
-	stateHead bool // the heading over the sessions in one state; state says which
-	state     sessionPhase
-	header    bool
-	host      string // the machine, for a project heading
-	first     bool   // a project heading right under its section heading
-	cwd       string
-	label     string
-	count     int
-	folded    bool
-	s         sessionInfo
+	header bool
+	num    int          // a project's place in the list, from 1
+	state  sessionPhase // a project's most pressing state
+	host   string       // the machine, for a project heading
+	first  bool         // a project heading right under its section heading
+	cwd    string
+	label  string
+	count  int
+	folded bool
+	s      sessionInfo
 }
 
 // rowCache remembers the built sidebar rows until something they depend on
@@ -1479,7 +1452,7 @@ func (g *guiApp) cachedRows() []guiRow {
 		first = &all[0]
 	}
 	_, rhost := g.mb.Remote()
-	host, ver := g.hostLabel()+"|"+rhost+"|"+g.tabHost()+"|"+g.settings.GUIGroup, g.rowsVer.Load()
+	host, ver := g.hostLabel()+"|"+rhost+"|"+g.tabHost(), g.rowsVer.Load()
 	if c.valid && c.first == first && c.n == len(all) && c.filter == g.filter && c.selected == g.selected &&
 		c.host == host && c.ver == ver && c.seenCollapse == c.collapsedVer {
 		return c.rows
@@ -1501,8 +1474,8 @@ func (g *guiApp) tabHost() string {
 	return ""
 }
 
-// sidebarRows lists the sessions of the machine in front, grouped by state or
-// by folder.
+// sidebarRows lists the sessions of the machine in front, by project as
+// herdr lists its workspaces.
 func (g *guiApp) sidebarRows(list []sessionInfo) []guiRow {
 	host := g.tabHost()
 	var here []sessionInfo
@@ -1511,77 +1484,45 @@ func (g *guiApp) sidebarRows(list []sessionInfo) []guiRow {
 			here = append(here, s)
 		}
 	}
-	if g.settings.GUIGroup == "folder" {
-		return g.folderRows(here)
-	}
-	return g.stateRows(here)
+	return g.folderRows(here)
 }
 
 func (g *guiApp) folderRows(list []sessionInfo) []guiRow {
 	selected := slices.IndexFunc(list, func(s sessionInfo) bool { return s.Name == g.selected })
 	var rows []guiRow
 	afterTop := true
+	head := -1
 	for _, r := range buildSidebarRows(list, false, g.collapsed, selected) {
 		if r.header {
-			rows = append(rows, guiRow{header: true, first: afterTop, cwd: r.cwd, host: r.host, label: r.label, count: r.count, folded: r.collapsed})
+			head = len(rows)
+			rows = append(rows, guiRow{header: true, first: afterTop, num: head + 1, state: stateIdle, cwd: r.cwd, host: r.host, label: r.label, count: r.count, folded: r.collapsed})
 			afterTop = false
-		} else {
-			rows = append(rows, guiRow{s: list[r.session]})
-		}
-	}
-	return rows
-}
-
-func (g *guiApp) stateRows(list []sessionInfo) []guiRow {
-	var buckets [len(sessionPhaseNames)][]sessionInfo
-	g.mu.Lock()
-	hold := g.holdName
-	g.mu.Unlock()
-	for _, s := range list {
-		st := s.Phase()
-		if s.Name == hold && st == stateIdle {
-			st = stateUnread // read by selecting it: it stays until another is selected, or it works again
-		}
-		buckets[st] = append(buckets[st], s)
-	}
-	g.mu.Lock()
-	since := func(s sessionInfo) time.Time { return g.statusSince[s.Name] }
-	for _, b := range buckets {
-		// The ones that changed most recently first.
-		slices.SortStableFunc(b, func(x, y sessionInfo) int { return since(y).Compare(since(x)) })
-	}
-	g.mu.Unlock()
-	var rows []guiRow
-	for i, b := range buckets {
-		st := sessionPhase(i)
-		if len(b) == 0 {
 			continue
 		}
-		rows = append(rows, guiRow{stateHead: true, state: st, label: st.Label(), count: len(b), first: len(rows) == 0})
-		for _, s := range b {
-			rows = append(rows, guiRow{s: s})
+		s := list[r.session]
+		rows = append(rows, guiRow{s: s})
+		if head >= 0 {
+			rows[head].state = min(rows[head].state, s.Phase())
+		}
+	}
+	// A folded project's sessions are not rows: its state comes from them all.
+	for i := range rows {
+		if rows[i].header && rows[i].folded {
+			for _, s := range list {
+				if groupKey(s) == groupKey(sessionInfo{Host: rows[i].host, CWD: rows[i].cwd}) {
+					rows[i].state = min(rows[i].state, s.Phase())
+				}
+			}
+		}
+	}
+	n := 0
+	for i := range rows {
+		if rows[i].header {
+			n++
+			rows[i].num = n
 		}
 	}
 	return rows
-}
-
-// chevron draws a small filled triangle centred on c: pointing right when
-// folded, down when open.
-func chevron(gtx layout.Context, c image.Point, r float32, folded bool, col color.NRGBA) {
-	var p clip.Path
-	p.Begin(gtx.Ops)
-	x, y := float32(c.X), float32(c.Y)
-	if folded {
-		p.MoveTo(f32.Pt(x-r*0.6, y-r))
-		p.LineTo(f32.Pt(x+r*0.8, y))
-		p.LineTo(f32.Pt(x-r*0.6, y+r))
-	} else {
-		p.MoveTo(f32.Pt(x-r, y-r*0.6))
-		p.LineTo(f32.Pt(x+r, y-r*0.6))
-		p.LineTo(f32.Pt(x, y+r*0.8))
-	}
-	p.Close()
-	paint.FillShape(gtx.Ops, col, clip.Outline{Path: p.End()}.Op())
 }
 
 var uiTypeface = font.Typeface("UI")

@@ -27,7 +27,7 @@ func TestGUISidebarShowsOneMachineAtATime(t *testing.T) {
 	g.sessions = sortedCopy(g.sessions)
 	sessionsIn := func(rows []guiRow) (names []string) {
 		for _, r := range rows {
-			if !r.header && !r.stateHead {
+			if !r.header {
 				names = append(names, r.s.Name)
 			}
 		}
@@ -42,7 +42,6 @@ func TestGUISidebarShowsOneMachineAtATime(t *testing.T) {
 		t.Fatalf("the host's sessions = %v", got)
 	}
 	// By folder there are headings for the folders on that machine only.
-	g.settings.GUIGroup = "folder"
 	headers := 0
 	for _, r := range g.sidebarRows(g.sessions) {
 		if r.header {
@@ -70,20 +69,29 @@ func TestGUISidebarShowsOneMachineAtATime(t *testing.T) {
 	f.Close()
 }
 
-// By state the sessions are in three groups, unread first, and the newest
-// change first within each.
-func TestGUISidebarGroupsByState(t *testing.T) {
+// The sessions are listed by project, as herdr lists its workspaces: each
+// heading numbered, with the most pressing state of its sessions.
+func TestGUISidebarListsProjects(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
-	g.settings.GUIGroup = "state"
-	var heads []string
+	g.mu.Lock()
+	g.sessions = []sessionInfo{
+		{Name: "claude-a", CWD: "/x/a", Command: "claude", Activity: activityActive},
+		{Name: "codex-a", CWD: "/x/a", Command: "codex", Activity: activityBlocked},
+		{Name: "shell-b", CWD: "/x/b", Shell: true, Activity: activityQuiet},
+	}
+	g.mu.Unlock()
+	var heads []guiRow
 	for _, r := range g.sidebarRows(g.sessions) {
-		if r.stateHead {
-			heads = append(heads, r.label)
+		if r.header {
+			heads = append(heads, r)
 		}
 	}
-	if len(heads) != 3 || heads[0] != "Done" || heads[1] != "Working" || heads[2] != "Idle" {
-		t.Fatalf("state headings = %v", heads)
+	if len(heads) != 2 || heads[0].num != 1 || heads[1].num != 2 {
+		t.Fatalf("headings = %+v", heads)
+	}
+	if heads[0].state != stateBlocked || heads[1].state != stateIdle {
+		t.Fatalf("project states = %v, %v; want blocked, idle", heads[0].state, heads[1].state)
 	}
 }
 
@@ -140,7 +148,6 @@ func TestGUIRowMenuButtonStaysUnderThePointer(t *testing.T) {
 func TestGUIProjectPlusStaysUnderThePointer(t *testing.T) {
 	e := testPane(t, 80, 24)
 	g := newTestApp(t, e)
-	g.settings.GUIGroup = "folder"
 	d := &guiDriver{t: t, g: g}
 	d.frame()
 	d.frame()
@@ -168,12 +175,12 @@ func TestGUIProjectPlusStaysUnderThePointer(t *testing.T) {
 		t.Fatal("the + did not appear on the heading")
 	}
 	y -= 2
-	move(226, y+2) // onto the +
-	move(227, y+3) // and a little more
+	move(238, y+10) // onto the +
+	move(239, y+11) // and a little more
 	if !g.clickable(id).Hovered() {
 		t.Fatal("the + did not get the pointer")
 	}
-	p := f32.Pt(227, y+3)
+	p := f32.Pt(239, y+11)
 	d.router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: p, Time: at + time.Millisecond},
 		pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: p, Time: at + 2*time.Millisecond})
 	d.frame()
@@ -206,52 +213,6 @@ func TestSidebarKeepsSavedHosts(t *testing.T) {
 	}
 }
 
-// Selecting an unread session reads it, and it stays under Unread until
-// another is selected, so stepping with the keys does not skip a neighbour.
-func TestGUISidebarStepsThroughUnreadWithoutSkipping(t *testing.T) {
-	e := testPane(t, 100, 30)
-	g := newTestApp(t, e)
-	g.settings.GUIGroup = "state"
-	g.mu.Lock()
-	g.sessions = []sessionInfo{
-		{Name: "a", CWD: "/x/a", Command: "claude", Unread: true},
-		{Name: "b", CWD: "/x/b", Command: "claude", Unread: true},
-		{Name: "c", CWD: "/x/c", Command: "claude"},
-	}
-	g.mu.Unlock()
-	g.rowsVer.Add(1)
-	order := func() (names []string) {
-		for _, r := range g.cachedRows() {
-			if !r.header && !r.stateHead {
-				names = append(names, r.s.Name)
-			}
-		}
-		return
-	}
-	g.selectSession("a")
-	if got := order(); len(got) != 3 || got[0] != "a" || got[1] != "b" {
-		t.Fatalf("order after reading a: %v", got)
-	}
-	g.stepSession(1)
-	if g.selected != "b" {
-		t.Fatalf("next from a went to %q, not b", g.selected)
-	}
-	// Then it goes to the row under b, wherever a settled.
-	before := order()
-	below := ""
-	for i, n := range before {
-		if n == "b" {
-			below = before[(i+1)%len(before)]
-		}
-	}
-	g.stepSession(1)
-	if g.selected != below {
-		t.Fatalf("next from b went to %q, the row under it is %q (%v)", g.selected, below, before)
-	}
-}
-
-// A new session is for the machine whose tab is in front, even when the
-// selected session is on another one.
 func TestGUINewSessionFollowsTheTabInFront(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)

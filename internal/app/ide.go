@@ -1286,7 +1286,16 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 			if width < 2 {
 				width = 2
 			}
-			b.WriteString(fmt.Sprintf("\033[%d;%dH%s┌%s┐\033[0m", row, col, color, fitCell(" "+title+" ", width-2)))
+			inner := width - 2
+			text := ""
+			if title != "" && inner > 4 {
+				text = ansi.Truncate(" "+title+" ", inner-1, "…")
+			}
+			pad := max(0, inner-1-ansi.StringWidth(text))
+			if text == "" {
+				pad = inner - 1
+			}
+			b.WriteString(fmt.Sprintf("\033[%d;%dH%s┌─\033[38;5;250m%s%s%s┐\033[0m", row, col, color, text, color, strings.Repeat("─", pad)))
 		}
 		drawBottom := func(row, col, width int, color, label string) {
 			if width < 2 {
@@ -1299,26 +1308,16 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 			}
 			b.WriteString(fmt.Sprintf("\033[%d;%dH%s└\033[38;5;250m%s%s%s┘\033[0m", row, col, color, text, color, strings.Repeat("─", inner-ansi.StringWidth(text))))
 		}
-		title := "Sessions"
+		title := ""
 		if remoteMode {
-			remoteName := strings.TrimPrefix(backend().Name(), "ssh:")
-			title += " · " + remoteName
+			title = strings.TrimPrefix(backend().Name(), "ssh:")
 		}
 		if filter != "" {
 			title += " /" + filter
 		}
-		rightTitle := "Session"
+		rightTitle := ""
 		if s, ok := selectedSession(); ok {
-			state := ""
-			if active, known := sessionActivity(s); known {
-				state = "quiet"
-				if active {
-					state = "active"
-				}
-			} else {
-				state = "?"
-			}
-			rightTitle = state + " · " + s.Name
+			rightTitle = shortName(s.Name)
 		} else if len(sessions) == 0 && sessionSelectionInitialized && listErr == nil {
 			rightTitle = shellTitle
 		} else if remoteMode && !sessionSelectionInitialized {
@@ -1329,15 +1328,15 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 		} else if mode == "rename" {
 			rightTitle = "Rename session"
 		}
-		leftTitle := "LAM · " + title
+		leftTitle := title
 		if sidebarCollapsed {
-			leftTitle = "LAM ›"
+			leftTitle = "›"
 		}
 		drawBorder(1, 1, sideWidth, leftTitle, leftColor)
 		drawBorder(1, sideWidth+1, cols-sideWidth, rightTitle, rightColor)
 
 		listCursor := sessionCursor
-		listRows := rows - 4 // header, bottom border, Settings and Help rows
+		listRows := rows - 3 // header, bottom border and the Help row
 		if listRows < 0 {
 			listRows = 0
 		}
@@ -1362,14 +1361,24 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 			b.WriteString(fmt.Sprintf("\033[%d;1H\033[2K%s│\033[0m", screenRow, leftColor))
 			cell := ""
 			if r < len(sidebarLines) && sidebarRows[sidebarLines[r].row].header {
+				// A project, as herdr shows a workspace: its name and a dot
+				// for its most pressing state.
 				h := sidebarRows[sidebarLines[r].row]
-				count := fmt.Sprintf("%d ", h.count)
-				arrow := "▾"
-				if h.collapsed {
-					arrow = "▸"
+				state := stateIdle
+				for _, o := range visibleNow {
+					if groupKey(o) == groupKey(sessionInfo{Host: h.host, CWD: h.cwd}) {
+						state = min(state, o.Phase())
+					}
 				}
-				name := fitCell(" "+arrow+" "+h.label, leftInner-len(count))
-				cell = "\033[1;38;5;110m" + name + "\033[0m\033[38;5;240m" + count + "\033[0m"
+				name := " " + h.label
+				if h.collapsed {
+					name += " ▸"
+				}
+				cell = "\033[1;38;5;252m" + name + "\033[0m" + map[sessionPhase]string{
+					stateBlocked: " \033[38;5;167m●\033[0m",
+					stateUnread:  " \033[38;5;209m●\033[0m",
+					stateWorking: " \033[38;5;108m●\033[0m",
+				}[state]
 			} else if r < len(sidebarLines) {
 				i := sidebarRows[sidebarLines[r].row].session
 				{
@@ -1379,9 +1388,14 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 						num = fmt.Sprint(i + 1)
 					}
 					unread := s.Unread || (!remoteMode && hasUnread(s.Name))
-					unreadDot := " "
-					if unread {
-						unreadDot = "\033[38;5;203m●\033[39m" // the colour only: a full reset would end the selection's background
+					// The state in a word when it calls for you, as herdr's agent list.
+					word := map[sessionPhase]string{
+						stateBlocked: "\033[38;5;167mneeds you\033[39m",
+						stateUnread:  "\033[38;5;209mdone\033[39m",
+						stateWorking: "\033[38;5;108mworking\033[39m",
+					}[s.Phase()]
+					if unread && word == "" {
+						word = "\033[38;5;209mdone\033[39m"
 					}
 					selected := i == sessionCursor
 					selectionBG := "\033[48;5;22m"
@@ -1393,16 +1407,16 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 						if nameWidth < 0 {
 							nameWidth = 0
 						}
-						cell = fmt.Sprintf("%s%s%s%s", num, activityMarker(s), fitCell(s.Name, nameWidth), unreadDot)
+						cell = fmt.Sprintf("%s%s%s", num, activityMarker(s), fitCell(s.Name, nameWidth))
 						if selected {
 							cell = selectionBG + fitCell(cell, leftInner) + "\033[0m"
 						}
 					} else {
-						nameWidth := leftInner - 7
+						nameWidth := leftInner - 7 - ansi.StringWidth(word)
 						if nameWidth < 1 {
 							nameWidth = 1
 						}
-						label := fitCell(sessionLabel(s), nameWidth-2)
+						label := fitCell(sessionLabel(s), nameWidth)
 						if selected {
 							label = "\033[1;38;5;255m" + label + "\033[22m"
 						} else if unread {
@@ -1412,7 +1426,7 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 						if selected {
 							edge = "\033[38;5;110m▌\033[39m" // a bright bar marks the selection
 						}
-						cell = fmt.Sprintf("%s %s %s %s %s", edge, num, activityMarker(s), label, unreadDot)
+						cell = fmt.Sprintf("%s %s %s %s %s", edge, num, activityMarker(s), label, word)
 						if selected {
 							cell = selectionBG + fitCell(cell, leftInner) + "\033[0m"
 						}
@@ -1424,13 +1438,6 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 					label = "No matches"
 				}
 				cell = "\033[38;5;240m " + label + "\033[0m"
-			}
-			if r == contentRows-2 && contentRows >= 3 {
-				if sidebarCollapsed {
-					cell = "\033[38;5;240m s"
-				} else {
-					cell = "\033[38;5;240m s Settings"
-				}
 			}
 			if r == contentRows-1 {
 				switch {
