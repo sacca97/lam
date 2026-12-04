@@ -201,3 +201,13 @@ func commandName(cmdline string) string {
 	}
 	return filepath.Base(fields[0])
 }
+
+// stopAllSessions stops sessions and describes each failure.
+func stopAllSessions(sessions []sessionInfo) (failed []string) {
+	for _, s := range sessions {
+		if err := killSessionIdentity(s); err != nil {
+			failed = append(failed, fmt.Sprintf("%s: %v", s.Name, err))
+		}
+	}
+	return failed
+}

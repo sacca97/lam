@@ -423,9 +423,7 @@ func (g *guiApp) confirmDialog() {
 				d.err = err.Error()
 				return
 			}
-			for _, l := range g.layouts {
-				l.renamed(old, newName)
-			}
+			g.layouts.rename(old, newName)
 			g.saveLayouts()
 			g.dropPane(old)
 			g.refreshSessions()
@@ -1173,7 +1171,7 @@ func (g *guiApp) layoutMenu(gtx layout.Context) {
 		{"New session here…", false, func() { g.openNewSessionIn(m.s.CWD, m.s.Host) }},
 		{"Stop…", true, func() { g.openStop(m.s) }},
 	}
-	if g.layoutOf(m.s.Name) >= 0 {
+	if g.layouts.of(m.s.Name) != nil {
 		items = slices.Insert(items, 0, menuItem{"Take out of the split", false, func() { g.dropFromLayouts(m.s.Name) }})
 	}
 	if m.front != "" && m.front != m.s.Name {

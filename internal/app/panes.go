@@ -94,3 +94,110 @@ func (n *paneNode) renamed(old, name string) {
 		leaf.Name = name
 	}
 }
+
+// paneLayouts are the splits kept between runs. A session is in one layout
+// at most; a layout of one pane is not kept, since a session alone needs none.
+type paneLayouts []*paneNode
+
+// of is the layout a session is in, or nil.
+func (ls paneLayouts) of(name string) *paneNode {
+	for _, l := range ls {
+		if l.find(name) != nil {
+			return l
+		}
+	}
+	return nil
+}
+
+// place puts name next to at, taking it out of any layout it was in.
+func (ls *paneLayouts) place(at, name string, dir splitDir) {
+	if at == "" || name == "" || at == name {
+		return
+	}
+	ls.drop(name)
+	if l := ls.of(at); l != nil {
+		l.splitAt(at, name, dir)
+		return
+	}
+	root := &paneNode{Name: at}
+	root.splitAt(at, name, dir)
+	*ls = append(*ls, root)
+}
+
+// drop takes sessions out of their layouts and reports whether any was in one.
+func (ls *paneLayouts) drop(names ...string) bool {
+	gone := func(n string) bool {
+		for _, x := range names {
+			if x == n {
+				return true
+			}
+		}
+		return false
+	}
+	out := (*ls)[:0]
+	changed := false
+	for _, l := range *ls {
+		before := len(l.names())
+		l = l.without(gone)
+		if l == nil || len(l.names()) != before {
+			changed = true
+		}
+		if l != nil && !l.leaf() {
+			out = append(out, l)
+		}
+	}
+	*ls = out
+	return changed
+}
+
+func (ls paneLayouts) rename(old, name string) {
+	for _, l := range ls {
+		l.renamed(old, name)
+	}
+}
+
+// loadLayouts keeps the saved layouts that still split something.
+func loadLayouts(saved []*paneNode) paneLayouts {
+	var out paneLayouts
+	for _, l := range saved {
+		if l != nil && !l.leaf() {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// nearestPane is the pane whose rectangle is next to from in the direction
+// (dx, dy), or "" when there is none on that side.
+func nearestPane(from image.Rectangle, rects map[string]image.Rectangle, dx, dy int) string {
+	mid := func(r image.Rectangle) image.Point { return r.Min.Add(r.Max).Div(2) }
+	dist := func(a, b int) int {
+		if a < b {
+			return b - a
+		}
+		return a - b
+	}
+	best, bestD := "", 1<<30
+	for name, r := range rects {
+		if r.Empty() || r == from {
+			continue
+		}
+		var d int
+		switch {
+		case dx > 0 && r.Min.X >= from.Max.X:
+			d = r.Min.X - from.Max.X + dist(mid(r).Y, mid(from).Y)
+		case dx < 0 && r.Max.X <= from.Min.X:
+			d = from.Min.X - r.Max.X + dist(mid(r).Y, mid(from).Y)
+		case dy > 0 && r.Min.Y >= from.Max.Y:
+			d = r.Min.Y - from.Max.Y + dist(mid(r).X, mid(from).X)
+		case dy < 0 && r.Max.Y <= from.Min.Y:
+			d = from.Min.Y - r.Max.Y + dist(mid(r).X, mid(from).X)
+		default:
+			continue
+		}
+		if d < bestD || d == bestD && name < best {
+			best, bestD = name, d
+		}
+	}
+	return best
+}

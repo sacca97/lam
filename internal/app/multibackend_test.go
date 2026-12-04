@@ -72,25 +72,6 @@ func TestMultiBackendKeepsRemoteListingWhileItIsDown(t *testing.T) {
 	}
 }
 
-func TestTerminalsAreMatchedPerMachine(t *testing.T) {
-	list := []sessionInfo{
-		{Name: "claude-app"},
-		{Name: "term-claude-app-12345678"},
-		{Name: "term-claude-app-abcdefgh", Host: "box"}, // an owner-less terminal on another machine
-		{Name: "box/term-claude-app-abcdefgh", Host: "box"},
-	}
-	got := hideOwnedTerminals(list)
-	if len(got) != 3 {
-		t.Fatalf("only the local terminal belongs to the local owner: %+v", got)
-	}
-	if l, ok := terminalSessionLabel("box/term-claude-app-abcdefgh"); !ok || l != "claude-app" {
-		t.Fatalf("label = %q, %v", l, ok)
-	}
-	if terminalLabelFor("box/claude-app") != "claude-app" {
-		t.Fatal("a host prefix is not part of a terminal's label")
-	}
-}
-
 func TestSessionsSortLocalFirstAndGroupPerHost(t *testing.T) {
 	a := sessionInfo{Name: "x", CWD: "/p"}
 	b := sessionInfo{Name: "box/x", CWD: "/p", Host: "box"}

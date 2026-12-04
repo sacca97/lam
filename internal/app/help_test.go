@@ -7,7 +7,7 @@ import (
 
 func TestKeyboardHelpOverlayShowsShortcutsInPopup(t *testing.T) {
 	overlay := keyboardHelpOverlay(80, 24)
-	for _, want := range []string{"LAM shortcuts", "Ctrl+Space", "Shift+drag", "Select/copy text", "New session", "Toggle terminal", "Quit LAM"} {
+	for _, want := range []string{"LAM shortcuts", "Ctrl+Space", "Shift+drag", "Select/copy text", "New session", "Split down", "Zoom the pane", "Quit LAM"} {
 		if !strings.Contains(overlay, want) {
 			t.Errorf("keyboard help popup is missing %q", want)
 		}

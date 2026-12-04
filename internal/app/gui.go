@@ -114,7 +114,7 @@ type guiApp struct {
 	shapes    map[shapeKey]shapedLine
 	shapesOld map[shapeKey]shapedLine
 
-	layouts    []*paneNode          // the split layouts, saved in the settings
+	layouts    paneLayouts          // the split layouts, saved in the settings
 	single     *paneNode            // the layout of a session shown alone
 	panes      map[string]*guiPane  // the sessions attached for drawing
 	pending    map[string]time.Time // panes whose session was started but is not listed yet
@@ -234,11 +234,7 @@ func newGUIState() *guiApp {
 			g.win.Invalidate()
 		}
 	})
-	for _, l := range g.settings.GUILayouts {
-		if l != nil && !l.leaf() {
-			g.layouts = append(g.layouts, l)
-		}
-	}
+	g.layouts = loadLayouts(g.settings.Layouts)
 	return g
 }
 

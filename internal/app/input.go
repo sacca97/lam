@@ -41,12 +41,11 @@ func focusChordFromEnv() focusChordMode {
 }
 
 type inputEvent struct {
-	data           []byte
-	focus          bool
-	sidebarToggle  bool
-	terminalToggle bool
-	action         string // detach, quit-all, prev or next: work from anywhere in the UI
-	mouse          *terminalMouseEvent
+	data          []byte
+	focus         bool
+	sidebarToggle bool
+	action        string // detach, quit-all, prev, next or a pane key: work from anywhere in the UI
+	mouse         *terminalMouseEvent
 }
 
 type terminalMouseEvent struct {
@@ -160,8 +159,8 @@ func (d *terminalInputDecoder) process() []inputEvent {
 			// Alt-prefixed keys are complete two-byte units for our purposes.
 			seq := append([]byte(nil), d.pending[:2]...)
 			consume(2)
-			if string(seq) == "\x1bt" {
-				events = append(events, inputEvent{terminalToggle: true})
+			if action := altKeyAction(string(seq)); action != "" {
+				events = append(events, inputEvent{action: action})
 				continue
 			}
 			events = append(events, inputEvent{data: seq})
@@ -315,6 +314,30 @@ func globalKeyAction(seq string) string {
 		return "window-focus"
 	case "\x1b[O":
 		return "window-blur"
+	case "\x1b[1;4A": // Alt+Shift+arrows move between split panes
+		return "pane-up"
+	case "\x1b[1;4B":
+		return "pane-down"
+	case "\x1b[1;4C":
+		return "pane-right"
+	case "\x1b[1;4D":
+		return "pane-left"
+	}
+	return ""
+}
+
+// altKeyAction names the Alt+letter keys that work on panes from anywhere:
+// Alt+T splits down, Alt+V splits right, Alt+Z zooms, Alt+X closes.
+func altKeyAction(seq string) string {
+	switch seq {
+	case "\x1bt":
+		return "split-down"
+	case "\x1bv":
+		return "split-right"
+	case "\x1bz":
+		return "zoom"
+	case "\x1bx":
+		return "close-pane"
 	}
 	return ""
 }

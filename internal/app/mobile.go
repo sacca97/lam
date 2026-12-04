@@ -65,9 +65,6 @@ func (l *MobileLink) Sessions() ([]MobileSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	// An agent's own shell is part of it; the list shows the agents, as the
-	// desktop window does.
-	list = hideOwnedTerminals(list)
 	out := make([]MobileSession, 0, len(list))
 	for _, s := range list {
 		out = append(out, MobileSession{Name: s.Name, CWD: s.CWD, Command: s.Command, Activity: s.Activity, Unread: s.Unread, Clients: s.Clients})

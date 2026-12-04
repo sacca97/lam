@@ -31,51 +31,6 @@ func activityMarker(s sessionInfo) string {
 	return "\033[38;5;240m○\033[39m"
 }
 
-func splitPaneHeightsPct(contentRows int, terminalVisible bool, percent int) (mainRows, terminalRows int) {
-	if contentRows <= 0 {
-		return 0, 0
-	}
-	if !terminalVisible || contentRows < 5 {
-		return contentRows, 0
-	}
-	terminalRows = max(2, contentRows*percent/100)
-	terminalRows = min(terminalRows, contentRows-3)
-	mainRows = contentRows - terminalRows - 1
-	return mainRows, terminalRows
-}
-
-// paneGeometry is the size of the session pane and, when visible, the
-// integrated terminal. With right set the terminal is a column beside the
-// session pane (one column is the divider); otherwise it is a block below it
-// (one row is the divider). termW and termH are zero while it is hidden.
-type paneGeometry struct {
-	right        bool
-	mainW, mainH int
-	termW, termH int
-}
-
-const (
-	minSideBySideMainWidth = 40
-	minSideBySideTermWidth = 20
-)
-
-func paneGeometryFor(totalW, contentRows int, terminalVisible bool, placement string, percent int) paneGeometry {
-	g := paneGeometry{mainW: max(1, totalW), mainH: max(1, contentRows)}
-	if !terminalVisible || contentRows <= 0 {
-		return g
-	}
-	if placement == terminalRight {
-		termW := max(minSideBySideTermWidth, totalW*percent/100)
-		// Too narrow for two usable panes: fall back to the block below.
-		if mainW := totalW - termW - 1; mainW >= minSideBySideMainWidth {
-			return paneGeometry{right: true, mainW: mainW, mainH: contentRows, termW: termW, termH: contentRows}
-		}
-	}
-	mainH, termH := splitPaneHeightsPct(contentRows, true, percent)
-	g.mainH, g.termH, g.termW = max(1, mainH), termH, g.mainW
-	return g
-}
-
 // fitCell truncates terminal text by display cells, preserving complete ANSI
 // sequences and grapheme clusters, then pads it to exactly width cells.
 func fitCell(s string, width int) string {

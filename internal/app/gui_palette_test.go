@@ -96,7 +96,7 @@ func TestGUISplitsPanes(t *testing.T) {
 	if g.panes["gui-one"] == nil || g.panes["gui-two"] == nil || g.selected != "gui-two" {
 		t.Fatalf("panes = %v, selected %q", g.panes, g.selected)
 	}
-	if len(loadSettings().GUILayouts) != 1 {
+	if len(loadSettings().Layouts) != 1 {
 		t.Fatal("the layout was not saved")
 	}
 	// Selecting either session shows the split; Ctrl+Alt+← goes back.

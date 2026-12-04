@@ -691,7 +691,7 @@ func TestRenderSplitScreenshot(t *testing.T) {
 	root := &paneNode{Name: "claude-lam"}
 	root.splitAt("claude-lam", "opencode-notes", splitRight)
 	root.splitAt("claude-lam", "shell-lam", splitDown)
-	g.layouts = []*paneNode{root}
+	g.layouts = paneLayouts{root}
 	g.windowFocused = true
 	img := renderGUI(t, g, 1240, 720, 1)
 	dir := os.Getenv("GUI_SHOT_DIR")

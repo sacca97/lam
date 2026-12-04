@@ -6,23 +6,8 @@ import (
 	"path/filepath"
 )
 
-const (
-	terminalBelow = "below"
-	terminalRight = "right"
-)
-
-var terminalPercents = []int{30, 40, 50}
-
-// Dragging the divider can leave any size between these.
-const (
-	minTerminalPercent = 15
-	maxTerminalPercent = 80
-)
-
 // uiSettings are the interface preferences kept between runs.
 type uiSettings struct {
-	TerminalPlacement string      `json:"terminalPlacement"`
-	TerminalPercent   int         `json:"terminalPercent"`
 	SidebarWidth      int         `json:"sidebarWidth,omitempty"`      // 0 keeps the default
 	CollapsedProjects []string    `json:"collapsedProjects,omitempty"` // folders folded in the sidebar
 	MuteNotifications bool        `json:"muteNotifications,omitempty"` // no desktop notification when an agent finishes
@@ -36,28 +21,22 @@ type uiSettings struct {
 	TailnetHosts      []string    `json:"tailnetHosts,omitempty"`      // hosts seen as machines of the tailnet
 	GUITheme          string      `json:"guiTheme,omitempty"`          // "dark" (default), "light", "catppuccin", "gruvbox", "nord" or "dracula"
 	GUISidebarWidth   float32     `json:"guiSidebarWidth,omitempty"`   // lam-gui sidebar width in dp; 0 keeps the default
-	GUILayouts        []*paneNode `json:"guiLayouts,omitempty"`        // lam-gui's split panes, by session name
+	Layouts           []*paneNode `json:"layouts,omitempty"`           // the split panes, by session name, in the window and the terminal interface
 }
 
 // settingsCount is the number of rows in the settings box.
-const settingsCount = 3
+const settingsCount = 1
 
 func settingsPath() string { return filepath.Join(stateDir(), "settings.json") }
 
 func defaultSettings() uiSettings {
-	return uiSettings{TerminalPlacement: terminalRight, TerminalPercent: 40}
+	return uiSettings{}
 }
 
 func loadSettings() uiSettings {
 	s := defaultSettings()
 	if data, err := os.ReadFile(settingsPath()); err == nil {
 		_ = json.Unmarshal(data, &s)
-	}
-	if s.TerminalPlacement != terminalBelow && s.TerminalPlacement != terminalRight {
-		s.TerminalPlacement = defaultSettings().TerminalPlacement
-	}
-	if s.TerminalPercent < minTerminalPercent || s.TerminalPercent > maxTerminalPercent {
-		s.TerminalPercent = defaultSettings().TerminalPercent
 	}
 	return s
 }
@@ -68,17 +47,6 @@ func saveSettings(s uiSettings) {
 		return
 	}
 	_ = writeFileAtomic(settingsPath(), data, 0644)
-}
-
-// cyclePercent moves to the next (or previous) allowed terminal size.
-func cyclePercent(current, step int) int {
-	i := 0 // the preset nearest to a size set by dragging
-	for j, p := range terminalPercents {
-		if abs(p-current) < abs(terminalPercents[i]-current) {
-			i = j
-		}
-	}
-	return terminalPercents[(i+step+len(terminalPercents))%len(terminalPercents)]
 }
 
 func abs(n int) int {

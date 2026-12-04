@@ -16,7 +16,6 @@ type terminalSelectionPoint struct {
 // selection keeps its place while the view scrolls under a drag.
 type terminalTextSelection struct {
 	pane     *embedded
-	terminal bool // the integrated terminal rather than the session pane
 	start    terminalSelectionPoint
 	end      terminalSelectionPoint
 	dragging bool

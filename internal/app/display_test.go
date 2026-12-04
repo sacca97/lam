@@ -70,42 +70,8 @@ func TestFitCellUsesDisplayWidthAndPreservesANSI(t *testing.T) {
 	}
 }
 
-func TestSplitPaneHeightsUsesThirtyPercentTerminal(t *testing.T) {
-	main, terminal := splitPaneHeightsPct(21, true, 30)
-	if main != 14 || terminal != 6 {
-		t.Fatalf("split = main %d, terminal %d; want 14 and 6 rows", main, terminal)
-	}
-	if main+terminal+1 != 21 {
-		t.Fatalf("split uses %d rows, want 21 including divider", main+terminal+1)
-	}
-	if main, terminal := splitPaneHeightsPct(21, false, 30); main != 21 || terminal != 0 {
-		t.Fatalf("unsplit = main %d, terminal %d; want 21 and 0", main, terminal)
-	}
-}
-
 func ansiWidth(s string) int {
 	return ansi.StringWidth(s)
-}
-
-func TestPaneGeometry(t *testing.T) {
-	g := paneGeometryFor(100, 30, true, terminalRight, 40)
-	if !g.right || g.termW != 40 || g.mainW != 59 || g.mainH != 30 || g.termH != 30 {
-		t.Fatalf("right 40%% = %#v", g)
-	}
-	// Narrow windows fall back to the block below.
-	if g := paneGeometryFor(60, 30, true, terminalRight, 50); g.right || g.termH == 0 || g.mainW != 60 || g.termW != 60 {
-		t.Fatalf("narrow fallback = %#v", g)
-	}
-	below := paneGeometryFor(100, 30, true, terminalBelow, 40)
-	if below.right || below.mainH+below.termH+1 != 30 || below.termW != 100 {
-		t.Fatalf("below = %#v", below)
-	}
-	if g := paneGeometryFor(100, 30, false, terminalRight, 40); g.termH != 0 || g.mainW != 100 || g.mainH != 30 {
-		t.Fatalf("hidden = %#v", g)
-	}
-	if got := cyclePercent(50, 1); got != 30 {
-		t.Fatalf("cyclePercent wraps to %d", got)
-	}
 }
 
 func TestSidebarRowsGroupSessionsByProject(t *testing.T) {

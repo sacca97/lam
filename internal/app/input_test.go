@@ -137,11 +137,20 @@ func TestPopUTF8RemovesOneRune(t *testing.T) {
 	}
 }
 
-func TestTerminalInputDecoderRecognizesAltT(t *testing.T) {
-	d := newTerminalInputDecoder(focusChordBoth)
-	events := d.Feed([]byte("a\x1btb"))
-	if len(events) != 3 || !events[1].terminalToggle || string(events[0].data) != "a" || string(events[2].data) != "b" {
-		t.Fatalf("events = %#v, want a, terminal toggle, b", events)
+func TestTerminalInputDecoderRecognizesPaneKeys(t *testing.T) {
+	for input, want := range map[string]string{
+		"a\x1btb":     "split-down",
+		"a\x1bvb":     "split-right",
+		"a\x1bzb":     "zoom",
+		"a\x1bxb":     "close-pane",
+		"a\x1b[1;4Cb": "pane-right",
+		"a\x1b[1;4Ab": "pane-up",
+	} {
+		d := newTerminalInputDecoder(focusChordBoth)
+		events := d.Feed([]byte(input))
+		if len(events) != 3 || events[1].action != want || string(events[0].data) != "a" || string(events[2].data) != "b" {
+			t.Fatalf("%q: events = %#v, want a, %s, b", input, events, want)
+		}
 	}
 }
 

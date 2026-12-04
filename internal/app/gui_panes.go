@@ -29,24 +29,14 @@ type guiPane struct {
 	seen bool // drawn this frame
 }
 
-// layoutOf is the saved layout the session is in, or -1.
-func (g *guiApp) layoutOf(name string) int {
-	for i, l := range g.layouts {
-		if l.find(name) != nil {
-			return i
-		}
-	}
-	return -1
-}
-
 // currentLayout is what the main area shows: the selected session's layout,
 // or the session alone.
 func (g *guiApp) currentLayout() *paneNode {
 	if g.selected == "" {
 		return nil
 	}
-	if i := g.layoutOf(g.selected); i >= 0 {
-		return g.layouts[i]
+	if l := g.layouts.of(g.selected); l != nil {
+		return l
 	}
 	if g.single == nil || g.single.Name != g.selected {
 		g.single = &paneNode{Name: g.selected}
@@ -57,18 +47,10 @@ func (g *guiApp) currentLayout() *paneNode {
 // placeBeside puts name next to the selected session, taking it out of any
 // layout it was in, and gives it the keyboard.
 func (g *guiApp) placeBeside(name string, dir splitDir) {
-	at := g.selected
-	if at == "" || name == "" || name == at {
+	if g.selected == "" || name == "" || name == g.selected {
 		return
 	}
-	g.dropFromLayouts(name)
-	if i := g.layoutOf(at); i >= 0 {
-		g.layouts[i].splitAt(at, name, dir)
-	} else {
-		root := &paneNode{Name: at}
-		root.splitAt(at, name, dir)
-		g.layouts = append(g.layouts, root)
-	}
+	g.layouts.place(g.selected, name, dir)
 	g.zoomed = false
 	g.saveLayouts()
 	g.selectSession(name)
@@ -76,34 +58,13 @@ func (g *guiApp) placeBeside(name string, dir splitDir) {
 
 // dropFromLayouts takes a session out of the split it is in; it keeps running.
 func (g *guiApp) dropFromLayouts(names ...string) {
-	drop := func(n string) bool {
-		for _, x := range names {
-			if x == n {
-				return true
-			}
-		}
-		return false
-	}
-	out := g.layouts[:0]
-	changed := false
-	for _, l := range g.layouts {
-		before := len(l.names())
-		l = l.without(drop)
-		if l == nil || before != len(l.names()) {
-			changed = true
-		}
-		if l != nil && !l.leaf() {
-			out = append(out, l)
-		}
-	}
-	g.layouts = out
-	if changed {
+	if g.layouts.drop(names...) {
 		g.saveLayouts()
 	}
 }
 
 func (g *guiApp) saveLayouts() {
-	g.settings.GUILayouts = g.layouts
+	g.settings.Layouts = g.layouts
 	saveSettings(g.settings)
 }
 
@@ -154,37 +115,14 @@ func (g *guiApp) moveFocus(dx, dy int) {
 	if cur == nil || g.zoomed {
 		return
 	}
-	from := cur.rect
-	best, bestD := "", 1<<30
+	rects := map[string]image.Rectangle{}
 	for _, name := range root.names() {
-		r := root.find(name).rect
-		if name == g.selected || r.Empty() {
-			continue
-		}
-		var d int
-		switch {
-		case dx > 0 && r.Min.X >= from.Max.X:
-			d = r.Min.X - from.Max.X + abs(midY(r)-midY(from))
-		case dx < 0 && r.Max.X <= from.Min.X:
-			d = from.Min.X - r.Max.X + abs(midY(r)-midY(from))
-		case dy > 0 && r.Min.Y >= from.Max.Y:
-			d = r.Min.Y - from.Max.Y + abs(midX(r)-midX(from))
-		case dy < 0 && r.Max.Y <= from.Min.Y:
-			d = from.Min.Y - r.Max.Y + abs(midX(r)-midX(from))
-		default:
-			continue
-		}
-		if d < bestD {
-			best, bestD = name, d
-		}
+		rects[name] = root.find(name).rect
 	}
-	if best != "" {
-		g.focusPane(best)
+	if next := nearestPane(cur.rect, rects, dx, dy); next != "" {
+		g.focusPane(next)
 	}
 }
-
-func midX(r image.Rectangle) int { return (r.Min.X + r.Max.X) / 2 }
-func midY(r image.Rectangle) int { return (r.Min.Y + r.Max.Y) / 2 }
 
 // focusPane gives the keyboard to the pane of a session in the layout shown.
 func (g *guiApp) focusPane(name string) {

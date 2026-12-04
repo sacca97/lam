@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"os"
 	"os/exec"
@@ -53,7 +54,6 @@ type embedded struct {
 	name           string
 	identity       string
 	shell          bool
-	managed        bool
 	cmd            *exec.Cmd          // local sessions: the process attached to the session
 	ptmx           *os.File           // local sessions: its terminal
 	stream         io.ReadWriteCloser // remote sessions: the channel on the remote connection
@@ -140,21 +140,6 @@ func startEmbedded(name string, cols, rows int, dirty *dirtyFlag) (*embedded, er
 	cmd := attacher.AttachCmd(short)
 	cmd.Env = append(envWithout("TMUX", "TERM"), "TERM=xterm-256color")
 	return startEmbeddedCommand(name, cmd, false, "", cols, rows, dirty)
-}
-
-func startShellEmbedded(name, cwd string, cols, rows int, dirty *dirtyFlag) (*embedded, error) {
-	if err := newSession(name, cwd, fallbackShellCommand); err != nil {
-		return nil, err
-	}
-	p, err := startEmbedded(name, cols, rows, dirty)
-	if err != nil {
-		_ = killSession(name)
-		return nil, err
-	}
-	p.shell = true
-	p.managed = true
-	p.setWorkingDirectory(cwd)
-	return p, nil
 }
 
 // newEmbedded builds a pane and its emulator. What the terminal sends back
@@ -348,17 +333,6 @@ func (e *embedded) queueFrame(typ byte, payload []byte) error {
 	}
 }
 
-// ownedClients is how many attached clients the pane itself accounts for.
-func (e *embedded) ownedClients() int {
-	if e.done.Load() {
-		return 0
-	}
-	if e.stream != nil || (e.cmd != nil && e.cmd.Process != nil) {
-		return 1
-	}
-	return 0
-}
-
 func (e *embedded) workingDirectory() string {
 	e.cwdMu.RLock()
 	defer e.cwdMu.RUnlock()
@@ -450,34 +424,6 @@ func (e *embedded) close() {
 		}
 		go e.cmd.Wait()
 	}
-}
-
-func disposeFallbackShell(p *embedded) (preserved bool, err error) {
-	if p == nil {
-		return false, nil
-	}
-	if !p.managed {
-		p.close()
-		return false, nil
-	}
-	ownedClients := p.ownedClients()
-	preserved, err = cleanupFallbackSession(p.name, ownedClients)
-	p.close()
-	return preserved, err
-}
-
-func cleanupFallbackSession(name string, ownedClients int) (preserved bool, err error) {
-	busy, attachedClients, err := sessionRuntimeStatus(name)
-	if err != nil {
-		return true, err
-	}
-	if busy || attachedClients > ownedClients {
-		return true, nil
-	}
-	if err := killSession(name); err != nil {
-		return true, err
-	}
-	return false, nil
 }
 
 func runIDE(promptMe bool, launchDir string) {
@@ -583,21 +529,9 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 	}
 	dirty := newDirtyFlag()
 	dirty.Store(true)
+	// Every pane is a session; panes holds those attached for drawing.
 	panes := map[string]*embedded{}
-	managedShellNames := make(map[string]struct{})
-	terminalVisible := false
-	terminalFocused := false
-	terminalPanes := make(map[string]*embedded)
-	closeInactivePanes := func(keep string) {
-		for name, p := range panes {
-			if name != keep {
-				p.close()
-				delete(panes, name)
-			}
-		}
-	}
-	var emptyShell *embedded
-	emptyShellStarted := false
+	emptyShellStarted := false // a shell was started for an empty machine
 	sidebarCollapsed := false
 	settings := loadSettings()
 	collapsedProjects := map[string]bool{}
@@ -616,69 +550,95 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		}
 	}
 	updateSidebarWidth()
-	geom := func() paneGeometry {
-		return paneGeometryFor(cols-sideWidth-2, rows-2, terminalVisible, settings.TerminalPlacement, settings.TerminalPercent)
+	layouts := loadLayouts(settings.Layouts)
+	saveLayouts := func() {
+		settings.Layouts = layouts
+		saveSettings(settings)
+	}
+	zoomed := false
+	var single *paneNode // the layout of a session shown alone
+	// mainArea is the panes' area in 1-based screen cells.
+	mainArea := func() image.Rectangle {
+		return image.Rect(sideWidth+2, 2, sideWidth+2+max(1, cols-sideWidth-2), 2+max(1, rows-2))
 	}
 	paneSize := func() (int, int) {
-		g := geom()
-		return g.mainW, g.mainH
+		r := mainArea()
+		return r.Dx(), r.Dy()
 	}
-	terminalPaneSize := func() (int, int) {
-		g := geom()
-		return g.termW, g.termH
-	}
-	// terminalOrigin is the screen cell (1-based) of the terminal's top-left.
-	terminalOrigin := func() (int, int) {
-		g := geom()
-		if g.right {
-			return sideWidth + 2 + g.mainW + 1, 2
+	// selectedName is set below, once the session list exists.
+	var selectedName func() string
+	currentLayout := func() *paneNode {
+		name := selectedName()
+		if name == "" {
+			return nil
 		}
-		return sideWidth + 2, g.mainH + 3
+		if l := layouts.of(name); l != nil {
+			return l
+		}
+		if single == nil || single.Name != name {
+			single = &paneNode{Name: name}
+		}
+		return single
+	}
+	// paneLayout is where each pane of the layout shown goes.
+	paneLayout := func() (leaves []tuiLeaf, divs []tuiDivider) {
+		root := currentLayout()
+		if root == nil {
+			return nil, nil
+		}
+		area := mainArea()
+		if zoomed || root.leaf() {
+			return []tuiLeaf{{name: selectedName(), rect: area, body: area}}, nil
+		}
+		layoutCells(root, area, &leaves, &divs)
+		return leaves, divs
+	}
+	leafOf := func(name string) (tuiLeaf, bool) {
+		leaves, _ := paneLayout()
+		for _, l := range leaves {
+			if l.name == name {
+				return l, true
+			}
+		}
+		return tuiLeaf{}, false
 	}
 	const (
 		regionNone = iota
-		regionMain
-		regionTerminal
+		regionPane
+		regionTitle
 		regionDivider
 	)
-	// locate maps a screen cell to the pane under it and the cell inside it.
-	locate := func(x, y int) (region, lx, ly int) {
-		if x < sideWidth+2 || x >= cols || y < 2 || y >= rows {
-			return regionNone, 0, 0
-		}
-		if g := geom(); g.termH > 0 {
-			tx, ty := terminalOrigin()
-			if g.right {
-				if x == tx-1 {
-					return regionDivider, 0, 0
-				}
-				if x >= tx {
-					return regionTerminal, x - tx, y - ty
-				}
-			} else {
-				if y == ty-1 {
-					return regionDivider, 0, 0
-				}
-				if y >= ty {
-					return regionTerminal, x - tx, y - ty
-				}
+	// locate maps a screen cell to what is under it: a pane (with the cell
+	// inside its terminal), its title row, or a divider.
+	locate := func(x, y int) (region int, leaf tuiLeaf, div *paneNode, lx, ly int) {
+		pt := image.Pt(x, y)
+		leaves, divs := paneLayout()
+		for _, d := range divs {
+			if pt.In(d.rect) && d.node.Dir == splitRight {
+				return regionDivider, tuiLeaf{}, d.node, 0, 0
 			}
 		}
-		return regionMain, x - (sideWidth + 2), y - 2
+		for _, l := range leaves {
+			if !pt.In(l.rect) {
+				continue
+			}
+			if pt.In(l.body) {
+				return regionPane, l, nil, x - l.body.Min.X, y - l.body.Min.Y
+			}
+			for _, d := range divs {
+				if pt.In(d.rect) {
+					return regionTitle, l, d.node, 0, 0 // a title row that is also a split's handle
+				}
+			}
+			return regionTitle, l, nil, 0, 0
+		}
+		return regionNone, tuiLeaf{}, nil, 0, 0
 	}
 	resizePanes := func() {
-		w, h := paneSize()
-		for _, p := range panes {
-			p.resize(w, h)
-		}
-		if emptyShell != nil {
-			emptyShell.resize(w, h)
-		}
-		if len(terminalPanes) > 0 {
-			if terminalW, terminalH := terminalPaneSize(); terminalH > 0 {
-				for _, p := range terminalPanes {
-					p.resize(terminalW, terminalH)
-				}
+		leaves, _ := paneLayout()
+		for _, l := range leaves {
+			if p := panes[l.name]; p != nil {
+				p.resize(max(1, l.body.Dx()), max(1, l.body.Dy()))
 			}
 		}
 	}
@@ -720,29 +680,12 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		if listErr != nil {
 			sessions = nil
 		}
-		sessions = hideOwnedTerminals(sessions)
 	}
-	stopTerminalsOnExit := false
 	defer func() {
 		for _, p := range panes {
-			if p.managed {
-				_, _ = disposeFallbackShell(p)
-			} else {
-				p.close()
-			}
-		}
-		if emptyShell != nil {
-			_, _ = disposeFallbackShell(emptyShell)
-		}
-		for _, p := range terminalPanes {
-			if stopTerminalsOnExit {
-				_, _ = disposeFallbackShell(p)
-			} else {
-				p.close() // detach: the shell keeps running for the next run
-			}
+			p.close() // detach: every session keeps running
 		}
 	}()
-	managedShellName := ""
 	lastSession := lastSelectedSession()
 	sessionCursor := preferredSessionIndex(sessions, lastSession)
 	sessionSelectionInitialized := !remoteMode && listErr == nil
@@ -762,11 +705,10 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 	renameError := ""
 	lastList := time.Now()
 	decoder := newTerminalInputDecoder(focusChordFromEnv())
-	shellInput := shellCommandTracker{trackable: true}
-	mouseCaptureSession := ""
-	mouseCaptureShell := false
-	mouseCaptureTerminal := false
-	dividerDrag := false // the divider between the panes is being dragged
+	mouseCaptureSession := "" // the pane a mouse press went to, for its release
+	var dividerDrag *paneNode // the split whose divider is being dragged
+	var dividerFocus string   // the pane to focus when a title-row press was not a drag
+	var dividerMoved bool
 	sidebarDrag := false // the edge of the sidebar is being dragged
 	var textSelection terminalTextSelection
 	var lastSelectionScroll time.Time
@@ -811,6 +753,21 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		}
 		return visible[sessionCursor], true
 	}
+	pendingNewSession := ""
+	selectedName = func() string {
+		if s, ok := selectedSession(); ok {
+			return s.Name
+		}
+		return ""
+	}
+	sessionNamed := func(name string) (sessionInfo, bool) {
+		for _, s := range sessions {
+			if s.Name == name {
+				return s, true
+			}
+		}
+		return sessionInfo{}, false
+	}
 	awake := newKeepAwake()
 	finishes := newFinishWatcher()
 	var notices noticeWatcher
@@ -819,23 +776,8 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 	windowFocused := true                      // until the terminal reports otherwise
 	linkWasUp, linkGen, lastLinkDraw := true, 0, time.Time{}
 	defer awake.Release()
-	pendingNewSession := ""
 	remoteListUpdates := make(chan sessionListResult, 1)
 	remoteListInFlight := false
-	filteredManagedShells := func(next []sessionInfo) []sessionInfo {
-		next = hideOwnedTerminals(next)
-		if managedShellName == "" && len(managedShellNames) == 0 {
-			return next
-		}
-		visible := make([]sessionInfo, 0, len(next))
-		for _, session := range next {
-			_, managed := managedShellNames[session.Name]
-			if session.Name != managedShellName && !managed {
-				visible = append(visible, session)
-			}
-		}
-		return visible
-	}
 	// The list is polled every second; redraw only when what is shown changed.
 	lastListSignature, lastListError := "", ""
 	listSignature := func(list []sessionInfo) string {
@@ -856,7 +798,6 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 			return
 		}
 		lastListError = ""
-		next = filteredManagedShells(next)
 		notifyOpen := func(name, title, body string) {
 			notify(title, body, func() {
 				select {
@@ -867,8 +808,16 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		}
 		// The session on screen in a focused window needs no notification.
 		onScreen := func(name string) bool {
-			shown, ok := selectedSession()
-			return settings.MuteNotifications || (windowFocused && ok && shown.Name == name)
+			if settings.MuteNotifications {
+				return true
+			}
+			leaves, _ := paneLayout()
+			for _, l := range leaves {
+				if l.name == name {
+					return windowFocused
+				}
+			}
+			return false
 		}
 		now := time.Now()
 		for _, s := range notices.update(next) {
@@ -943,24 +892,18 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 				delete(panes, name)
 			}
 		}
-		for owner, p := range terminalPanes {
-			var found bool
-			for i := range sessions {
-				if sessions[i].Name == owner {
-					found = true
-					break
+		// Sessions that ended leave their layouts; one not listed yet stays.
+		var gone []string
+		for _, l := range layouts {
+			for _, name := range l.names() {
+				if _, ok := sessionNamed(name); !ok && name != pendingNewSession {
+					gone = append(gone, name)
 				}
 			}
-			if !found {
-				delete(terminalPanes, owner)
-				if textSelection.pane == p {
-					textSelection = terminalTextSelection{}
-				}
-				delete(managedShellNames, p.name)
-				// Best effort: keep a busy terminal as a standalone session,
-				// otherwise drop it. The next list refresh picks up the result.
-				_, _ = disposeFallbackShell(p)
-			}
+		}
+		if len(gone) > 0 && layouts.drop(gone...) {
+			saveLayouts()
+			resizePanes()
 		}
 	}
 	refreshSessions := func() {
@@ -993,52 +936,28 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 	if remoteMode {
 		refreshSessions()
 	}
-	current := func() *embedded {
-		if len(sessions) == 0 && sessionSelectionInitialized && (listErr == nil || emptyShell != nil) {
-			if emptyShell == nil && !emptyShellStarted {
-				emptyShellStarted = true
-				w, h := paneSize()
-				managedShellName = launcherSessionName("terminal", sessions)
-				managedShellNames[managedShellName] = struct{}{}
-				p, err := startShellEmbedded(managedShellName, launchDir, w, h, dirty)
-				if err != nil {
-					delete(managedShellNames, managedShellName)
-					managedShellName = ""
-					message = fmt.Sprintf("Start shell: %v", err)
-				} else {
-					emptyShell = p
-					focusSession = true
-				}
-			}
-			if emptyShell != nil {
-				if emptyShell.done.Load() {
-					focusSession = false
-				}
-				return emptyShell
-			}
-			return nil
+	// ensureShell starts a shell when the machine has no sessions at all, so
+	// lam opens on a terminal. Once only: if it is stopped, lam stays empty.
+	ensureShell := func() {
+		if len(sessions) > 0 || !sessionSelectionInitialized || listErr != nil || emptyShellStarted {
+			return
 		}
-		if emptyShell != nil {
-			p := emptyShell
-			emptyShell = nil
-			emptyShellStarted = false
-			delete(managedShellNames, managedShellName)
-			managedShellName = ""
-			preserved, err := disposeFallbackShell(p)
-			if err != nil {
-				message = fmt.Sprintf("Keep shell %s: %v", p.name, err)
-			}
-			if preserved {
-				refreshSessions()
-			}
+		emptyShellStarted = true
+		name := launcherSessionName("terminal", sessions)
+		if err := newSession(name, launchDir, fallbackShellCommand); err != nil {
+			message = fmt.Sprintf("Start shell: %v", err)
+			return
 		}
-		s, ok := selectedSession()
+		pendingNewSession = name
+		refreshSessions()
+	}
+	// paneFor is the attached pane of a session, attached on demand.
+	paneFor := func(name string, w, h int) *embedded {
+		s, ok := sessionNamed(name)
 		if !ok {
-			closeInactivePanes("")
 			return nil
 		}
-		closeInactivePanes(s.Name)
-		if p, ok := panes[s.Name]; ok {
+		if p, ok := panes[name]; ok {
 			if !p.done.Load() && p.identity == sessionIdentity(s) {
 				return p
 			}
@@ -1055,152 +974,114 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 				}
 				return p
 			}
+			if textSelection.pane == p {
+				textSelection = terminalTextSelection{}
+			}
 			p.close()
-			delete(panes, s.Name)
+			delete(panes, name)
 		}
-		w, h := paneSize()
-		p, err := startEmbedded(s.Name, w, h, dirty)
+		p, err := startEmbedded(name, max(1, w), max(1, h), dirty)
 		if err != nil {
-			message = fmt.Sprintf("Attach %s: %v", s.Name, err)
+			message = fmt.Sprintf("Attach %s: %v", name, err)
 			return nil
 		}
 		p.identity = sessionIdentity(s)
 		if s.Shell {
-			// Listed shell sessions were created intentionally and survive UI exit.
-			// Only the empty-state shell created above is temporary/managed.
 			p.shell = true
 			p.setWorkingDirectory(s.CWD)
 		}
-		panes[s.Name] = p
+		panes[name] = p
 		return p
 	}
-	disposeTerminalPane := func(owner string, p *embedded) {
-		delete(terminalPanes, owner)
-		if textSelection.pane == p {
-			textSelection = terminalTextSelection{}
+	// attachShown attaches the panes of the layout shown and puts away the
+	// others; it returns the focused one.
+	attachShown := func() *embedded {
+		ensureShell()
+		leaves, _ := paneLayout()
+		keep := map[string]bool{}
+		var focused *embedded
+		for _, l := range leaves {
+			keep[l.name] = true
+			p := paneFor(l.name, l.body.Dx(), l.body.Dy())
+			if l.name == selectedName() {
+				focused = p
+			}
 		}
-		delete(managedShellNames, p.name)
-		// A terminal whose shell exited may already have been removed by the
-		// host. Avoid reporting that normal exit as a cleanup failure.
-		if p.done.Load() {
-			if listed, listErr := backend().List(); listErr == nil && !hasSession(listed, p.name) {
+		for name, p := range panes {
+			if !keep[name] {
+				if textSelection.pane == p {
+					textSelection = terminalTextSelection{}
+				}
 				p.close()
-				return
+				delete(panes, name)
 			}
 		}
-		// Closing the pane is an explicit request: end the shell even if it is
-		// busy, rather than leaving a stray "term-" entry in the session list.
-		p.close()
-		if err := killSession(p.name); err != nil {
-			if listed, listErr := backend().List(); listErr != nil || hasSession(listed, p.name) {
-				message = fmt.Sprintf("Close terminal %s: %v", p.name, err)
+		return focused
+	}
+	current := func() *embedded { return panes[selectedName()] }
+	// selectByName moves the selection to a session, if it is listed.
+	selectByName := func(name string) bool {
+		for i, s := range visibleSessions() {
+			if s.Name == name {
+				sessionCursor = i
+				rememberSelectedSession(name)
+				return true
 			}
 		}
-		refreshSessions()
+		return false
 	}
-	closeIntegratedTerminal := func() {
+	// forgetPane takes a session that is going away out of its layout, giving
+	// the keyboard to a pane next to it.
+	forgetPane := func(name string) {
+		if root := layouts.of(name); root != nil && selectedName() == name {
+			for _, other := range root.names() {
+				if other != name && selectByName(other) {
+					break
+				}
+			}
+		}
+		if layouts.drop(name) {
+			saveLayouts()
+		}
+		if p := panes[name]; p != nil {
+			if textSelection.pane == p {
+				textSelection = terminalTextSelection{}
+			}
+			p.close()
+			delete(panes, name)
+		}
+		resizePanes()
+	}
+	// splitPane starts a shell in the folder the focused pane is in now and
+	// puts it beside that pane.
+	splitPane := func(dir splitDir) {
 		s, ok := selectedSession()
 		if !ok {
-			return
-		}
-		owner := s.Name
-		p, ok := terminalPanes[owner]
-		if !ok {
-			return
-		}
-		terminalFocused = false
-		mouseCaptureTerminal = false
-		disposeTerminalPane(owner, p)
-	}
-	currentIntegratedTerminal := func() *embedded {
-		if !terminalVisible {
-			return nil
-		}
-		s, ok := selectedSession()
-		if !ok {
-			// Nothing to attach a terminal to: do not keep reserving its space.
-			terminalVisible = false
-			terminalFocused = false
-			resizePanes()
+			message = "Select a session to split"
 			dirty.Store(true)
-			return nil
-		}
-		owner := s.Name
-		if p, ok := terminalPanes[owner]; ok {
-			if p.done.Load() && remoteMode {
-				st := currentLinkStatus()
-				if !st.Up {
-					return p // keep the terminal on screen until the connection returns
-				}
-				if p.linkGen != st.Gen {
-					// The connection was replaced; the shell kept running on the
-					// remote host, so attach to it again.
-					w, h := terminalPaneSize()
-					if np, err := startEmbedded(p.name, w, h, dirty); err == nil {
-						np.shell, np.managed = p.shell, p.managed
-						np.setWorkingDirectory(p.workingDirectory())
-						if textSelection.pane == p {
-							textSelection = terminalTextSelection{}
-						}
-						p.close()
-						terminalPanes[owner] = np
-						dirty.Store(true)
-						return np
-					}
-				}
-			}
-			if p.done.Load() {
-				terminalVisible = false
-				terminalFocused = false
-				disposeTerminalPane(owner, p)
-				resizePanes()
-				dirty.Store(true)
-				return nil
-			}
-			return p
+			return
 		}
 		cwd := s.CWD
-		if liveCWD, err := sessionProcessWorkingDirectory(s.Name); err == nil && liveCWD != "" {
-			cwd = liveCWD
+		if live, err := sessionProcessWorkingDirectory(s.Name); err == nil && live != "" {
+			cwd = live
 		}
 		if cwd == "" {
 			cwd = launchDir
 		}
-		w, h := terminalPaneSize()
-		if h < 1 {
-			return nil
+		name := launcherSessionName("terminal", sessions)
+		if err := newSession(name, cwd, fallbackShellCommand); err != nil {
+			message = fmt.Sprintf("Split: %v", err)
+			dirty.Store(true)
+			return
 		}
-		terminalLabel := terminalLabelFor(s.Name)
-		// A terminal left running by an earlier run is attached again.
-		if listed, listErr := backend().List(); listErr == nil && !terminalLabelAmbiguous(listed, s.Name) {
-			inUse := make(map[string]bool)
-			for _, tp := range terminalPanes {
-				inUse[tp.name] = true
-			}
-			for _, cand := range listed {
-				if label, ok := terminalSessionLabel(cand.Name); !ok || label != terminalLabel || inUse[cand.Name] {
-					continue
-				}
-				managedShellNames[cand.Name] = struct{}{}
-				if np, err := startEmbedded(cand.Name, w, h, dirty); err == nil {
-					np.shell, np.managed = true, true
-					np.setWorkingDirectory(cand.CWD)
-					terminalPanes[owner] = np
-					return np
-				}
-				delete(managedShellNames, cand.Name)
-			}
-		}
-		name := "term-" + terminalLabel + "-" + newUUID()[:8]
-		managedShellNames[name] = struct{}{}
-		p, err := startShellEmbedded(name, cwd, w, h, dirty)
-		if err != nil {
-			delete(managedShellNames, name)
-			message = fmt.Sprintf("Start terminal: %v", err)
-			return nil
-		}
-		terminalPanes[owner] = p
-		return p
+		layouts.place(s.Name, name, dir)
+		saveLayouts()
+		zoomed = false
+		pendingNewSession = name
+		focusSession = true
+		resizePanes()
+		refreshSessions()
+		dirty.Store(true)
 	}
 	// toggleProject folds a project in the sidebar or opens it again.
 	toggleProject := func(cwd string) {
@@ -1253,63 +1134,53 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 			clearUnread(selected.Name)
 		}
 	}
+	// togglePaneFocus goes round the sidebar and the panes shown.
 	togglePaneFocus := func() {
 		if mode != "" { // a dialog or the filter owns the keyboard until it closes
 			return
 		}
-		if terminalVisible {
-			switch {
-			case !focusSession:
-				focusSession = true
-				terminalFocused = false
-				if selected, ok := selectedSession(); ok {
-					rememberSelectedSession(selected.Name)
-					clearFocusedUnread()
-				}
-			case !terminalFocused:
-				terminalFocused = true
-				shellInput.reset()
-			default:
-				focusSession = false
-				terminalFocused = false
-				shellInput.reset()
-			}
-		} else if focusSession {
-			focusSession = false
-			shellInput.reset()
-		} else {
+		leaves, _ := paneLayout()
+		switch {
+		case !focusSession:
 			focusSession = true
-			terminalFocused = false
 			if selected, ok := selectedSession(); ok {
 				rememberSelectedSession(selected.Name)
 				clearFocusedUnread()
 			}
+		default:
+			next := ""
+			for i, l := range leaves {
+				if l.name == selectedName() && i+1 < len(leaves) {
+					next = leaves[i+1].name
+				}
+			}
+			if next != "" && selectByName(next) {
+				clearFocusedUnread()
+			} else {
+				if len(leaves) > 1 {
+					selectByName(leaves[0].name) // round again from the first pane
+				}
+				focusSession = false
+			}
 		}
 		dirty.Store(true)
 	}
-	toggleIntegratedTerminal := func() {
-		if mode != "" {
-			return
-		}
-		if terminalVisible {
-			terminalVisible = false
-			closeIntegratedTerminal()
-			terminalFocused = false
-			resizePanes()
-		} else {
-			if _, ok := selectedSession(); !ok {
-				message = "Select a session before opening its terminal"
-				dirty.Store(true)
-				return
+	// moveFocus gives the keyboard to the pane on one side of the focused one.
+	moveFocus := func(dx, dy int) {
+		leaves, _ := paneLayout()
+		rects := map[string]image.Rectangle{}
+		var from image.Rectangle
+		for _, l := range leaves {
+			rects[l.name] = l.rect
+			if l.name == selectedName() {
+				from = l.rect
 			}
-			terminalVisible = true
-			focusSession = true
-			terminalFocused = true
-			resizePanes()
-			currentIntegratedTerminal()
 		}
-		shellInput.reset()
-		dirty.Store(true)
+		if next := nearestPane(from, rects, dx, dy); next != "" && selectByName(next) {
+			focusSession = true
+			clearFocusedUnread()
+			dirty.Store(true)
+		}
 	}
 	toggleSidebar := func() {
 		sidebarCollapsed = !sidebarCollapsed
@@ -1355,22 +1226,31 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		var b strings.Builder
 		pw, ph := paneSize()
 		contentRows := max(0, rows-2)
-		g := geom()
-		termBelow, termRight := 0, g.right && g.termH > 0
-		if !g.right {
-			termBelow = g.termH
-		}
-		terminalRows := g.termH
 		var cur *embedded
+		var paneRows []string // the main area, when it shows panes
+		var curLeaf tuiLeaf
 		if mode != "new-session" && mode != "rename" {
-			cur = current()
-		}
-		var terminalCurrent *embedded
-		var terminalLines []string
-		if mode != "new-session" && mode != "rename" && terminalRows > 0 {
-			terminalCurrent = currentIntegratedTerminal()
-			if terminalCurrent != nil {
-				terminalLines = strings.Split(terminalCurrent.renderViewportWithSelection(&textSelection), "\n")
+			cur = attachShown()
+			leaves, divs := paneLayout()
+			lines := map[string][]string{}
+			titles := map[string]string{}
+			for _, l := range leaves {
+				if p := panes[l.name]; p != nil {
+					lines[l.name] = strings.Split(p.renderViewportWithSelection(&textSelection), "\n")
+				}
+				if l.name == selectedName() {
+					curLeaf = l
+				}
+				if l.title {
+					s, known := sessionNamed(l.name)
+					if !known {
+						s = sessionInfo{Name: l.name}
+					}
+					titles[l.name] = paneTitle(s, known, focusSession && l.name == selectedName(), l.rect.Dx())
+				}
+			}
+			if len(leaves) > 0 {
+				paneRows = composeRows(mainArea(), leaves, divs, lines, titles, "\033[38;5;240m")
 			}
 		}
 		mouseCaptureNeeded := outerMouseCaptureNeeded(mode)
@@ -1391,11 +1271,9 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 			if renameError != "" {
 				lines = append(lines, "Error: "+renameError)
 			}
-		} else if cur != nil {
-			lines = strings.Split(cur.renderViewportWithSelection(&textSelection), "\n")
 		}
 		leftColor, rightColor := "\033[38;5;240m", "\033[38;5;240m"
-		if (focusSession && !terminalFocused) || mode == "new-session" || mode == "rename" {
+		if focusSession || mode == "new-session" || mode == "rename" {
 			rightColor = "\033[38;5;108m"
 		} else if !focusSession {
 			leftColor = "\033[38;5;108m"
@@ -1441,7 +1319,7 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 				state = "?"
 			}
 			rightTitle = state + " · " + s.Name
-		} else if emptyShell != nil || (len(sessions) == 0 && sessionSelectionInitialized && listErr == nil) {
+		} else if len(sessions) == 0 && sessionSelectionInitialized && listErr == nil {
 			rightTitle = shellTitle
 		} else if remoteMode && !sessionSelectionInitialized {
 			rightTitle = "Connecting"
@@ -1566,64 +1444,28 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 			}
 			b.WriteString(fitCell(cell, leftInner))
 			b.WriteString(fmt.Sprintf("\033[%d;%dH%s│\033[0m", screenRow, sideWidth, leftColor))
-			if termBelow > 0 && r == ph {
-				label := " Terminal "
-				if terminalCurrent != nil {
-					cwd := terminalCurrent.workingDirectory()
-					if cwd != "" {
-						label = " Terminal · " + shortenHomePath(cwd, pathSource) + " "
-					}
-				}
-				labelWidth := min(pw, ansi.StringWidth(label))
-				divider := "├" + fitCell(label, labelWidth) + strings.Repeat("─", max(0, pw-labelWidth)) + "┤"
-				dividerColor := rightColor
-				if terminalFocused && focusSession {
-					dividerColor = "\033[38;5;108m"
-				}
-				b.WriteString(fmt.Sprintf("\033[%d;%dH%s%s\033[0m", screenRow, sideWidth+1, dividerColor, divider))
-				continue
-			}
 			paneColor := rightColor
-			if termBelow > 0 && r > ph && terminalFocused && focusSession {
-				paneColor = "\033[38;5;108m"
-			}
 			b.WriteString(fmt.Sprintf("\033[%d;%dH%s│\033[0m", screenRow, sideWidth+1, paneColor))
 			right := strings.Repeat(" ", pw)
-			if termBelow > 0 && r > ph {
-				terminalRow := r - ph - 1
-				if terminalRow < len(terminalLines) {
-					right = fitCell(terminalLines[terminalRow], pw)
-				}
+			if r < len(paneRows) && lines == nil {
+				right = paneRows[r]
 			} else if r < len(lines) {
 				right = fitCell(lines[r], pw)
 			}
 			if mode != "new-session" && mode != "rename" && len(visibleSessions()) == 0 {
 				if len(sessions) > 0 && r == 1 {
 					right = fitCell("No sessions match this filter", pw)
-				} else if len(sessions) == 0 && emptyShell == nil && r == 1 {
+				} else if len(sessions) == 0 && r == 1 {
 					if remoteMode && !sessionSelectionInitialized {
 						right = fitCell("Connecting to remote…", pw)
 					} else {
-						right = fitCell("Shell unavailable", pw)
+						right = fitCell("No sessions", pw)
 					}
 				}
 			}
 			b.WriteString("\033[0m")
 			b.WriteString(right)
 			b.WriteString("\033[0m")
-			if termRight {
-				termColor := "\033[38;5;240m"
-				if terminalFocused && focusSession {
-					termColor = "\033[38;5;108m"
-				}
-				termLine := strings.Repeat(" ", g.termW)
-				if r < len(terminalLines) {
-					termLine = fitCell(terminalLines[r], g.termW)
-				}
-				dividerCol := sideWidth + 2 + g.mainW
-				b.WriteString(fmt.Sprintf("\033[%d;%dH%s│\033[0m\033[%d;%dH%s", screenRow, dividerCol, termColor, screenRow, dividerCol+1, termLine))
-				paneColor = termColor
-			}
 			// Position the right border absolutely rather than relying on the
 			// cursor left by the rendered pane text.
 			b.WriteString(fmt.Sprintf("\033[%d;%dH%s│\033[0m", screenRow, cols, paneColor))
@@ -1639,23 +1481,6 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		}
 		drawBottom(rows, 1, sideWidth, leftColor, "")
 		drawBottom(rows, sideWidth+1, cols-sideWidth, rightColor, barRight)
-		if termRight {
-			termColor := "\033[38;5;240m"
-			if terminalFocused && focusSession {
-				termColor = "\033[38;5;108m"
-			}
-			dividerCol := sideWidth + 2 + g.mainW
-			label := " Terminal "
-			if terminalCurrent != nil {
-				if cwd := terminalCurrent.workingDirectory(); cwd != "" {
-					label = " Terminal · " + shortenHomePath(cwd, pathSource) + " "
-				}
-			}
-			inner := g.termW
-			label = fitCell(label, min(inner, ansi.StringWidth(label)))
-			b.WriteString(fmt.Sprintf("\033[%d;%dH%s┬%s%s┐\033[0m", 1, dividerCol, termColor, label, strings.Repeat("─", max(0, inner-ansi.StringWidth(label)))))
-			b.WriteString(fmt.Sprintf("\033[%d;%dH%s┴%s┘\033[0m", rows, dividerCol, termColor, strings.Repeat("─", inner)))
-		}
 		modal := mode == "help" || mode == "kill" || mode == "restore" || mode == "settings" || mode == "quit-all"
 		overlayText := ""
 		switch {
@@ -1706,17 +1531,11 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		if !modal && (mode == "new-session" || mode == "rename") && wizardCursorRow >= 0 && wizardCursorRow < ph {
 			cursorX := sideWidth + 2 + max(0, min(wizardCursorCol, pw-1))
 			tail.WriteString(fmt.Sprintf("\033[%d;%dH\033[?25h", wizardCursorRow+2, cursorX))
-		} else if !modal && focusSession && terminalVisible && terminalFocused && terminalCurrent != nil && !terminalCurrent.done.Load() {
-			pos := terminalCurrent.liveCursor()
-			terminalW, terminalH := terminalPaneSize()
-			if !terminalCurrent.em.CursorHidden() && pos.X >= 0 && pos.X < terminalW && pos.Y >= 0 && pos.Y < terminalH {
-				tx, ty := terminalOrigin()
-				tail.WriteString(fmt.Sprintf("\033[%d;%dH\033[?25h", ty+pos.Y, tx+pos.X))
-			}
 		} else if !modal && focusSession && cur != nil && !cur.done.Load() {
 			pos := cur.liveCursor()
-			if !cur.em.CursorHidden() && pos.X >= 0 && pos.X < pw && pos.Y >= 0 && pos.Y < ph {
-				tail.WriteString(fmt.Sprintf("\033[%d;%dH\033[?25h", pos.Y+2, sideWidth+2+pos.X))
+			body := curLeaf.body
+			if !cur.em.CursorHidden() && pos.X >= 0 && pos.X < body.Dx() && pos.Y >= 0 && pos.Y < body.Dy() {
+				tail.WriteString(fmt.Sprintf("\033[%d;%dH\033[?25h", body.Min.Y+pos.Y, body.Min.X+pos.X))
 			}
 		}
 		tail.WriteString("\033[?7h\033[?2026l")
@@ -1757,12 +1576,6 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		wizard.showCompletions = false
 	}
 	beginNewSession := func() {
-		if terminalVisible {
-			terminalVisible = false
-			closeIntegratedTerminal()
-			terminalFocused = false
-			resizePanes()
-		}
 		defaultDir := normalizedSessionDir(launchDir, pathSource)
 		wizard = sessionWizard{
 			stage:             wizardWorkdir,
@@ -1968,12 +1781,11 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 					renameError = err.Error()
 					break
 				}
-				if tp, ok := terminalPanes[oldName]; ok {
-					tp.close()
-					delete(terminalPanes, oldName)
-				}
-				if err := renameOwnedTerminals(oldName, newName); err != nil {
-					message = fmt.Sprintf("Rename terminal of %s: %v", oldName, err)
+				layouts.rename(oldName, newName)
+				saveLayouts()
+				if p := panes[oldName]; p != nil {
+					p.close()
+					delete(panes, oldName)
 				}
 				pendingNewSession = newName
 				filter = ""
@@ -2049,20 +1861,11 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 				if key == "left" || key == "h" {
 					step = -1
 				}
-				switch settingsRow {
-				case 0:
-					if settings.TerminalPlacement == terminalRight {
-						settings.TerminalPlacement = terminalBelow
-					} else {
-						settings.TerminalPlacement = terminalRight
-					}
-				case 1:
-					settings.TerminalPercent = cyclePercent(settings.TerminalPercent, step)
-				case 2:
+				_ = step
+				if settingsRow == 0 {
 					settings.MuteNotifications = !settings.MuteNotifications
 				}
 				saveSettings(settings)
-				resizePanes()
 			case "esc", "s":
 				mode = ""
 			case "q":
@@ -2125,7 +1928,6 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 						message = "Stop " + strings.Join(failed, "; ")
 						refreshSessions()
 					} else {
-						stopTerminalsOnExit = true
 						quit = true
 					}
 				case "kill":
@@ -2135,15 +1937,7 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 							message = fmt.Sprintf("Stop %s: %v", target.Name, err)
 						} else {
 							message = ""
-							if tp, ok := terminalPanes[target.Name]; ok {
-								_, _ = disposeFallbackShell(tp)
-								delete(terminalPanes, target.Name)
-							}
-							killOwnedTerminals(target.Name)
-							if p, ok := panes[target.Name]; ok && p.identity == sessionIdentity(target) {
-								p.close()
-								delete(panes, target.Name)
-							}
+							forgetPane(target.Name)
 							if !remoteMode {
 								clearUnread(target.Name)
 							}
@@ -2194,15 +1988,14 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		case "n":
 			beginNewSession()
 		case "t":
-			toggleIntegratedTerminal()
+			splitPane(splitDown)
+		case "v":
+			splitPane(splitRight)
+		case "z":
+			zoomed = !zoomed
+			resizePanes()
 		case "r":
 			if target, ok := selectedSession(); ok {
-				if terminalVisible {
-					terminalVisible = false
-					closeIntegratedTerminal()
-					terminalFocused = false
-					resizePanes()
-				}
 				copy := target
 				renameTarget = &copy
 				textBuf = []byte(target.Name)
@@ -2273,6 +2066,47 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 				key = "down"
 			}
 			handleKey(key)
+		case "split-down", "split-right":
+			if mode == "" {
+				dir := splitDown
+				if action == "split-right" {
+					dir = splitRight
+				}
+				splitPane(dir)
+			}
+		case "zoom":
+			if mode == "" {
+				zoomed = !zoomed
+				resizePanes()
+			}
+		case "pane-up", "pane-down", "pane-left", "pane-right":
+			if mode == "" {
+				moveFocus(map[string]int{"pane-left": -1, "pane-right": 1}[action],
+					map[string]int{"pane-up": -1, "pane-down": 1}[action])
+			}
+		case "close-pane":
+			if mode != "" {
+				return
+			}
+			target, ok := selectedSession()
+			if !ok {
+				return
+			}
+			// A shell waiting at its prompt goes at once; anything running
+			// asks first.
+			if busy, _, err := sessionRuntimeStatus(target.Name); err == nil && !busy && target.Shell {
+				if err := killSessionIdentity(target); err != nil {
+					message = fmt.Sprintf("Close %s: %v", target.Name, err)
+				} else {
+					forgetPane(target.Name)
+				}
+				refreshSessions()
+			} else {
+				copy := target
+				killTarget = &copy
+				mode = "kill"
+				dialogChoice = 0
+			}
 		}
 		dirty.Store(true)
 	}
@@ -2369,25 +2203,37 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		}
 	}
 
-	// selectionPoint maps the pointer to a viewport cell, and reports how many
-	// rows it is above (negative) or below (positive) the pane.
-	selectionPoint := func(event terminalMouseEvent, inTerminal bool) (terminalSelectionPoint, int) {
-		w, h := paneSize()
-		left, top := sideWidth+2, 2
-		if inTerminal {
-			w, h = terminalPaneSize()
-			left, top = terminalOrigin()
+	// selectionPoint maps the pointer to a cell of pane p, and reports how
+	// many rows it is above (negative) or below (positive) the pane.
+	selectionPoint := func(event terminalMouseEvent, p *embedded) (terminalSelectionPoint, int) {
+		body := mainArea()
+		if p != nil {
+			if l, ok := leafOf(p.name); ok {
+				body = l.body
+			}
 		}
 		overshoot := 0
-		if event.y < top {
-			overshoot = event.y - top
-		} else if event.y > top+h-1 {
-			overshoot = event.y - (top + h - 1)
+		if event.y < body.Min.Y {
+			overshoot = event.y - body.Min.Y
+		} else if event.y > body.Max.Y-1 {
+			overshoot = event.y - (body.Max.Y - 1)
 		}
 		return terminalSelectionPoint{
-			X: max(0, min(w-1, event.x-left)),
-			Y: max(0, min(h-1, event.y-top)),
+			X: max(0, min(body.Dx()-1, event.x-body.Min.X)),
+			Y: max(0, min(body.Dy()-1, event.y-body.Min.Y)),
 		}, overshoot
+	}
+	// focusPane gives the keyboard to the pane of a session shown.
+	focusPane := func(name string) {
+		wasFocused := focusSession
+		focusSession = true
+		if name != selectedName() {
+			selectByName(name)
+			clearFocusedUnread()
+		} else if !wasFocused {
+			rememberSelectedSession(name)
+			clearFocusedUnread()
+		}
 	}
 	copyTextSelection := func() {
 		if !textSelection.active || textSelection.pane == nil {
@@ -2415,59 +2261,43 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 	// Unless force is set (Shift+drag), panes whose program tracks the mouse
 	// keep receiving clicks instead.
 	beginSelection := func(event terminalMouseEvent, force bool) bool {
-		region, _, _ := locate(event.x, event.y)
-		if region == regionNone || region == regionDivider {
+		region, leaf, _, _, _ := locate(event.x, event.y)
+		if region != regionPane {
 			return false
 		}
-		inTerminal := region == regionTerminal
-		var p *embedded
-		if inTerminal {
-			p = currentIntegratedTerminal()
-		} else {
-			p = current()
-		}
+		p := panes[leaf.name]
 		if p == nil || p.done.Load() || (!force && p.mouseModes.Active()) {
 			return false
 		}
-		point, _ := selectionPoint(event, inTerminal)
+		point, _ := selectionPoint(event, p)
 		point.Y = p.selectionRow(point.Y)
-		textSelection = terminalTextSelection{pane: p, terminal: inTerminal, start: point, end: point, dragging: true, active: true}
+		textSelection = terminalTextSelection{pane: p, start: point, end: point, dragging: true, active: true}
 		lastSelectionDrag = event
-		wasFocused := focusSession
-		focusSession = true
-		if !wasFocused && !inTerminal {
-			if selected, ok := selectedSession(); ok {
-				rememberSelectedSession(selected.Name)
-				clearFocusedUnread()
-			}
-		}
-		if terminalFocused != inTerminal {
-			shellInput.reset()
-		}
-		terminalFocused = inTerminal
+		focusPane(leaf.name)
 		return true
 	}
-	// dragDivider resizes the terminal to follow the pointer over the divider.
+	// dragDivider moves a split's divider to follow the pointer.
 	dragDivider := func(event terminalMouseEvent) {
-		g := geom()
-		if g.termH <= 0 {
-			dividerDrag = false
-			return
+		n := dividerDrag
+		r := n.rect
+		ratio := n.Ratio
+		if n.Dir == splitRight && r.Dx() > 0 {
+			ratio = float32(event.x-r.Min.X) / float32(r.Dx())
+		} else if r.Dy() > 0 {
+			ratio = float32(event.y-r.Min.Y) / float32(r.Dy())
 		}
-		var percent int
-		if g.right {
-			percent = (cols - event.x - 1) * 100 / max(1, cols-sideWidth-2)
-		} else {
-			percent = (rows - event.y - 1) * 100 / max(1, rows-2)
-		}
-		percent = max(minTerminalPercent, min(maxTerminalPercent, percent))
-		if percent != settings.TerminalPercent {
-			settings.TerminalPercent = percent
+		ratio = min(max(ratio, 0.1), 0.9)
+		if ratio != n.Ratio && !event.release {
+			n.Ratio = ratio
+			dividerMoved = true
 			resizePanes()
 		}
 		if event.release {
-			dividerDrag = false
-			saveSettings(settings)
+			if !dividerMoved && dividerFocus != "" {
+				focusPane(dividerFocus) // a click on a title, not a drag
+			}
+			dividerDrag, dividerFocus, dividerMoved = nil, "", false
+			saveLayouts()
 		}
 		dirty.Store(true)
 	}
@@ -2491,7 +2321,7 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 	// while the pointer is held above or below it.
 	dragSelection := func(event terminalMouseEvent) {
 		lastSelectionDrag = event
-		point, overshoot := selectionPoint(event, textSelection.terminal)
+		point, overshoot := selectionPoint(event, textSelection.pane)
 		if overshoot != 0 && time.Since(lastSelectionScroll) >= 60*time.Millisecond {
 			lastSelectionScroll = time.Now()
 			textSelection.pane.scrollbackBy(-max(-3, min(3, overshoot)))
@@ -2505,7 +2335,7 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 			dragSidebar(event)
 			return
 		}
-		if dividerDrag {
+		if dividerDrag != nil {
 			dragDivider(event)
 			return
 		}
@@ -2574,29 +2404,15 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		}
 
 		if event.release {
-			if mouseCaptureShell || mouseCaptureSession != "" || mouseCaptureTerminal {
-				p := panes[mouseCaptureSession]
-				if mouseCaptureShell {
-					p = emptyShell
-				}
-				if mouseCaptureTerminal {
-					p = currentIntegratedTerminal()
-				}
-				if p != nil {
-					w, h := paneSize()
-					mouse.X, mouse.Y = event.x-(sideWidth+2), event.y-2
-					if mouseCaptureTerminal {
-						w, h = terminalPaneSize()
-						tx, ty := terminalOrigin()
-						mouse.X, mouse.Y = event.x-tx, event.y-ty
+			if mouseCaptureSession != "" {
+				if p := panes[mouseCaptureSession]; p != nil {
+					if l, ok := leafOf(mouseCaptureSession); ok {
+						mouse.X = max(0, min(l.body.Dx()-1, event.x-l.body.Min.X))
+						mouse.Y = max(0, min(l.body.Dy()-1, event.y-l.body.Min.Y))
+						p.sendMouse(uv.MouseReleaseEvent(mouse))
 					}
-					mouse.X = max(0, min(w-1, mouse.X))
-					mouse.Y = max(0, min(h-1, mouse.Y))
-					p.sendMouse(uv.MouseReleaseEvent(mouse))
 				}
 				mouseCaptureSession = ""
-				mouseCaptureShell = false
-				mouseCaptureTerminal = false
 			}
 			dirty.Store(true)
 			return
@@ -2619,7 +2435,6 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		}
 		if event.x <= sideWidth+1 {
 			focusSession = false
-			shellInput.reset()
 			if code&64 != 0 {
 				delta := 1
 				if code&3 == 0 {
@@ -2649,72 +2464,49 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 				}
 			}
 		} else if event.x < cols && event.y < rows {
-			selected, hasSelected := selectedSession()
-			shellAvailable := len(sessions) == 0 && sessionSelectionInitialized && listErr == nil
-			wasFocused := focusSession
-			focusSession = true
-			if !wasFocused && hasSelected {
-				rememberSelectedSession(selected.Name)
-				clearFocusedUnread()
-			}
-			if hasSelected || shellAvailable {
-				region, regionX, regionY := locate(event.x, event.y)
-				wasTerminalFocused := terminalFocused
-				if region == regionDivider {
-					dividerDrag = plainLeftPress(event)
-					terminalFocused = true
-					if !wasTerminalFocused {
-						shellInput.reset()
+			region, leaf, div, lx, ly := locate(event.x, event.y)
+			switch region {
+			case regionDivider:
+				if plainLeftPress(event) {
+					dividerDrag = div
+				}
+			case regionTitle:
+				if plainLeftPress(event) && div != nil {
+					dividerDrag, dividerFocus = div, leaf.name // a drag moves the split above
+				} else if code&64 == 0 {
+					focusPane(leaf.name)
+				}
+			case regionPane:
+				if code&64 == 0 || leaf.name != selectedName() {
+					if code&64 == 0 {
+						focusPane(leaf.name)
 					}
-					dirty.Store(true)
-					return
 				}
-				inTerminal := region == regionTerminal
-				var p *embedded
-				w, h := paneSize()
-				if inTerminal {
-					terminalFocused = true
-					p = currentIntegratedTerminal()
-					w, h = terminalPaneSize()
-				} else {
-					terminalFocused = false
-					p = current()
+				p := panes[leaf.name]
+				if p == nil || p.done.Load() {
+					break
 				}
-				if wasTerminalFocused != terminalFocused {
-					shellInput.reset()
-				}
-				if p != nil && !p.done.Load() && region != regionNone {
-					mouse.X = regionX
-					mouse.Y = regionY
-					if mouse.X >= 0 && mouse.X < w && mouse.Y >= 0 && mouse.Y < h {
-						switch {
-						case code&64 != 0:
-							if mouse.Button == uv.MouseWheelUp || mouse.Button == uv.MouseWheelDown {
-								if code&4 != 0 || !p.mouseModes.Active() {
-									rows := 3
-									if mouse.Button == uv.MouseWheelDown {
-										rows = -rows
-									}
-									p.scrollbackBy(rows)
-								} else {
-									p.sendMouse(uv.MouseWheelEvent(mouse))
-								}
-							} else {
-								p.sendMouse(uv.MouseWheelEvent(mouse))
+				mouse.X, mouse.Y = lx, ly
+				switch {
+				case code&64 != 0:
+					if mouse.Button == uv.MouseWheelUp || mouse.Button == uv.MouseWheelDown {
+						if code&4 != 0 || !p.mouseModes.Active() {
+							rows := 3
+							if mouse.Button == uv.MouseWheelDown {
+								rows = -rows
 							}
-						case code&32 != 0:
-							p.sendMouse(uv.MouseMotionEvent(mouse))
-						case code&3 != 3 && code&128 == 0: // not the back and forward buttons
-							p.sendMouse(uv.MouseClickEvent(mouse))
-							if inTerminal {
-								mouseCaptureTerminal = true
-							} else if hasSelected {
-								mouseCaptureSession = selected.Name
-							} else {
-								mouseCaptureShell = true
-							}
+							p.scrollbackBy(rows)
+						} else {
+							p.sendMouse(uv.MouseWheelEvent(mouse))
 						}
+					} else {
+						p.sendMouse(uv.MouseWheelEvent(mouse))
 					}
+				case code&32 != 0:
+					p.sendMouse(uv.MouseMotionEvent(mouse))
+				case code&3 != 3 && code&128 == 0: // not the back and forward buttons
+					p.sendMouse(uv.MouseClickEvent(mouse))
+					mouseCaptureSession = leaf.name
 				}
 			}
 		}
@@ -2727,45 +2519,8 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 			return
 		}
 		p := current()
-		if terminalVisible && terminalFocused {
-			p = currentIntegratedTerminal()
-		}
 		if p == nil || p.done.Load() {
-			shellInput.reset()
 			return
-		}
-		if p.shell {
-			if launch, ok := shellInput.Observe(data); ok {
-				busy, attachedClients, statusErr := sessionRuntimeStatus(p.name)
-				if statusErr == nil && !busy && attachedClients <= 1 {
-					if launch.cancelLine {
-						if err := p.writeInput([]byte{0x03}); err != nil {
-							message = fmt.Sprintf("Cancel shell command: %v", err)
-							dirty.Store(true)
-							return
-						}
-					}
-					cwd := p.workingDirectory()
-					if p.shell {
-						if liveCWD, err := sessionProcessWorkingDirectory(p.name); err == nil && liveCWD != "" {
-							cwd = liveCWD
-						}
-					}
-					if cwd == "" {
-						cwd = launchDir
-					}
-					name := launcherSessionName(launch.provider, sessions)
-					if err := newSession(name, cwd, launch.command); err != nil {
-						message = fmt.Sprintf("Start %s: %v", launch.provider, err)
-					} else {
-						message = ""
-						pendingNewSession = name
-						refreshSessions()
-					}
-					dirty.Store(true)
-					return
-				}
-			}
 		}
 		if !p.bracketedPaste.Load() {
 			data = bytesWithoutPasteMarkers(data)
@@ -2799,10 +2554,6 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 				}
 				if event.sidebarToggle {
 					toggleSidebar()
-					continue
-				}
-				if event.terminalToggle {
-					toggleIntegratedTerminal()
 					continue
 				}
 				if event.action != "" {
@@ -2841,8 +2592,6 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 					togglePaneFocus()
 				} else if event.sidebarToggle {
 					toggleSidebar()
-				} else if event.terminalToggle {
-					toggleIntegratedTerminal()
 				} else if event.action != "" {
 					handleAction(event.action)
 				} else if len(event.data) > 0 {
@@ -2850,7 +2599,7 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 				}
 			}
 			if textSelection.dragging && textSelection.pane != nil {
-				if _, overshoot := selectionPoint(lastSelectionDrag, textSelection.terminal); overshoot != 0 {
+				if _, overshoot := selectionPoint(lastSelectionDrag, textSelection.pane); overshoot != 0 {
 					dragSelection(lastSelectionDrag)
 				}
 			}
@@ -2904,8 +2653,7 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 			}
 			for i, s := range visibleSessions() {
 				if s.Name == name && selectSession(i) {
-					focusSession, terminalFocused = true, false
-					shellInput.reset()
+					focusSession = true
 					break
 				}
 			}

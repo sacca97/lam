@@ -60,7 +60,7 @@ func (g *guiApp) paletteAll() []paletteItem {
 		add("Split right", mod+"D", func() { g.splitPane(splitRight) })
 		add("Split down", mod+"T", func() { g.splitPane(splitDown) })
 		add("Zoom the pane", mod+"Z", func() { g.zoomed = !g.zoomed })
-		if g.layoutOf(s.Name) >= 0 {
+		if g.layouts.of(s.Name) != nil {
 			add("Take "+s.Name+" out of the split", "", func() { g.dropFromLayouts(s.Name) })
 		}
 	}
