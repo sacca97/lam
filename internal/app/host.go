@@ -221,9 +221,10 @@ func runHost(name, cwd, command string) error {
 	if err := ensurePrivateDir(socketDir()); err != nil {
 		return err
 	}
-	if conn, err := connectSession(name, 300*time.Millisecond); err == nil {
-		conn.Close()
-		return fmt.Errorf("session %q already exists", name)
+	sock := sessionSocket(name)
+	ln, err := claimSessionSocket(name, sock)
+	if err != nil {
+		return err
 	}
 
 	cmd := exec.Command("sh", "-c", command)
@@ -231,15 +232,8 @@ func runHost(name, cwd, command string) error {
 	cmd.Env = hostEnv()
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: hostDefaultRows, Cols: hostDefaultCols})
 	if err != nil {
-		return err
-	}
-
-	sock := sessionSocket(name)
-	os.Remove(sock) // stale socket from a host that died without cleaning up
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		cmd.Process.Kill()
-		ptmx.Close()
+		ln.Close()
+		os.Remove(sock)
 		return err
 	}
 
@@ -358,17 +352,34 @@ func runHost(name, cwd, command string) error {
 	return nil
 }
 
+// claimSessionSocket listens on the session's socket before its command
+// starts. The socket directory is locked while it checks for a live host and
+// replaces a stale socket, so two hosts started with the same name cannot both
+// remove the other's socket and run.
+func claimSessionSocket(name, sock string) (net.Listener, error) {
+	dir, err := os.Open(socketDir())
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, err
+	}
+	defer syscall.Flock(int(dir.Fd()), syscall.LOCK_UN)
+	if conn, err := connectSession(name, 300*time.Millisecond); err == nil {
+		conn.Close()
+		return nil, fmt.Errorf("session %q already exists", name)
+	}
+	os.Remove(sock) // stale socket from a host that died without cleaning up
+	return net.Listen("unix", sock)
+}
+
 func writeSessionMeta(meta sessionMeta) error {
 	data, err := json.Marshal(meta)
 	if err != nil {
 		return err
 	}
-	path := sessionMetaFile(meta.Name)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeFileAtomic(sessionMetaFile(meta.Name), data, 0600)
 }
 
 // readPty feeds pty output to the emulator and to every attached client.
@@ -566,27 +577,19 @@ func (h *hostSession) rename(newName string) error {
 			return fmt.Errorf("check session name %q: %w", newName, err)
 		}
 	}
-	oldMeta := h.meta
-	newMeta := oldMeta
+	newMeta := h.meta
 	newMeta.Name = newName
+	// The new metadata goes first: undoing a failed socket rename is then just
+	// removing a file, and List never sees a socket without its metadata.
+	if err := writeSessionMeta(newMeta); err != nil {
+		return fmt.Errorf("write renamed session metadata: %w", err)
+	}
 	if err := os.Rename(sessionSocket(oldName), sessionSocket(newName)); err != nil {
+		_ = os.Remove(sessionMetaFile(newName))
 		return fmt.Errorf("rename session socket: %w", err)
 	}
 	h.name = newName
 	h.meta = newMeta
-	if err := writeSessionMeta(newMeta); err != nil {
-		h.name = oldName
-		h.meta = oldMeta
-		rollbackErr := os.Rename(sessionSocket(newName), sessionSocket(oldName))
-		metaErr := writeSessionMeta(oldMeta)
-		if rollbackErr != nil {
-			return fmt.Errorf("write renamed session metadata: %v; restore old socket: %w", err, rollbackErr)
-		}
-		if metaErr != nil {
-			return fmt.Errorf("write renamed session metadata: %v; restore old metadata: %w", err, metaErr)
-		}
-		return fmt.Errorf("write renamed session metadata: %w", err)
-	}
 	_ = os.Remove(sessionMetaFile(oldName))
 	manifestRename(oldName, newName)
 	moveSessionMarkers(oldName, newName)

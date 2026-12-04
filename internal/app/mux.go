@@ -541,7 +541,7 @@ func (c *muxClient) readLoop() {
 // reading. Nothing else on the connection is read meanwhile, so the wait counts
 // as proof of life only briefly (it must stay under muxDeadAfter); a pane still
 // not reading after it is detached, and the interface attaches again.
-var muxStalledGrace = 10 * time.Second
+var muxStalledGrace = newLiveness(10 * time.Second)
 
 // deliver hands a frame to a pane, waiting briefly if its queue is full.
 func (c *muxClient) deliver(st *muxStream, payload []byte) {
@@ -552,7 +552,7 @@ func (c *muxClient) deliver(st *muxStream, payload []byte) {
 	}
 	tick := time.NewTicker(muxPingInterval.Load())
 	defer tick.Stop()
-	giveUp := time.Now().Add(muxStalledGrace)
+	giveUp := time.Now().Add(muxStalledGrace.Load())
 	for {
 		select {
 		case st.in <- payload:

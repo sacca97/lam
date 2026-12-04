@@ -392,8 +392,10 @@ func (g *guiApp) dialogKey(gtx layout.Context, ev key.Event) {
 				g.resetCompletion()
 			case ev.Name == key.NameUpArrow && len(w.providers) > 0:
 				w.selectedProvider = (w.selectedProvider + len(w.providers) - 1) % len(w.providers)
+				d.reveal = true
 			case ev.Name == key.NameDownArrow && len(w.providers) > 0:
 				w.selectedProvider = (w.selectedProvider + 1) % len(w.providers)
+				d.reveal = true
 			case enter:
 				g.confirmDialog()
 			}
@@ -1002,7 +1004,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 	// A card taller than the window keeps its title and buttons and scrolls
 	// its content (the settings and the shortcuts).
 	maxScroll := 0
-	if scrolls := d.kind == dlgSettings || d.kind == dlgHelp; scrolls && h > size.Y-gtx.Dp(32) {
+	if scrolls := d.kind == dlgSettings || d.kind == dlgHelp || d.kind == dlgNewSession; scrolls && h > size.Y-gtx.Dp(32) {
 		full := h
 		h = max(size.Y-gtx.Dp(32), pad+gtx.Dp(34)+gtx.Dp(58)+lineH)
 		maxScroll = full - h
@@ -1119,6 +1121,11 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 			for i, p := range wz.providers {
 				id := fmt.Sprintf("prov-%d", i)
 				r := image.Rect(pad, y, pad+inner, y+gtx.Dp(38))
+				if d.reveal && i == wz.selectedProvider && maxScroll > 0 {
+					d.scroll += revealDelta(r, view, gtx.Dp(6))
+					d.reveal = false
+					gtx.Execute(op.InvalidateCmd{})
+				}
 				c := g.clickable(id)
 				for {
 					ev, ok := c.Update(gtx)
@@ -1175,11 +1182,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 			r := image.Rect(pad, y, pad+inner, y+gtx.Dp(settingRowH))
 			if d.reveal && i == d.row && maxScroll > 0 {
 				// The keys moved to a row out of view: scroll it in, next frame.
-				if r.Min.Y < view.Min.Y {
-					d.scroll -= view.Min.Y - r.Min.Y
-				} else if r.Max.Y > view.Max.Y-gtx.Dp(6) {
-					d.scroll += r.Max.Y - view.Max.Y + gtx.Dp(6)
-				}
+				d.scroll += revealDelta(r, view, gtx.Dp(6))
 				d.reveal = false
 				gtx.Execute(op.InvalidateCmd{})
 			}
@@ -1310,9 +1313,25 @@ func (g *guiApp) fieldText(gtx layout.Context, f *textField, area image.Rectangl
 
 // rowMenu is the context menu of a session in the sidebar.
 type rowMenu struct {
-	s    sessionInfo
-	at   image.Point     // window position
-	rect image.Rectangle // relative to at, set when drawn
+	s     sessionInfo
+	front string          // the session in front when the menu opened, which "Show beside" keeps there
+	at    image.Point     // window position
+	rect  image.Rectangle // relative to at, set when drawn
+}
+
+type menuItem struct {
+	label  string
+	danger bool
+	run    func()
+}
+
+// openRowMenu selects a session and opens its menu where the pointer is.
+func (g *guiApp) openRowMenu(s sessionInfo) {
+	g.mu.Lock()
+	front := g.selected
+	g.mu.Unlock()
+	g.selectSession(s.Name)
+	g.menu = &rowMenu{s: s, front: front, at: g.lastPress}
 }
 
 func (g *guiApp) layoutMenu(gtx layout.Context) {
@@ -1321,16 +1340,14 @@ func (g *guiApp) layoutMenu(gtx layout.Context) {
 	if g.termVisible && m.s.Name == g.selected {
 		termLabel = "Close terminal"
 	}
-	items := []struct {
-		label  string
-		danger bool
-		run    func()
-	}{
+	items := []menuItem{
 		{termLabel, false, g.toggleTerminal},
-		{"Show beside", false, func() { g.openBeside(m.s.Name) }},
 		{"Rename…", false, func() { g.openRename(m.s) }},
 		{"New session here…", false, func() { g.openNewSessionIn(m.s.CWD, m.s.Host) }},
 		{"Stop…", true, func() { g.openStop(m.s) }},
+	}
+	if m.front != "" && m.front != m.s.Name && !m.s.Shell {
+		items = slices.Insert(items, 1, menuItem{"Show beside", false, func() { g.selectSession(m.front); g.openBeside(m.s.Name) }})
 	}
 	itemH, w, pad := gtx.Dp(36), gtx.Dp(230), gtx.Dp(5)
 	h := len(items)*itemH + 2*pad
@@ -1456,4 +1473,16 @@ func (g *guiApp) layoutSavedHosts(gtx layout.Context, pad, y, inner int) int {
 		}
 	}
 	return total
+}
+
+// revealDelta is how far a scrolled view must move for row r to be inside it,
+// with margin to spare at the bottom.
+func revealDelta(r, view image.Rectangle, margin int) int {
+	switch {
+	case r.Min.Y < view.Min.Y:
+		return r.Min.Y - view.Min.Y
+	case r.Max.Y > view.Max.Y-margin:
+		return r.Max.Y - view.Max.Y + margin
+	}
+	return 0
 }

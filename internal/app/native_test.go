@@ -155,7 +155,7 @@ func TestNativeLifecycle(t *testing.T) {
 	if err := b.Create("lam-test", cwd, "echo NATIVE-OK; sleep 60"); err != nil {
 		t.Fatal(err)
 	}
-	defer b.Kill("lam-test")
+	defer killAndWait(t, b, "lam-test")
 
 	s := findSession(t, b, "lam-test")
 	if s.CWD != cwd {
@@ -192,7 +192,7 @@ func TestNativeReattachRestoresScreen(t *testing.T) {
 	if err := b.Create("lam-cat", t.TempDir(), "cat"); err != nil {
 		t.Fatal(err)
 	}
-	defer b.Kill("lam-cat")
+	defer killAndWait(t, b, "lam-cat")
 
 	if err := b.Send("lam-cat", "hello-native"); err != nil {
 		t.Fatal(err)
@@ -323,7 +323,7 @@ func TestNativeReattachRestoresModes(t *testing.T) {
 	if err := b.Create("lam-modes", t.TempDir(), cmd); err != nil {
 		t.Fatal(err)
 	}
-	defer b.Kill("lam-modes")
+	defer killAndWait(t, b, "lam-modes")
 
 	snap := ""
 	for i := 0; i < 30 && !strings.Contains(snap, "MODES-OK"); i++ {
@@ -344,7 +344,7 @@ func TestNativeSnapshotIsViewportOnly(t *testing.T) {
 	if err := b.Create("lam-scroll", t.TempDir(), `i=0; while [ $i -lt 200 ]; do echo SCROLL-LINE-$i; i=$((i+1)); done; sleep 60`); err != nil {
 		t.Fatal(err)
 	}
-	defer b.Kill("lam-scroll")
+	defer killAndWait(t, b, "lam-scroll")
 
 	snap := ""
 	for i := 0; i < 30 && !strings.Contains(snap, "SCROLL-LINE-199"); i++ {
@@ -372,4 +372,20 @@ func shortTempDir(t *testing.T) string {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	return dir
+}
+
+// killAndWait stops a session and waits for its host to exit, so the host's
+// last writes to the state directory land before the test removes it.
+func killAndWait(t *testing.T, b nativeBackend, name string) {
+	t.Helper()
+	meta, err := readSessionMeta(name)
+	_ = b.Kill(name)
+	if err != nil || meta.HostPID <= 0 {
+		return
+	}
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if syscall.Kill(meta.HostPID, 0) == syscall.ESRCH {
+			return
+		}
+	}
 }

@@ -130,20 +130,7 @@ func rememberSelectedSession(name string) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return
 	}
-	f, err := os.CreateTemp(dir, ".last-session-*")
-	if err != nil {
-		return
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if _, err := fmt.Fprintln(f, name); err != nil {
-		f.Close()
-		return
-	}
-	if err := f.Close(); err != nil {
-		return
-	}
-	_ = os.Rename(tmp, selectedSessionPath())
+	_ = writeFileAtomic(selectedSessionPath(), []byte(name+"\n"), 0600)
 }
 
 func selectedSessionPath() string {

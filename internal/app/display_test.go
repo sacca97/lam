@@ -70,22 +70,15 @@ func TestFitCellUsesDisplayWidthAndPreservesANSI(t *testing.T) {
 	}
 }
 
-func TestListViewportKeepsSelectionVisible(t *testing.T) {
-	start, end := listViewport(20, 10, 5)
-	if start != 6 || end != 11 {
-		t.Fatalf("viewport = [%d,%d), want [6,11)", start, end)
-	}
-}
-
 func TestSplitPaneHeightsUsesThirtyPercentTerminal(t *testing.T) {
-	main, terminal := splitPaneHeights(21, true)
+	main, terminal := splitPaneHeightsPct(21, true, 30)
 	if main != 14 || terminal != 6 {
 		t.Fatalf("split = main %d, terminal %d; want 14 and 6 rows", main, terminal)
 	}
 	if main+terminal+1 != 21 {
 		t.Fatalf("split uses %d rows, want 21 including divider", main+terminal+1)
 	}
-	if main, terminal := splitPaneHeights(21, false); main != 21 || terminal != 0 {
+	if main, terminal := splitPaneHeightsPct(21, false, 30); main != 21 || terminal != 0 {
 		t.Fatalf("unsplit = main %d, terminal %d; want 21 and 0", main, terminal)
 	}
 }

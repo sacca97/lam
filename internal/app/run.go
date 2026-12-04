@@ -98,12 +98,9 @@ func Run() {
 			newSessionCmd(os.Args[2:])
 			return
 		case "ssh":
-			if len(os.Args) < 3 {
-				fmt.Fprintln(os.Stderr, "usage: lam ssh <host> [--tui] [--prompt-me] [--builtin]")
-				os.Exit(2)
-			}
-			promptMe, tui := false, false
-			for _, arg := range os.Args[3:] {
+			usage := "usage: lam ssh <host> [--tui] [--prompt-me] [--builtin]"
+			promptMe, tui, host := false, false, ""
+			for _, arg := range os.Args[2:] { // options may come before or after the host
 				if arg == "--prompt-me" {
 					promptMe = true
 				} else if arg == "--builtin" {
@@ -111,19 +108,25 @@ func Run() {
 					os.Setenv("LAM_SSH", "builtin") // the window is a new process
 				} else if arg == "--tui" {
 					tui = true
+				} else if host == "" && !strings.HasPrefix(arg, "-") {
+					host = arg
 				} else {
 					fmt.Fprintf(os.Stderr, "unknown lam ssh option %q\n", arg)
 					os.Exit(2)
 				}
 			}
+			if host == "" {
+				fmt.Fprintln(os.Stderr, usage)
+				os.Exit(2)
+			}
 			// The window is the default; it opens detached and the terminal is
 			// free again. The terminal interface is for --tui, a "ui": "tui"
 			// setting, or where no window can open.
-			if !tui && !promptMe && preferGUI() && launchGUI("gui", "ssh", os.Args[2]) {
-				fmt.Fprintf(os.Stderr, "opened %s in a window (lam ssh %s --tui for the terminal)\n", os.Args[2], os.Args[2])
+			if !tui && !promptMe && preferGUI() && launchGUI("gui", "ssh", host) {
+				fmt.Fprintf(os.Stderr, "opened %s in a window (lam ssh %s --tui for the terminal)\n", host, host)
 				return
 			}
-			if err := runSSH(os.Args[2], promptMe); err != nil {
+			if err := runSSH(host, promptMe); err != nil {
 				fmt.Fprintf(os.Stderr, "  SSH: %v\n", err)
 				os.Exit(1)
 			}

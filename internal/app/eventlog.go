@@ -54,7 +54,7 @@ func trimEventLog(path string) {
 			break
 		}
 	}
-	_ = os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600)
+	_ = writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"), 0600)
 }
 
 // callerNames names the functions that led to the caller, outermost last, for

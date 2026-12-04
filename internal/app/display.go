@@ -18,22 +18,17 @@ func sessionActivity(s sessionInfo) (active, known bool) {
 	}
 }
 
+// activityMarker resets only the foreground, so a selected row keeps its
+// background after it.
 func activityMarker(s sessionInfo) string {
 	active, known := sessionActivity(s)
 	if !known {
-		return "\033[38;5;240m?\033[0m"
+		return "\033[38;5;240m?\033[39m"
 	}
 	if active {
-		return "\033[38;5;108m●\033[0m"
+		return "\033[38;5;108m●\033[39m"
 	}
-	return "\033[38;5;240m○\033[0m"
-}
-
-// splitPaneHeights keeps an optional integrated terminal near 30% of the
-// available content height while leaving at least two rows for each pane.
-// One additional row is reserved for the divider.
-func splitPaneHeights(contentRows int, terminalVisible bool) (mainRows, terminalRows int) {
-	return splitPaneHeightsPct(contentRows, terminalVisible, 30)
+	return "\033[38;5;240m○\033[39m"
 }
 
 func splitPaneHeightsPct(contentRows int, terminalVisible bool, percent int) (mainRows, terminalRows int) {
@@ -194,25 +189,6 @@ func compactSidebarWidthFor(cols int) int {
 		w = 1
 	}
 	return w
-}
-
-func listViewport(total, cursor, available int) (int, int) {
-	if total < 1 || available < 1 {
-		return 0, 0
-	}
-	start := 0
-	if cursor >= available {
-		start = cursor - available + 1
-	}
-	end := start + available
-	if end > total {
-		end = total
-		start = end - available
-		if start < 0 {
-			start = 0
-		}
-	}
-	return start, end
 }
 
 // groupKey identifies a project in the collapsed set: its folder, qualified by

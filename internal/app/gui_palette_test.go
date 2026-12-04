@@ -69,7 +69,7 @@ func TestGUIShowsASecondSessionBeside(t *testing.T) {
 		if err := b.Create(n, t.TempDir(), "cat"); err != nil {
 			t.Fatal(err)
 		}
-		defer b.Kill(n)
+		defer killAndWait(t, b, n)
 	}
 	g := newGUIState()
 	g.settings = defaultSettings()

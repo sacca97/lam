@@ -35,6 +35,9 @@ func plainLeftPress(event terminalMouseEvent) bool {
 	return !event.release && event.button&(3|4|8|16|32|64) == 0
 }
 
+// renderViewportWithSelection returns the live terminal screen or a window
+// into its local scrollback, with the selection highlighted. terminalMu keeps
+// each cell snapshot stable while the PTY reader updates the emulator.
 func (e *embedded) renderViewportWithSelection(selection *terminalTextSelection) string {
 	e.terminalMu.RLock()
 	defer e.terminalMu.RUnlock()

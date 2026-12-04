@@ -78,9 +78,6 @@ type pipeRWC struct {
 	io.WriteCloser
 }
 
-// startRemoteRPC runs `lam remote` on the host over ssh and talks to it. The
-// ssh process is the only ssh connection: requests and every attached session
-// share it.
 // validateSSHHost rejects what ssh would read as an option or several words.
 func validateSSHHost(host string) error {
 	if strings.TrimSpace(host) == "" || strings.HasPrefix(host, "-") || strings.ContainsAny(host, " \t\r\n") {
@@ -101,13 +98,6 @@ var guiSSHOptions func(unattended bool) SSHOptions
 // sshGlobalsMu guards the two settings above: the GUI changes them while
 // connections of earlier hosts may still reconnect.
 var sshGlobalsMu sync.RWMutex
-
-func startRemoteRPC(host string, unattended bool) (*muxClient, error) {
-	sshGlobalsMu.RLock()
-	builtin := builtinSSH
-	sshGlobalsMu.RUnlock()
-	return startRemoteRPCVia(host, unattended, builtin)
-}
 
 // startRemoteRPCVia connects with the ssh binary or lam's own client.
 func startRemoteRPCVia(host string, unattended, builtin bool) (*muxClient, error) {
@@ -978,7 +968,7 @@ func (e *protocolMismatchError) Error() string {
 	return fmt.Sprintf("the remote lam (protocol %d) is newer than this one (%d): run `lam update` here", e.remote, remoteProtocolVersion)
 }
 
-// startBuiltinRemoteRPC is startRemoteRPC over the in-process SSH client. An
+// startBuiltinRemoteRPC is startRemoteRPCVia over the in-process SSH client. An
 // unattended connection never asks anything, so options must not carry
 // prompts then.
 func startBuiltinRemoteRPC(host string, unattended bool, opts SSHOptions) (*muxClient, error) {

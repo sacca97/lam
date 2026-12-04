@@ -575,9 +575,9 @@ func TestServeRemoteWidensPATHFirst(t *testing.T) {
 // A pane that never reads is detached rather than freezing replies for the others.
 func TestMuxStalledPaneIsDetachedAndRPCsResume(t *testing.T) {
 	shortenMuxLiveness(t, 20*time.Millisecond, time.Minute, time.Minute)
-	previous := muxStalledGrace
-	muxStalledGrace = 200 * time.Millisecond
-	t.Cleanup(func() { muxStalledGrace = previous })
+	previous := muxStalledGrace.Load()
+	muxStalledGrace.Store(200 * time.Millisecond)
+	t.Cleanup(func() { muxStalledGrace.Store(previous) })
 	host := newFakeHost("busy")
 	client := muxPair(t, host)
 	stream, err := client.OpenStream("busy", 80, 24)

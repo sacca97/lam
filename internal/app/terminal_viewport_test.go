@@ -17,7 +17,7 @@ func TestEmbeddedScrollbackViewportMovesAndReturnsLive(t *testing.T) {
 	defer terminal.em.Close()
 
 	terminal.em.Write([]byte("one\r\ntwo\r\nthree\r\nfour"))
-	live := terminal.renderViewport()
+	live := terminal.renderViewportWithSelection(nil)
 	if !strings.Contains(live, "three") || !strings.Contains(live, "four") {
 		t.Fatalf("live viewport = %q, want the latest lines", live)
 	}
@@ -25,7 +25,7 @@ func TestEmbeddedScrollbackViewportMovesAndReturnsLive(t *testing.T) {
 	if !terminal.scrollbackBy(1) {
 		t.Fatal("scrolling up did not move the viewport")
 	}
-	history := terminal.renderViewport()
+	history := terminal.renderViewportWithSelection(nil)
 	if !strings.Contains(history, "two") || !strings.Contains(history, "three") {
 		t.Fatalf("scrolled viewport = %q, want previous and current lines", history)
 	}
@@ -33,7 +33,7 @@ func TestEmbeddedScrollbackViewportMovesAndReturnsLive(t *testing.T) {
 	if !terminal.scrollbackBy(-100) {
 		t.Fatal("scrolling down did not return to the live viewport")
 	}
-	if got := terminal.renderViewport(); got != live {
+	if got := terminal.renderViewportWithSelection(nil); got != live {
 		t.Fatalf("viewport after returning live = %q, want %q", got, live)
 	}
 }

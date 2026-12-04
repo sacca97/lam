@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -50,9 +51,9 @@ func TestCommonDirectoryPrefix(t *testing.T) {
 }
 
 func TestFormatDirectoryCompletionsShowsPathsRelativeToTypedParent(t *testing.T) {
-	got := formatDirectoryCompletions("~/Pro", []string{"~/Projects/", "~/Profiles/"})
+	got := strings.Join(directoryCompletionLabels("~/Pro", []string{"~/Projects/", "~/Profiles/"}), "  ")
 	if want := "Projects/  Profiles/"; got != want {
-		t.Fatalf("formatDirectoryCompletions = %q, want %q", got, want)
+		t.Fatalf("directoryCompletionLabels = %q, want %q", got, want)
 	}
 }
 

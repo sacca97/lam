@@ -20,6 +20,9 @@ func (d confirmDialog) overlay(cols, rows, selected int) string {
 	if cols < 20 || rows < 8 {
 		return ""
 	}
+	if fit := rows - 7; len(d.body) > fit { // a long body would push the buttons off screen
+		d.body = append(append([]string(nil), d.body[:fit-1]...), "…")
+	}
 	buttonRow := func(width int) string {
 		render := func(label string, on bool) string {
 			label = " " + label + " "

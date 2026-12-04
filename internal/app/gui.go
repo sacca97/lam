@@ -1197,14 +1197,18 @@ func (g *guiApp) layoutMain(gtx layout.Context) {
 			}
 			g.drawView(gtx, g.mainView, mr, g.focusedView() == g.mainView)
 		} else {
+			g.mu.Lock() // the poller writes these
+			listed, listErr := g.listed, g.listErr
+			g.mu.Unlock()
+			none := listed && len(g.allSessions()) == 0
 			msg := "No session selected"
-			if g.listed && len(g.allSessions()) == 0 {
+			if none {
 				msg = "No sessions"
 			}
-			if g.listErr != "" {
-				msg = g.listErr
+			if listErr != "" {
+				msg = listErr
 			}
-			if g.listErr == "" && g.listed && len(g.allSessions()) == 0 {
+			if listErr == "" && none {
 				g.layoutEmptyMain(gtx, mr)
 			} else {
 				g.drawText(gtx, image.Pt(mr.Min.X+pad, mr.Min.Y+pad), g.th.UISize, font.Normal, g.th.TextDim, msg, mr.Dx()-2*pad)

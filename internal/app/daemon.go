@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"html"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -199,7 +200,17 @@ KillMode=process
 
 [Install]
 WantedBy=default.target
-`, exe)
+`, systemdQuote(exe))
+}
+
+// systemdQuote writes a path as one ExecStart word: quoted when it has spaces
+// or quotes, and with % doubled so it is not read as a specifier.
+func systemdQuote(s string) string {
+	s = strings.ReplaceAll(s, "%", "%%")
+	if !strings.ContainsAny(s, " \t\"'\\") {
+		return s
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
 }
 
 func installSystemd(exe string) error {
@@ -275,7 +286,7 @@ func launchdPlistText(exe string) string {
     <string>/tmp/lam-daemon.log</string>
 </dict>
 </plist>
-`, launchdLabel, exe)
+`, launchdLabel, html.EscapeString(exe))
 }
 
 func installLaunchd(exe string) error {

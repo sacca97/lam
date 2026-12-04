@@ -124,7 +124,7 @@ type sessionMeta struct {
 
 // validSessionName rejects names that cannot be used as a socket file name.
 func validSessionName(name string) error {
-	if name == "" || strings.HasPrefix(name, ".") || strings.ContainsAny(name, "/\x00\n\t") || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+	if name == "" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "-") || strings.ContainsAny(name, "/\x00\n\t") || strings.IndexFunc(name, unicode.IsControl) >= 0 {
 		return fmt.Errorf("invalid session name %q", name)
 	}
 	return nil
@@ -218,6 +218,7 @@ func (nativeBackend) Create(name, cwd, command string) error {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+	_ = cmd.Process.Kill() // reported as failed, so it must not come up later
 	return fmt.Errorf("session %q did not start", name)
 }
 

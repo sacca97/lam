@@ -9,8 +9,6 @@ import (
 	"strings"
 )
 
-const allKeys = "qwertyuiopasdfghjlzxcvbnm"
-
 func stateDir() string {
 	xdg := os.Getenv("XDG_STATE_HOME")
 	if xdg == "" {

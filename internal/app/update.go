@@ -121,22 +121,10 @@ func looksExecutable(b []byte) bool {
 // replaceExecutable swaps the file at path for binary. The new file is written
 // beside the old one and renamed over it, so a running lam is not disturbed.
 func replaceExecutable(path string, binary []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".lam-update-*")
-	if err != nil {
-		return fmt.Errorf("write next to %s: %w", path, err)
+	if err := writeFileAtomic(path, binary, 0o755); err != nil {
+		return fmt.Errorf("replace %s: %w", path, err)
 	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(binary); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp.Name(), 0o755); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return nil
 }
 
 // updateTarget is the executable `lam update` replaces; a variable for tests.

@@ -289,7 +289,7 @@ func TestGUIAttachLive(t *testing.T) {
 	if err := b.Create("gui-cat", t.TempDir(), "cat"); err != nil {
 		t.Fatal(err)
 	}
-	defer b.Kill("gui-cat")
+	defer killAndWait(t, b, "gui-cat")
 	dirty := newDirtyFlag()
 	p, err := startEmbedded("gui-cat", 60, 20, dirty)
 	if err != nil {
@@ -404,7 +404,7 @@ func TestGUITypingReachesTheSession(t *testing.T) {
 	if err := b.Create("gui-cat", t.TempDir(), "cat"); err != nil {
 		t.Fatal(err)
 	}
-	defer b.Kill("gui-cat")
+	defer killAndWait(t, b, "gui-cat")
 	g := newGUIState()
 	g.settings = defaultSettings()
 	g.settings.GUIFontSize = defaultGUIFontSize

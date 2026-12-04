@@ -62,11 +62,7 @@ func updateManifest(fn func([]manifestEntry) []manifestEntry) error {
 	if err != nil {
 		return err
 	}
-	tmp := manifestPath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, manifestPath())
+	return writeFileAtomic(manifestPath(), data, 0600)
 }
 
 func manifestRecord(entry manifestEntry) {
@@ -154,13 +150,14 @@ func resumeCommand(command string) string {
 	}
 	switch commandName(command) {
 	case "claude":
+		base := command
 		if hasQuote {
-			return withoutStartPrompt(command) + " --continue"
+			base = withoutStartPrompt(command) // resuming must not send the first prompt again
 		}
 		if hasFlag("--continue", "-c", "--resume", "-r") {
-			return command
+			return base
 		}
-		return command + " --continue"
+		return base + " --continue"
 	case "codex":
 		if len(fields) > 1 && fields[1] == "resume" {
 			return command

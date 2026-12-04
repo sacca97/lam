@@ -859,13 +859,6 @@ func boxLines(r rune, w, h, thin int) *image.Alpha {
 	return m
 }
 
-func boolInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
-
 // arc draws the rounded corners ╭ ╮ ╯ ╰ with antialiasing.
 func arc(m *image.Alpha, r rune, w, h, thin int) {
 	cx := float64(w)/2 - 0.5

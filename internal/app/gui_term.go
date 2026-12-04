@@ -165,7 +165,7 @@ func (v *termView) applyColors() {
 		pal[i] = gh.ColorRGB{R: c.R, G: c.G, B: c.B}
 	}
 	fg, bg, cur := v.th.TermFg, v.th.TermBg, v.th.Cursor
-	v.pane.em.withTerminal(func(t *gh.Terminal) {
+	v.withTerminal(func(t *gh.Terminal) {
 		_ = t.SetColorPalette(&pal)
 		_ = t.SetColorForeground(&gh.ColorRGB{R: fg.R, G: fg.G, B: fg.B})
 		_ = t.SetColorBackground(&gh.ColorRGB{R: bg.R, G: bg.G, B: bg.B})
@@ -202,7 +202,7 @@ func (v *termView) key(name key.Name, mods key.Modifiers) bool {
 	}
 	var out []byte
 	var ok bool
-	v.pane.em.withTerminal(func(t *gh.Terminal) { out, ok = encodeKey(v.enc, v.kev, t, name, mods) })
+	v.withTerminal(func(t *gh.Terminal) { out, ok = encodeKey(v.enc, v.kev, t, name, mods) })
 	if !ok {
 		out, ok = keyBytes(name, mods)
 	}
@@ -254,7 +254,7 @@ func (v *termView) update() {
 	if v.pane == nil || v.rs == nil {
 		return
 	}
-	v.pane.em.withTerminal(func(t *gh.Terminal) {
+	v.withTerminal(func(t *gh.Terminal) {
 		_ = v.rs.Update(t)
 		v.scrollbar, _ = t.Scrollbar()
 		mode := func(m gh.Mode) bool { on, _ := t.Mode(m); return on }
@@ -850,7 +850,7 @@ func (v *termView) dragScrollbar(y float32, track, thumb image.Rectangle) {
 	}
 	frac := (float64(y) - float64(track.Min.Y) - float64(thumb.Dy())/2) / span
 	row := uint(math.Round(math.Min(1, math.Max(0, frac)) * float64(sb.Total-sb.Len)))
-	v.pane.em.withTerminal(func(t *gh.Terminal) { t.ScrollViewportRow(row) })
+	v.withTerminal(func(t *gh.Terminal) { t.ScrollViewportRow(row) })
 	v.sub, v.pending = 0, 0 // the thumb decides where the view is, not a glide
 	v.lastScroll = time.Now()
 }
@@ -895,9 +895,17 @@ func (v *termView) scroll(ev pointer.Event, cell image.Point) {
 	}
 }
 
+// withTerminal runs f on the pane's terminal; with no pane attached (a session
+// that failed to attach, no sessions yet) the keys that scroll do nothing.
+func (v *termView) withTerminal(f func(*gh.Terminal)) {
+	if v.pane != nil {
+		v.pane.em.withTerminal(f)
+	}
+}
+
 func (v *termView) scrollLines(n int) {
 	v.sub, v.pending = 0, 0
-	v.pane.em.withTerminal(func(t *gh.Terminal) { t.ScrollViewportDelta(n) })
+	v.withTerminal(func(t *gh.Terminal) { t.ScrollViewportDelta(n) })
 	v.lastScroll = time.Now()
 }
 
@@ -915,7 +923,7 @@ func abs32(f float32) float32 {
 // height, minus how much of the row above shows.
 func (v *termView) scrollPixels(d float32) {
 	ch := float32(v.font.cellH)
-	v.pane.em.withTerminal(func(t *gh.Terminal) {
+	v.withTerminal(func(t *gh.Terminal) {
 		sb, err := t.Scrollbar()
 		if err != nil || sb.Total <= sb.Len {
 			v.sub = 0
@@ -944,13 +952,13 @@ func (v *termView) scrollPage(dir int) { v.scrollLines(dir * max(1, v.rows-1)) }
 func (v *termView) scrollToBottom() {
 	v.sub, v.pending = 0, 0
 	if v.scrollbar.Offset+v.scrollbar.Len < v.scrollbar.Total {
-		v.pane.em.withTerminal(func(t *gh.Terminal) { t.ScrollViewportBottom() })
+		v.withTerminal(func(t *gh.Terminal) { t.ScrollViewportBottom() })
 	}
 }
 
 func (v *termView) scrollToTop() {
 	v.sub, v.pending = 0, 0
-	v.pane.em.withTerminal(func(t *gh.Terminal) { t.ScrollViewportTop() })
+	v.withTerminal(func(t *gh.Terminal) { t.ScrollViewportTop() })
 	v.lastScroll = time.Now()
 }
 
@@ -1001,7 +1009,7 @@ func (v *termView) applySelection() {
 		a, b = b, a
 	}
 	unit := v.sel.unit
-	v.pane.em.withTerminal(func(t *gh.Terminal) {
+	v.withTerminal(func(t *gh.Terminal) {
 		ref := func(p screenPoint) *gh.GridRef {
 			r, err := t.GridRef(gh.Point{Tag: gh.PointTagScreen, X: uint16(p.x), Y: uint32(p.y)})
 			if err != nil {
@@ -1036,7 +1044,7 @@ func (v *termView) applySelection() {
 
 func (v *termView) clearSelection() {
 	if v.sel.active && v.pane != nil {
-		v.pane.em.withTerminal(func(t *gh.Terminal) { _ = t.SetSelection(nil) })
+		v.withTerminal(func(t *gh.Terminal) { _ = t.SetSelection(nil) })
 	}
 	v.sel.active = false
 }
@@ -1046,7 +1054,7 @@ func (v *termView) selectionText() string {
 		return ""
 	}
 	var text string
-	v.pane.em.withTerminal(func(t *gh.Terminal) {
+	v.withTerminal(func(t *gh.Terminal) {
 		text, _ = t.SelectionFormatString(gh.WithSelectionTrim(true), gh.WithSelectionUnwrap(true))
 	})
 	return text

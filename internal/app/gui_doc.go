@@ -18,7 +18,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 	"unicode/utf8"
 
 	"gioui.org/f32"
@@ -70,9 +69,8 @@ type docView struct {
 	err        string   // why it is docFailed
 	gen        int      // bumped by every load, so a late answer is dropped
 
-	mu       sync.Mutex // guards what the render goroutines fill in
-	data     []byte
-	modified time.Time
+	mu   sync.Mutex // guards what the render goroutines fill in
+	data []byte
 
 	md    *mdLayout
 	mdKey struct {
@@ -201,7 +199,7 @@ func (g *guiApp) loadDocument(dv *docView) {
 			dv.transition(docReady)
 			dv.mu.Lock()
 			old := dv.pdf
-			dv.data, dv.modified, dv.pdf = d.Data, d.Modified, pdf
+			dv.data, dv.pdf = d.Data, pdf
 			dv.pages = map[int]*pdfPage{}
 			dv.stale.Store(true)
 			dv.mu.Unlock()
@@ -655,7 +653,7 @@ func (g *guiApp) docInput(gtx layout.Context, local image.Rectangle, origin imag
 	for {
 		ev, ok := gtx.Event(pointer.Filter{
 			Target:  &dv.tag,
-			Kinds:   pointer.Scroll | pointer.Press | pointer.Move | pointer.Drag | pointer.Release | pointer.Cancel,
+			Kinds:   pointer.Scroll | pointer.Press | pointer.Move | pointer.Leave | pointer.Drag | pointer.Release | pointer.Cancel,
 			ScrollY: pointer.ScrollRange{Min: -1 << 20, Max: 1 << 20},
 			ScrollX: pointer.ScrollRange{Min: -1 << 20, Max: 1 << 20},
 		})
@@ -670,6 +668,8 @@ func (g *guiApp) docInput(gtx layout.Context, local image.Rectangle, origin imag
 		switch pe.Kind {
 		case pointer.Move:
 			dv.hover = at
+		case pointer.Leave: // no link stays underlined once the pointer is elsewhere
+			dv.hover = image.Pt(-1<<20, -1<<20)
 		case pointer.Scroll:
 			if pe.Modifiers.Contain(key.ModCtrl) || pe.Modifiers.Contain(key.ModCommand) {
 				if pe.Scroll.Y < 0 {

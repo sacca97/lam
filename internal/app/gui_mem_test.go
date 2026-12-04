@@ -99,7 +99,7 @@ func TestMemFrames(t *testing.T) {
 	if err := b.Create("mem-yes", t.TempDir(), "sh -c 'while :; do echo $RANDOM line of output; sleep 0.002; done'"); err != nil {
 		t.Fatal(err)
 	}
-	defer b.Kill("mem-yes")
+	defer killAndWait(t, b, "mem-yes")
 	g.applySessions(listSessionsWithError())
 	g.selected = "mem-yes"
 	g.termVisible = true

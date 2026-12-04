@@ -100,10 +100,6 @@ func completePaths(input, base string, documents bool) ([]string, error) {
 	return matches, nil
 }
 
-func formatDirectoryCompletions(input string, matches []string) string {
-	return strings.Join(directoryCompletionLabels(input, matches), "  ")
-}
-
 func directoryCompletionLabels(input string, matches []string) []string {
 	parentPrefix := ""
 	if separatorAt := strings.LastIndex(input, string(filepath.Separator)); separatorAt >= 0 {

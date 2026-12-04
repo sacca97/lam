@@ -700,8 +700,7 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time)
 			break
 		}
 		if pe, ok := ev.(pointer.Event); ok && pe.Buttons.Contain(pointer.ButtonSecondary) {
-			g.selectSession(s.Name)
-			g.menu = &rowMenu{s: s, at: g.lastPress}
+			g.openRowMenu(s)
 		}
 	}
 	itemH := gtx.Dp(g.th.ItemH)
@@ -737,8 +736,7 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time)
 		if g.ghostButton(gtx, "more-"+s.Name, mr, "", false, func(gtx layout.Context, c image.Point, col color.NRGBA) {
 			iconMore(gtx, c, float32(gtx.Dp(4.5)), col)
 		}) {
-			g.selectSession(s.Name)
-			g.menu = &rowMenu{s: s, at: g.lastPress}
+			g.openRowMenu(s)
 		}
 		if hovered || menuOpen || g.clickable("more-"+s.Name).Hovered() {
 			g.moreNext = s.Name

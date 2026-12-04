@@ -45,16 +45,16 @@ const (
 
 // mdItem is one thing to paint.
 type mdItem struct {
-	Kind          mdKind
-	X, Y, W, H    float32 // a box's rectangle; a text's origin on its baseline
-	Text          string
-	Size          float32
-	Bold, Italic  bool
-	Mono          bool
-	Strike, Under bool
-	Color         color.NRGBA
-	Link          string  // the destination, for text that is a link
-	Radius        float32 // a box's corner radius
+	Kind         mdKind
+	X, Y, W, H   float32 // a box's rectangle; a text's origin on its baseline
+	Text         string
+	Size         float32
+	Bold, Italic bool
+	Mono         bool
+	Strike       bool
+	Color        color.NRGBA
+	Link         string  // the destination, for text that is a link
+	Radius       float32 // a box's corner radius
 }
 
 // mdLayout is a laid-out document.

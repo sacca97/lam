@@ -27,7 +27,6 @@ type guiTheme struct {
 	TermFg, TermBg, Cursor, Selection                      color.NRGBA
 	Palette16                                              [16]color.NRGBA
 
-	SidebarW   unit.Dp
 	ItemH      unit.Dp
 	ItemRadius unit.Dp
 	HeaderH    unit.Dp
@@ -131,7 +130,6 @@ func darkGUITheme() guiTheme {
 			rgb(0x5c6370), rgb(0xff7b86), rgb(0xa9dfa9), rgb(0xf2d38a),
 			rgb(0x82c4ff), rgb(0xd99cf0), rgb(0x7fd4de), rgb(0xf3f4f6),
 		},
-		SidebarW:   268,
 		ItemH:      34,
 		ItemRadius: 7,
 		HeaderH:    46,

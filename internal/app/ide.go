@@ -382,13 +382,6 @@ func (e *embedded) resize(cols, rows int) {
 	pty.Setsize(e.ptmx, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
 }
 
-// renderViewport returns the live terminal screen or a window into its local
-// scrollback. terminalMu keeps each cell snapshot stable while the PTY reader
-// updates the emulator.
-func (e *embedded) renderViewport() string {
-	return e.renderViewportWithSelection(nil)
-}
-
 // scrollbackBy moves the local viewport by terminal rows. Positive values
 // move toward older output; negative values return toward the live screen.
 func (e *embedded) scrollbackBy(rows int) bool {
@@ -404,6 +397,16 @@ func (e *embedded) scrollbackBy(rows int) bool {
 	}
 	e.scrollback = next
 	return true
+}
+
+// liveCursor is the cursor's place in the rows on screen: scrolled back by n
+// rows, the live screen sits n rows lower, partly or wholly out of view.
+func (e *embedded) liveCursor() uv.Position {
+	e.terminalMu.Lock()
+	defer e.terminalMu.Unlock()
+	pos := e.em.CursorPosition()
+	pos.Y += e.scrollback
+	return pos
 }
 
 // snapToLive leaves scrollback and returns to the live screen, as typing into
@@ -811,6 +814,7 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 	awake := newKeepAwake()
 	finishes := newFinishWatcher()
 	notificationClicks := make(chan string, 4) // sessions whose notification was clicked
+	copyFailures := make(chan string, 1)       // what the background clipboard copy reports; message belongs to this loop
 	windowFocused := true                      // until the terminal reports otherwise
 	linkWasUp, linkGen, lastLinkDraw := true, 0, time.Time{}
 	defer awake.Release()
@@ -1228,7 +1232,7 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		}
 	}
 	togglePaneFocus := func() {
-		if mode == "new-session" || mode == "rename" {
+		if mode != "" { // a dialog or the filter owns the keyboard until it closes
 			return
 		}
 		if terminalVisible {
@@ -1474,9 +1478,10 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 					if i < 9 {
 						num = fmt.Sprint(i + 1)
 					}
+					unread := s.Unread || (!remoteMode && hasUnread(s.Name))
 					unreadDot := " "
-					if s.Unread || (!remoteMode && hasUnread(s.Name)) {
-						unreadDot = "\033[38;5;203m●\033[0m"
+					if unread {
+						unreadDot = "\033[38;5;203m●\033[39m" // the colour only: a full reset would end the selection's background
 					}
 					selected := i == sessionCursor
 					selectionBG := "\033[48;5;22m"
@@ -1500,7 +1505,7 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 						label := fitCell(sessionLabel(s), nameWidth-2)
 						if selected {
 							label = "\033[1;38;5;255m" + label + "\033[22m"
-						} else if s.Unread || (!remoteMode && hasUnread(s.Name)) {
+						} else if unread {
 							label = "\033[1m" + label + "\033[22m"
 						}
 						edge := " "
@@ -1680,14 +1685,14 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 			cursorX := sideWidth + 2 + max(0, min(wizardCursorCol, pw-1))
 			tail.WriteString(fmt.Sprintf("\033[%d;%dH\033[?25h", wizardCursorRow+2, cursorX))
 		} else if !modal && focusSession && terminalVisible && terminalFocused && terminalCurrent != nil && !terminalCurrent.done.Load() {
-			pos := terminalCurrent.em.CursorPosition()
+			pos := terminalCurrent.liveCursor()
 			terminalW, terminalH := terminalPaneSize()
 			if !terminalCurrent.em.CursorHidden() && pos.X >= 0 && pos.X < terminalW && pos.Y >= 0 && pos.Y < terminalH {
 				tx, ty := terminalOrigin()
 				tail.WriteString(fmt.Sprintf("\033[%d;%dH\033[?25h", ty+pos.Y, tx+pos.X))
 			}
 		} else if !modal && focusSession && cur != nil && !cur.done.Load() {
-			pos := cur.em.CursorPosition()
+			pos := cur.liveCursor()
 			if !cur.em.CursorHidden() && pos.X >= 0 && pos.X < pw && pos.Y >= 0 && pos.Y < ph {
 				tail.WriteString(fmt.Sprintf("\033[%d;%dH\033[?25h", pos.Y+2, sideWidth+2+pos.X))
 			}
@@ -2439,8 +2444,10 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		// The clipboard tool runs in the background: the interface never waits on it.
 		go func() {
 			if !copyToSystemClipboard(text) && oscErr != nil {
-				message = fmt.Sprintf("Copy selected text: %v", oscErr)
-				dirty.Store(true)
+				select {
+				case copyFailures <- fmt.Sprintf("Copy selected text: %v", oscErr):
+				default: // one already waiting says the same
+				}
 			}
 		}()
 	}
@@ -2923,6 +2930,9 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		case result := <-remoteListUpdates:
 			remoteListInFlight = false
 			applySessionList(result.sessions, result.err)
+		case msg := <-copyFailures:
+			message = msg
+			tryDraw()
 		case name := <-notificationClicks:
 			// Open the session whose notification was clicked, unless a form or
 			// dialog is in the way.
