@@ -228,11 +228,7 @@ func (g *guiApp) layoutPalette(gtx layout.Context) {
 			chosen = it.run
 		}
 		func() {
-			st := op.Offset(r.Min).Push(gtx.Ops)
-			defer st.Pop()
-			cg := gtx
-			cg.Constraints = layout.Exact(r.Size())
-			c.Layout(cg, func(gtx layout.Context) layout.Dimensions {
+			defer clickAt(gtx, c, r, func(gtx layout.Context) {
 				rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8))
 				switch {
 				case idx == d.row:
@@ -241,8 +237,7 @@ func (g *guiApp) layoutPalette(gtx layout.Context) {
 					paint.FillShape(gtx.Ops, g.th.Hover, rr.Op(gtx.Ops))
 				}
 				pointer.CursorPointer.Add(gtx.Ops)
-				return layout.Dimensions{Size: r.Size()}
-			})
+			}).Pop()
 			col := g.th.TextDim
 			if idx == d.row {
 				col = g.th.Text

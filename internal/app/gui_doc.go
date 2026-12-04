@@ -508,23 +508,16 @@ func (g *guiApp) layoutTabs(gtx layout.Context, left, right, cy int) {
 			g.doc = t.dv
 		}
 		hovered := c.Hovered()
-		func() {
-			st := op.Offset(r.Min).Push(gtx.Ops)
-			defer st.Pop()
-			cg := gtx
-			cg.Constraints = layout.Exact(r.Size())
-			c.Layout(cg, func(gtx layout.Context) layout.Dimensions {
-				rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8))
-				switch {
-				case active:
-					paint.FillShape(gtx.Ops, g.th.Selected, rr.Op(gtx.Ops))
-				case hovered:
-					paint.FillShape(gtx.Ops, g.th.Hover, rr.Op(gtx.Ops))
-				}
-				pointer.CursorPointer.Add(gtx.Ops)
-				return layout.Dimensions{Size: r.Size()}
-			})
-		}()
+		clickArea(gtx, c, r, func(gtx layout.Context) {
+			rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8))
+			switch {
+			case active:
+				paint.FillShape(gtx.Ops, g.th.Selected, rr.Op(gtx.Ops))
+			case hovered:
+				paint.FillShape(gtx.Ops, g.th.Hover, rr.Op(gtx.Ops))
+			}
+			pointer.CursorPointer.Add(gtx.Ops)
+		})
 		if t.dv != nil {
 			// A press of the wheel closes the tab, as in a browser.
 			pass := pointer.PassOp{}.Push(gtx.Ops) // the tab's own click is still the button's

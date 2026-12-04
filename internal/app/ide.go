@@ -1915,30 +1915,9 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 			advanceNewSession()
 		case "tab":
 			completeWorkdir()
-		case "left":
-			wizard.cursor = len(popUTF8(textBuf[:max(0, min(wizard.cursor, len(textBuf)))]))
-		case "right":
-			wizard.cursor = nextUTF8(textBuf, max(0, min(wizard.cursor, len(textBuf))))
-		case "home":
-			wizard.cursor = 0
-		case "end":
-			wizard.cursor = len(textBuf)
-		case "backspace":
-			textBuf, wizard.cursor = backspaceWizardText(textBuf, wizard.cursor)
-			wizard.error, wizard.completionMatches, wizard.lastCompletion, wizard.showCompletions = "", nil, "", false
-		case "delete":
-			textBuf, wizard.cursor = deleteWizardText(textBuf, wizard.cursor)
-			wizard.error, wizard.completionMatches, wizard.lastCompletion, wizard.showCompletions = "", nil, "", false
-		case "delete-word":
-			textBuf, wizard.cursor = deleteWizardWord(textBuf, wizard.cursor)
-			wizard.error, wizard.completionMatches, wizard.lastCompletion, wizard.showCompletions = "", nil, "", false
-		case "clear-line":
-			textBuf = nil
-			wizard.cursor = 0
-			wizard.error, wizard.completionMatches, wizard.lastCompletion, wizard.showCompletions = "", nil, "", false
 		default:
-			if key != "" && key[0] >= 0x20 {
-				textBuf, wizard.cursor = insertWizardText(textBuf, wizard.cursor, key)
+			var changed bool
+			if textBuf, wizard.cursor, changed = editLine(textBuf, wizard.cursor, key); changed {
 				wizard.error, wizard.completionMatches, wizard.lastCompletion, wizard.showCompletions = "", nil, "", false
 			}
 		}
@@ -1971,10 +1950,8 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 					tp.close()
 					delete(terminalPanes, oldName)
 				}
-				for _, t := range ownedTerminalsNow(oldName) {
-					if err := renameSession(t.Name, renamedTerminal(t.Name, newName)); err != nil {
-						message = fmt.Sprintf("Rename terminal of %s: %v", oldName, err)
-					}
+				if err := renameOwnedTerminals(oldName, newName); err != nil {
+					message = fmt.Sprintf("Rename terminal of %s: %v", oldName, err)
 				}
 				pendingNewSession = newName
 				filter = ""
@@ -1984,30 +1961,9 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 			textBuf = nil
 			renameTarget = nil
 			renameError = ""
-		case "left":
-			renameCursor = len(popUTF8(textBuf[:max(0, min(renameCursor, len(textBuf)))]))
-		case "right":
-			renameCursor = nextUTF8(textBuf, max(0, min(renameCursor, len(textBuf))))
-		case "home":
-			renameCursor = 0
-		case "end":
-			renameCursor = len(textBuf)
-		case "backspace":
-			textBuf, renameCursor = backspaceWizardText(textBuf, renameCursor)
-			renameError = ""
-		case "delete":
-			textBuf, renameCursor = deleteWizardText(textBuf, renameCursor)
-			renameError = ""
-		case "delete-word":
-			textBuf, renameCursor = deleteWizardWord(textBuf, renameCursor)
-			renameError = ""
-		case "clear-line":
-			textBuf = nil
-			renameCursor = 0
-			renameError = ""
 		default:
-			if key != "" && key[0] >= 0x20 {
-				textBuf, renameCursor = insertWizardText(textBuf, renameCursor, key)
+			var changed bool
+			if textBuf, renameCursor, changed = editLine(textBuf, renameCursor, key); changed {
 				renameError = ""
 			}
 		}
@@ -2143,23 +2099,7 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 					}
 					refreshSessions()
 				case "quit-all":
-					var failed []string
-					for _, s := range sessions {
-						if err := killSessionIdentity(s); err != nil {
-							failed = append(failed, fmt.Sprintf("%s: %v", s.Name, err))
-						}
-					}
-					// Their terminals are hidden from the list; stop those too.
-					if listed, listErr := backend().List(); listErr == nil {
-						for _, owner := range sessions {
-							for _, t := range ownedTerminals(listed, owner.Name) {
-								if err := killSession(t.Name); err != nil {
-									failed = append(failed, fmt.Sprintf("%s: %v", t.Name, err))
-								}
-							}
-						}
-					}
-					if len(failed) > 0 {
+					if failed := stopAllSessions(sessions); len(failed) > 0 {
 						message = "Stop " + strings.Join(failed, "; ")
 						refreshSessions()
 					} else {
@@ -2177,9 +2117,7 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 								_, _ = disposeFallbackShell(tp)
 								delete(terminalPanes, target.Name)
 							}
-							for _, t := range ownedTerminalsNow(target.Name) {
-								_ = killSession(t.Name)
-							}
+							killOwnedTerminals(target.Name)
 							if p, ok := panes[target.Name]; ok && p.identity == sessionIdentity(target) {
 								p.close()
 								delete(panes, target.Name)

@@ -43,34 +43,12 @@ func (d confirmDialog) overlay(cols, rows, selected int) string {
 	}
 	want = max(want, ansi.StringWidth(d.buttons[0])+ansi.StringWidth(d.buttons[1])+8)
 	boxWidth := min(max(want+2, 36), cols-4)
-	innerWidth := boxWidth - 2
-	boxHeight := len(d.body) + 7
-	startRow := max(1, (rows-boxHeight)/2+1)
-	startCol := max(1, (cols-boxWidth)/2+1)
-
-	border := "\033[48;5;235m\033[38;5;108m"
-	text := "\033[38;5;250m"
-	var out strings.Builder
-	writeRow := func(row int, content string) {
-		// The content may switch background colors, so reset to the box's
-		// own before padding to the border.
-		pad := max(0, innerWidth-ansi.StringWidth(content))
-		out.WriteString(fmt.Sprintf("\033[%d;%dH%s│%s%s%s%s│\033[0m", row, startCol, border, text, content, spaces(pad), border))
+	body := []string{""}
+	for _, line := range d.body {
+		body = append(body, " "+line)
 	}
-	out.WriteString(fmt.Sprintf("\033[%d;%dH%s┌%s┐\033[0m", startRow, startCol, border, strings.Repeat("─", innerWidth)))
-	title := " " + d.title
-	hint := d.hint + " "
-	gap := max(1, innerWidth-ansi.StringWidth(title)-ansi.StringWidth(hint))
-	writeRow(startRow+1, fitCell(title+spaces(gap)+hint, innerWidth))
-	out.WriteString(fmt.Sprintf("\033[%d;%dH%s├%s┤\033[0m", startRow+2, startCol, border, strings.Repeat("─", innerWidth)))
-	writeRow(startRow+3, "")
-	for i, line := range d.body {
-		writeRow(startRow+4+i, fitCell(" "+line, innerWidth))
-	}
-	writeRow(startRow+4+len(d.body), "")
-	writeRow(startRow+5+len(d.body), buttonRow(innerWidth))
-	out.WriteString(fmt.Sprintf("\033[%d;%dH%s└%s┘\033[0m", startRow+6+len(d.body), startCol, border, strings.Repeat("─", innerWidth)))
-	return out.String()
+	body = append(body, "", buttonRow(boxWidth-2))
+	return drawBox(cols, rows, boxWidth, d.title, d.hint, body)
 }
 
 func restoreDialogBody(entries []manifestEntry) []string {
@@ -105,34 +83,16 @@ func settingsOverlay(cols, rows int, s uiSettings, row int) string {
 		{"Terminal size", fmt.Sprintf("%d%%", s.TerminalPercent)},
 		{"Notify when done", notifications},
 	}
-	const title, hint = " Settings", "↑/↓ choose · ←/→ change · Esc close "
-	boxWidth := min(cols-4, max(ansi.StringWidth(title)+ansi.StringWidth(hint)+6, 50))
-	innerWidth := boxWidth - 2
-	boxHeight := len(items) + 5
-	startRow := max(1, (rows-boxHeight)/2+1)
-	startCol := max(1, (cols-boxWidth)/2+1)
-
-	border := "\033[48;5;235m\033[38;5;108m"
-	text := "\033[38;5;250m"
-	var out strings.Builder
-	writeRow := func(r int, content string) {
-		pad := max(0, innerWidth-ansi.StringWidth(content))
-		out.WriteString(fmt.Sprintf("\033[%d;%dH%s│%s%s%s%s│\033[0m", r, startCol, border, text, content, spaces(pad), border))
-	}
-	out.WriteString(fmt.Sprintf("\033[%d;%dH%s┌%s┐\033[0m", startRow, startCol, border, strings.Repeat("─", innerWidth)))
-	gap := max(1, innerWidth-ansi.StringWidth(title)-ansi.StringWidth(hint))
-	writeRow(startRow+1, fitCell(title+spaces(gap)+hint, innerWidth))
-	out.WriteString(fmt.Sprintf("\033[%d;%dH%s├%s┤\033[0m", startRow+2, startCol, border, strings.Repeat("─", innerWidth)))
+	const title, hint = "Settings", "↑/↓ choose · ←/→ change · Esc close"
+	body := make([]string, len(items))
 	for i, item := range items {
 		value := " ‹ " + item[1] + " › "
 		if i == row {
-			value = "\033[48;5;108m\033[38;5;235m" + value + "\033[48;5;235m" + text
+			value = "\033[48;5;108m\033[38;5;235m" + value + "\033[48;5;235m\033[38;5;250m"
 		}
-		label := fitCell(" "+item[0], 24)
-		writeRow(startRow+3+i, label+value)
+		body[i] = fitCell(" "+item[0], 24) + value
 	}
-	out.WriteString(fmt.Sprintf("\033[%d;%dH%s└%s┘\033[0m", startRow+3+len(items), startCol, border, strings.Repeat("─", innerWidth)))
-	return out.String()
+	return drawBox(cols, rows, min(cols-4, max(len(title)+ansi.StringWidth(hint)+8, 50)), title, hint, body)
 }
 
 // quitAllBody lists what quitting with Ctrl+Q will terminate.
@@ -150,4 +110,32 @@ func quitAllBody(sessions []sessionInfo, remote bool) []string {
 		body = append(body, "  "+s.Name)
 	}
 	return append(body, "Their running programs will be terminated.")
+}
+
+// boxBorder and boxText color the TUI's centered boxes.
+const boxBorder, boxText = "\033[48;5;235m\033[38;5;108m", "\033[38;5;250m"
+
+// drawBox draws a box boxWidth wide centered on the screen: a title row with
+// a hint on the right, a rule, then the body rows. A row may switch colors;
+// each is fitted to the box.
+func drawBox(cols, rows, boxWidth int, title, hint string, body []string) string {
+	inner := boxWidth - 2
+	top := max(1, (rows-len(body)-4)/2+1)
+	left := max(1, (cols-boxWidth)/2+1)
+	var out strings.Builder
+	rule := func(row int, l, r string) {
+		fmt.Fprintf(&out, "\033[%d;%dH%s%s%s%s\033[0m", row, left, boxBorder, l, strings.Repeat("─", inner), r)
+	}
+	line := func(row int, content string) {
+		fmt.Fprintf(&out, "\033[%d;%dH%s│%s%s%s│\033[0m", row, left, boxBorder, boxText, fitCell(content, inner), boxBorder)
+	}
+	title, hint = " "+title, hint+" "
+	rule(top, "┌", "┐")
+	line(top+1, title+spaces(max(1, inner-ansi.StringWidth(title)-ansi.StringWidth(hint)))+hint)
+	rule(top+2, "├", "┤")
+	for i, l := range body {
+		line(top+3+i, l)
+	}
+	rule(top+3+len(body), "└", "┘")
+	return out.String()
 }

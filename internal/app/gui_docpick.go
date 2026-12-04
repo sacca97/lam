@@ -408,19 +408,12 @@ func (g *guiApp) layoutDocPick(gtx layout.Context, pad, y, inner int) int {
 			g.pickGo(c.target, true)
 			return gtx.Dp(120)
 		}
-		func() {
-			st := op.Offset(r.Min).Push(gtx.Ops)
-			defer st.Pop()
-			cg := gtx
-			cg.Constraints = layout.Exact(r.Size())
-			cl.Layout(cg, func(gtx layout.Context) layout.Dimensions {
-				if cl.Hovered() {
-					paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(6)).Op(gtx.Ops))
-				}
-				pointer.CursorPointer.Add(gtx.Ops)
-				return layout.Dimensions{Size: r.Size()}
-			})
-		}()
+		clickArea(gtx, cl, r, func(gtx layout.Context) {
+			if cl.Hovered() {
+				paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(6)).Op(gtx.Ops))
+			}
+			pointer.CursorPointer.Add(gtx.Ops)
+		})
 		col := g.th.TextDim
 		if i == len(crumbs)-1 {
 			col = g.th.Text // where we are

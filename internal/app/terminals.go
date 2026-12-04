@@ -119,3 +119,42 @@ func stopOwnedTerminals(owner string) {
 		_ = b.Kill(t.Name)
 	}
 }
+
+// killOwnedTerminals stops owner's integrated terminals.
+func killOwnedTerminals(owner string) {
+	for _, t := range ownedTerminalsNow(owner) {
+		_ = killSession(t.Name)
+	}
+}
+
+// renameOwnedTerminals renames owner's terminals after its new name and
+// reports the first failure.
+func renameOwnedTerminals(oldOwner, newOwner string) error {
+	var first error
+	for _, t := range ownedTerminalsNow(oldOwner) {
+		if err := renameSession(t.Name, renamedTerminal(t.Name, newOwner)); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// stopAllSessions stops sessions and their terminals, which the list hides,
+// and describes each failure.
+func stopAllSessions(sessions []sessionInfo) (failed []string) {
+	for _, s := range sessions {
+		if err := killSessionIdentity(s); err != nil {
+			failed = append(failed, fmt.Sprintf("%s: %v", s.Name, err))
+		}
+	}
+	if listed, err := backend().List(); err == nil {
+		for _, owner := range sessions {
+			for _, t := range ownedTerminals(listed, owner.Name) {
+				if err := killSession(t.Name); err != nil {
+					failed = append(failed, fmt.Sprintf("%s: %v", t.Name, err))
+				}
+			}
+		}
+	}
+	return failed
+}

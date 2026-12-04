@@ -511,10 +511,8 @@ func (g *guiApp) confirmDialog() {
 				delete(g.terminals, old)
 			}
 			go func() {
-				for _, t := range ownedTerminalsNow(old) {
-					if err := renameSession(t.Name, renamedTerminal(t.Name, newName)); err != nil {
-						g.onUI(func() { g.say("Rename terminal of %s: %v", old, err) })
-					}
+				if err := renameOwnedTerminals(old, newName); err != nil {
+					g.onUI(func() { g.say("Rename terminal of %s: %v", old, err) })
 				}
 			}()
 			g.closeMain()
@@ -537,11 +535,7 @@ func (g *guiApp) confirmDialog() {
 			delete(g.terminals, t.Name)
 			go disposeFallbackShell(p)
 		}
-		go func() {
-			for _, term := range ownedTerminalsNow(t.Name) {
-				_ = killSession(term.Name)
-			}
-		}()
+		go killOwnedTerminals(t.Name)
 		if g.main != nil && g.main.name == t.Name {
 			g.closeMain()
 		}
@@ -552,23 +546,7 @@ func (g *guiApp) confirmDialog() {
 		g.refreshAsync()
 	case dlgQuitAll:
 		g.closeDialog()
-		var failed []string
-		sessions := g.allSessions()
-		for _, s := range sessions {
-			if err := killSessionIdentity(s); err != nil {
-				failed = append(failed, fmt.Sprintf("%s: %v", s.Name, err))
-			}
-		}
-		if listed, err := backend().List(); err == nil {
-			for _, owner := range sessions {
-				for _, t := range ownedTerminals(listed, owner.Name) {
-					if err := killSession(t.Name); err != nil {
-						failed = append(failed, fmt.Sprintf("%s: %v", t.Name, err))
-					}
-				}
-			}
-		}
-		if len(failed) > 0 {
+		if failed := stopAllSessions(g.allSessions()); len(failed) > 0 {
 			g.say("Stop %s", strings.Join(failed, "; "))
 			g.refreshAsync()
 			return
@@ -1077,14 +1055,9 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 			}
 			r := image.Rect(pad, y, pad+inner, y+gtx.Dp(28))
 			func() {
-				st := op.Offset(r.Min).Push(gtx.Ops)
-				defer st.Pop()
-				cg := gtx
-				cg.Constraints = layout.Exact(r.Size())
-				c.Layout(cg, func(gtx layout.Context) layout.Dimensions {
+				defer clickAt(gtx, c, r, func(gtx layout.Context) {
 					pointer.CursorPointer.Add(gtx.Ops)
-					return layout.Dimensions{Size: r.Size()}
-				})
+				}).Pop()
 				bx := image.Rect(gtx.Dp(2), r.Dy()/2-gtx.Dp(8), gtx.Dp(18), r.Dy()/2+gtx.Dp(8))
 				rr := clip.UniformRRect(bx, gtx.Dp(4))
 				if d.remember {
@@ -1142,11 +1115,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 				}
 				selected := i == wz.selectedProvider
 				func() {
-					st := op.Offset(r.Min).Push(gtx.Ops)
-					defer st.Pop()
-					cg := gtx
-					cg.Constraints = layout.Exact(r.Size())
-					c.Layout(cg, func(gtx layout.Context) layout.Dimensions {
+					defer clickAt(gtx, c, r, func(gtx layout.Context) {
 						rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8))
 						switch {
 						case selected:
@@ -1155,8 +1124,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 							paint.FillShape(gtx.Ops, g.th.Hover, rr.Op(gtx.Ops))
 						}
 						pointer.CursorPointer.Add(gtx.Ops)
-						return layout.Dimensions{Size: r.Size()}
-					})
+					}).Pop()
 					label := p
 					if p == "terminal" {
 						label = "Terminal"
@@ -1193,18 +1161,13 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 				g.changeSetting(i, 1)
 			}
 			func() {
-				st := op.Offset(r.Min).Push(gtx.Ops)
-				defer st.Pop()
-				cg := gtx
-				cg.Constraints = layout.Exact(r.Size())
-				c.Layout(cg, func(gtx layout.Context) layout.Dimensions {
+				defer clickAt(gtx, c, r, func(gtx layout.Context) {
 					rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8))
 					if i == d.row || c.Hovered() {
 						paint.FillShape(gtx.Ops, g.th.Hover, rr.Op(gtx.Ops))
 					}
 					pointer.CursorPointer.Add(gtx.Ops)
-					return layout.Dimensions{Size: r.Size()}
-				})
+				}).Pop()
 				g.drawTextMid(gtx, image.Pt(gtx.Dp(12), r.Dy()/2), g.th.UISize, font.Normal, g.th.Text, row[0], inner/2)
 				value := "‹ " + row[1] + " ›"
 				if i == settingVersion || i == settingPasswords {
@@ -1373,17 +1336,12 @@ func (g *guiApp) layoutMenu(gtx layout.Context) {
 		}
 		r := image.Rect(pad, pad+i*itemH, w-pad, pad+(i+1)*itemH)
 		func() {
-			st := op.Offset(r.Min).Push(gtx.Ops)
-			defer st.Pop()
-			cg := gtx
-			cg.Constraints = layout.Exact(r.Size())
-			c.Layout(cg, func(gtx layout.Context) layout.Dimensions {
+			defer clickAt(gtx, c, r, func(gtx layout.Context) {
 				if c.Hovered() {
 					paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(6)).Op(gtx.Ops))
 				}
 				pointer.CursorPointer.Add(gtx.Ops)
-				return layout.Dimensions{Size: r.Size()}
-			})
+			}).Pop()
 			col := g.th.Text
 			if it.danger {
 				col = g.th.Unread
@@ -1449,19 +1407,12 @@ func (g *guiApp) layoutSavedHosts(gtx layout.Context, pad, y, inner int) int {
 			g.startConnect(host)
 			return total
 		}
-		func() {
-			st := op.Offset(r.Min).Push(gtx.Ops)
-			defer st.Pop()
-			cg := gtx
-			cg.Constraints = layout.Exact(r.Size())
-			c.Layout(cg, func(gtx layout.Context) layout.Dimensions {
-				if c.Hovered() {
-					paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8)).Op(gtx.Ops))
-				}
-				pointer.CursorPointer.Add(gtx.Ops)
-				return layout.Dimensions{Size: r.Size()}
-			})
-		}()
+		clickArea(gtx, c, r, func(gtx layout.Context) {
+			if c.Hovered() {
+				paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8)).Op(gtx.Ops))
+			}
+			pointer.CursorPointer.Add(gtx.Ops)
+		})
 		iconServer(gtx, image.Pt(r.Min.X+gtx.Dp(16), r.Min.Y+r.Dy()/2), float32(gtx.Dp(6)), g.th.TextFaint)
 		g.drawTextMid(gtx, image.Pt(r.Min.X+gtx.Dp(32), r.Min.Y+r.Dy()/2), g.th.UISize, font.Normal, g.th.Text, host, r.Dx()-gtx.Dp(70))
 		xr := image.Rect(r.Max.X-gtx.Dp(30), r.Min.Y+gtx.Dp(3), r.Max.X-gtx.Dp(4), r.Max.Y-gtx.Dp(3))

@@ -358,24 +358,17 @@ func (g *guiApp) layoutHostTabs(gtx layout.Context, r image.Rectangle, pad int) 
 			}
 		}
 		active := t.connected && t.host == front
-		func() {
-			st := op.Offset(tr.Min).Push(gtx.Ops)
-			defer st.Pop()
-			cg := gtx
-			cg.Constraints = layout.Exact(tr.Size())
-			c.Layout(cg, func(gtx layout.Context) layout.Dimensions {
-				rr := clip.UniformRRect(image.Rectangle{Max: tr.Size()}, gtx.Dp(8))
-				switch {
-				case active:
-					paint.FillShape(gtx.Ops, g.th.Surface, rr.Op(gtx.Ops))
-					paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
-				case c.Hovered():
-					paint.FillShape(gtx.Ops, g.th.Hover, rr.Op(gtx.Ops))
-				}
-				pointer.CursorPointer.Add(gtx.Ops)
-				return layout.Dimensions{Size: tr.Size()}
-			})
-		}()
+		clickArea(gtx, c, tr, func(gtx layout.Context) {
+			rr := clip.UniformRRect(image.Rectangle{Max: tr.Size()}, gtx.Dp(8))
+			switch {
+			case active:
+				paint.FillShape(gtx.Ops, g.th.Surface, rr.Op(gtx.Ops))
+				paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+			case c.Hovered():
+				paint.FillShape(gtx.Ops, g.th.Hover, rr.Op(gtx.Ops))
+			}
+			pointer.CursorPointer.Add(gtx.Ops)
+		})
 		cy := (tr.Min.Y + tr.Max.Y) / 2
 		dotCol := g.th.TextFaint
 		if t.connected {
@@ -463,22 +456,15 @@ func (g *guiApp) layoutGroupSwitch(gtx layout.Context, r image.Rectangle) {
 			current = sg.value
 		}
 		on := current == sg.value
-		func() {
-			st := op.Offset(sr.Min).Push(gtx.Ops)
-			defer st.Pop()
-			cg := gtx
-			cg.Constraints = layout.Exact(sr.Size())
-			c.Layout(cg, func(gtx layout.Context) layout.Dimensions {
-				switch {
-				case on:
-					paint.FillShape(gtx.Ops, g.th.Selected, clip.UniformRRect(image.Rectangle{Max: sr.Size()}, gtx.Dp(6)).Op(gtx.Ops))
-				case c.Hovered():
-					paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(image.Rectangle{Max: sr.Size()}, gtx.Dp(6)).Op(gtx.Ops))
-				}
-				pointer.CursorPointer.Add(gtx.Ops)
-				return layout.Dimensions{Size: sr.Size()}
-			})
-		}()
+		clickArea(gtx, c, sr, func(gtx layout.Context) {
+			switch {
+			case on:
+				paint.FillShape(gtx.Ops, g.th.Selected, clip.UniformRRect(image.Rectangle{Max: sr.Size()}, gtx.Dp(6)).Op(gtx.Ops))
+			case c.Hovered():
+				paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(image.Rectangle{Max: sr.Size()}, gtx.Dp(6)).Op(gtx.Ops))
+			}
+			pointer.CursorPointer.Add(gtx.Ops)
+		})
 		col := g.th.TextFaint
 		if on {
 			col = g.th.Text
@@ -557,11 +543,7 @@ func (g *guiApp) layoutSearch(gtx layout.Context, r image.Rectangle) {
 		g.focus = focusFilter
 	}
 	focused := g.focus == focusFilter
-	st := op.Offset(r.Min).Push(gtx.Ops)
-	defer st.Pop()
-	cg := gtx
-	cg.Constraints = layout.Exact(r.Size())
-	fc.Layout(cg, func(gtx layout.Context) layout.Dimensions {
+	defer clickAt(gtx, fc, r, func(gtx layout.Context) {
 		rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8))
 		bg, border := g.th.Surface, g.th.Border
 		switch {
@@ -573,8 +555,7 @@ func (g *guiApp) layoutSearch(gtx layout.Context, r image.Rectangle) {
 		paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
 		paint.FillShape(gtx.Ops, border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
 		pointer.CursorText.Add(gtx.Ops)
-		return layout.Dimensions{Size: r.Size()}
-	})
+	}).Pop()
 	h := r.Dy()
 	iconSearch(gtx, image.Pt(gtx.Dp(16), h/2), float32(gtx.Dp(4.5)), g.th.TextFaint)
 	tx := gtx.Dp(30)
@@ -604,10 +585,7 @@ func (g *guiApp) ghostButtonTinted(gtx layout.Context, id string, r image.Rectan
 	clicked := c.Clicked(gtx)
 	hovered := c.Hovered()
 	fg := g.th.TextDim
-	st := op.Offset(r.Min).Push(gtx.Ops)
-	cg := gtx
-	cg.Constraints = layout.Exact(r.Size())
-	c.Layout(cg, func(gtx layout.Context) layout.Dimensions {
+	clickArea(gtx, c, r, func(gtx layout.Context) {
 		rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(7))
 		switch {
 		case hovered && hoverBg.A > 0:
@@ -621,9 +599,7 @@ func (g *guiApp) ghostButtonTinted(gtx layout.Context, id string, r image.Rectan
 			paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
 		}
 		pointer.CursorPointer.Add(gtx.Ops)
-		return layout.Dimensions{Size: r.Size()}
 	})
-	st.Pop()
 	if hovered {
 		fg = g.th.Text
 		if tip != "" {

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -103,26 +102,5 @@ func keyboardHelpOverlay(cols, rows int) string {
 			lines = append(lines[:maxContentRows-1], "… resize terminal for more shortcuts")
 		}
 	}
-	boxHeight := len(lines) + 4
-	startRow := max(1, (rows-boxHeight)/2+1)
-	startCol := max(1, (cols-boxWidth)/2+1)
-
-	var out strings.Builder
-	border := "\033[48;5;235m\033[38;5;108m"
-	text := "\033[38;5;250m"
-	writeRow := func(row int, content string) {
-		out.WriteString(fmt.Sprintf("\033[%d;%dH%s│%s%s%s│\033[0m", row, startCol, border, text, fitCell(content, innerWidth), border))
-	}
-	out.WriteString(fmt.Sprintf("\033[%d;%dH%s┌%s┐\033[0m", startRow, startCol, border, strings.Repeat("─", innerWidth)))
-
-	title := " LAM shortcuts"
-	closeHint := "? / Esc close "
-	titleContent := title + strings.Repeat(" ", max(0, innerWidth-ansi.StringWidth(title)-ansi.StringWidth(closeHint))) + closeHint
-	writeRow(startRow+1, titleContent)
-	out.WriteString(fmt.Sprintf("\033[%d;%dH%s├%s┤\033[0m", startRow+2, startCol, border, strings.Repeat("─", innerWidth)))
-	for i, line := range lines {
-		writeRow(startRow+3+i, line)
-	}
-	out.WriteString(fmt.Sprintf("\033[%d;%dH%s└%s┘\033[0m", startRow+boxHeight-1, startCol, border, strings.Repeat("─", innerWidth)))
-	return out.String()
+	return drawBox(cols, rows, boxWidth, "LAM shortcuts", "? / Esc close", lines)
 }

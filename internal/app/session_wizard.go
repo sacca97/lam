@@ -198,3 +198,33 @@ func commonCompletion(input string, matches []string) string {
 	}
 	return input
 }
+
+// editLine applies a line-editing key to buf; changed says whether the text
+// itself changed, not just the cursor. Other keys leave both alone.
+func editLine(buf []byte, cursor int, key string) (out []byte, at int, changed bool) {
+	cursor = max(0, min(cursor, len(buf)))
+	switch key {
+	case "left":
+		return buf, len(popUTF8(buf[:cursor])), false
+	case "right":
+		return buf, nextUTF8(buf, cursor), false
+	case "home":
+		return buf, 0, false
+	case "end":
+		return buf, len(buf), false
+	case "backspace":
+		buf, cursor = backspaceWizardText(buf, cursor)
+	case "delete":
+		buf, cursor = deleteWizardText(buf, cursor)
+	case "delete-word":
+		buf, cursor = deleteWizardWord(buf, cursor)
+	case "clear-line":
+		buf, cursor = nil, 0
+	default:
+		if key == "" || key[0] < 0x20 {
+			return buf, cursor, false
+		}
+		buf, cursor = insertWizardText(buf, cursor, key)
+	}
+	return buf, cursor, true
+}

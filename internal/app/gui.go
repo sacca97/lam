@@ -1306,16 +1306,9 @@ func (g *guiApp) layoutToasts(gtx layout.Context, size image.Point) {
 		if c.Clicked(gtx) {
 			dismiss = i
 		}
-		func() {
-			st := op.Offset(r.Min).Push(gtx.Ops)
-			defer st.Pop()
-			cg := gtx
-			cg.Constraints = layout.Exact(r.Size())
-			c.Layout(cg, func(gtx layout.Context) layout.Dimensions {
-				pointer.CursorPointer.Add(gtx.Ops)
-				return layout.Dimensions{Size: r.Size()}
-			})
-		}()
+		clickArea(gtx, c, r, func(gtx layout.Context) {
+			pointer.CursorPointer.Add(gtx.Ops)
+		})
 		if len(gl) > 0 {
 			asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
 			g.paintGlyphs(gtx, gl, image.Pt(r.Min.X+padX, r.Min.Y+h/2+(asc-desc)/2), g.th.Text)
@@ -1543,10 +1536,7 @@ func (g *guiApp) buttonStyled(gtx layout.Context, id, label string, pt image.Poi
 	case hov:
 		bg, fg = g.th.Hover, g.th.Text
 	}
-	st := op.Offset(r.Min).Push(gtx.Ops)
-	cg := gtx
-	cg.Constraints = layout.Exact(r.Size())
-	c.Layout(cg, func(gtx layout.Context) layout.Dimensions {
+	clickArea(gtx, c, r, func(gtx layout.Context) {
 		rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(7))
 		if bg.A > 0 {
 			paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
@@ -1555,9 +1545,7 @@ func (g *guiApp) buttonStyled(gtx layout.Context, id, label string, pt image.Poi
 			paint.FillShape(gtx.Ops, border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
 		}
 		pointer.CursorPointer.Add(gtx.Ops)
-		return layout.Dimensions{Size: r.Size()}
 	})
-	st.Pop()
 	if len(gl) > 0 {
 		asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
 		g.paintGlyphs(gtx, gl, image.Pt(r.Min.X+padX, pt.Y+(asc-desc)/2), fg)
@@ -2189,4 +2177,21 @@ func (g *guiApp) flushProgramCopies(gtx layout.Context) {
 		gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(text))})
 		gtx.Execute(op.InvalidateCmd{}) // see copySelection
 	}
+}
+
+// clickAt lays c out over r, with draw painting inside it in r's own
+// coordinates, and leaves r's offset pushed for whatever is drawn on top.
+func clickAt(gtx layout.Context, c *widget.Clickable, r image.Rectangle, draw func(gtx layout.Context)) op.TransformStack {
+	st := op.Offset(r.Min).Push(gtx.Ops)
+	gtx.Constraints = layout.Exact(r.Size())
+	c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		draw(gtx)
+		return layout.Dimensions{Size: gtx.Constraints.Max}
+	})
+	return st
+}
+
+// clickArea is clickAt for a row with nothing drawn over it afterwards.
+func clickArea(gtx layout.Context, c *widget.Clickable, r image.Rectangle, draw func(gtx layout.Context)) {
+	clickAt(gtx, c, r, draw).Pop()
 }
