@@ -701,6 +701,13 @@ func TestRenderSplitScreenshot(t *testing.T) {
 	f, _ := os.Create(dir + "/split.png")
 	png.Encode(f, img)
 	f.Close()
+	// And the sidebar by state, at twice the scale.
+	g.setGroupByState(true)
+	defer g.setGroupByState(false)
+	img = renderGUI(t, g, 1240, 720, 2)
+	f, _ = os.Create(dir + "/by-state.png")
+	png.Encode(f, img)
+	f.Close()
 	if g.panes["shell-lam"] == nil || g.panes["opencode-notes"] == nil {
 		t.Fatalf("panes = %v", g.panes)
 	}

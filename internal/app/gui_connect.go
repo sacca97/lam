@@ -8,15 +8,8 @@ import (
 	"time"
 
 	"fmt"
-	"image"
-	"image/color"
-	"math"
 	"strings"
 
-	"gioui.org/f32"
-	"gioui.org/layout"
-	"gioui.org/op/clip"
-	"gioui.org/op/paint"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -348,20 +341,4 @@ func (g *guiApp) switchBackend(b SessionBackend) {
 	}
 	go g.refreshSessions()
 	g.wake()
-}
-
-// iconServer is the connect icon: two stacked machines.
-func iconServer(gtx layout.Context, c image.Point, r float32, col color.NRGBA) {
-	x, y := float32(c.X), float32(c.Y)
-	w := float32(math.Max(1.3, float64(r)/6))
-	hw, hh := r, r*0.42
-	for i := -1; i <= 1; i += 2 {
-		cy := y + float32(i)*r*0.52
-		rect := image.Rect(int(x-hw), int(cy-hh), int(x+hw), int(cy+hh))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: clip.UniformRRect(rect, int(r*0.25)).Path(gtx.Ops), Width: w}.Op())
-		dot := int(math.Max(1, float64(r)/6))
-		dx := int(x - hw*0.5)
-		paint.FillShape(gtx.Ops, col, clip.Ellipse{Min: image.Pt(dx-dot, int(cy)-dot), Max: image.Pt(dx+dot, int(cy)+dot)}.Op(gtx.Ops))
-		strokeLine(gtx, f32.Pt(x+hw*0.1, cy), f32.Pt(x+hw*0.6, cy), w, col)
-	}
 }

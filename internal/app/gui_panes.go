@@ -4,11 +4,8 @@ package app
 
 import (
 	"image"
-	"image/color"
-	"math"
 	"time"
 
-	"gioui.org/f32"
 	"gioui.org/font"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
@@ -399,20 +396,6 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name string, r image.Rectangle, 
 		gp.p.resize(cols, rows)
 	}
 	g.drawView(gtx, gp.view, inner, focused && g.focus == focusMain)
-}
-
-// iconSplit is a frame divided in two, side by side or one above the other.
-func iconSplit(gtx layout.Context, c image.Point, r float32, dir splitDir, col color.NRGBA) {
-	x, y := float32(c.X), float32(c.Y)
-	w := float32(math.Max(1.3, float64(r)/6))
-	hw, hh := r, r*0.78
-	rr := clip.UniformRRect(image.Rect(int(x-hw), int(y-hh), int(x+hw), int(y+hh)), int(r/4))
-	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: rr.Path(gtx.Ops), Width: w}.Op())
-	if dir == splitRight {
-		strokeLine(gtx, f32.Pt(x, y-hh), f32.Pt(x, y+hh), w, col)
-	} else {
-		strokeLine(gtx, f32.Pt(x-hw, y), f32.Pt(x+hw, y), w, col)
-	}
 }
 
 // pruneLayouts takes sessions that ended out of the layouts. Sessions on a

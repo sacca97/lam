@@ -5,6 +5,7 @@ package app
 import (
 	"image/png"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -338,5 +339,62 @@ func TestGUIToastsStackAndAct(t *testing.T) {
 	d.frame()
 	if len(g.toasts) != 0 {
 		t.Fatal("an expired toast stayed")
+	}
+}
+
+// By state the sessions are under the state they are in, the most pressing
+// first.
+func TestGUISidebarGroupsByState(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	g.settings.GUIGroup = "state"
+	g.mu.Lock()
+	g.sessions = []sessionInfo{
+		{Name: "a", CWD: "/x/a", Command: "claude", Activity: activityActive},
+		{Name: "b", CWD: "/x/a", Command: "codex", Activity: activityBlocked},
+		{Name: "c", CWD: "/x/b", Shell: true, Activity: activityQuiet},
+		{Name: "d", CWD: "/x/b", Command: "claude", Unread: true},
+	}
+	g.mu.Unlock()
+	var heads []sessionPhase
+	for _, r := range g.sidebarRows(g.sessions) {
+		if r.stateHead {
+			heads = append(heads, r.state)
+		}
+	}
+	if want := []sessionPhase{stateBlocked, stateUnread, stateWorking, stateIdle}; !slices.Equal(heads, want) {
+		t.Fatalf("state headings = %v, want %v", heads, want)
+	}
+}
+
+// Selecting a done session reads it, and it stays under Done until another
+// is selected, so stepping with the keys does not skip a neighbour.
+func TestGUISidebarStepsThroughDoneWithoutSkipping(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	g.settings.GUIGroup = "state"
+	g.mu.Lock()
+	g.sessions = []sessionInfo{
+		{Name: "a", CWD: "/x/a", Command: "claude", Unread: true},
+		{Name: "b", CWD: "/x/b", Command: "claude", Unread: true},
+		{Name: "c", CWD: "/x/c", Command: "claude"},
+	}
+	g.mu.Unlock()
+	g.rowsVer.Add(1)
+	order := func() (names []string) {
+		for _, r := range g.cachedRows() {
+			if r.isSession() {
+				names = append(names, r.s.Name)
+			}
+		}
+		return
+	}
+	g.selectSession("a")
+	if got := order(); len(got) != 3 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("order after reading a: %v", got)
+	}
+	g.stepSession(1)
+	if g.selected != "b" {
+		t.Fatalf("next from a went to %q, not b", g.selected)
 	}
 }

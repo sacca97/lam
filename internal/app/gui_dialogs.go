@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"gioui.org/f32"
 	"gioui.org/font"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
@@ -865,9 +864,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 				rr := clip.UniformRRect(bx, gtx.Dp(4))
 				if d.remember {
 					paint.FillShape(gtx.Ops, g.th.Accent, rr.Op(gtx.Ops))
-					w := float32(max(1.5, float64(gtx.Dp(1.6))))
-					strokeLine(gtx, f32.Pt(float32(bx.Min.X+gtx.Dp(4)), float32(bx.Min.Y+gtx.Dp(8))), f32.Pt(float32(bx.Min.X+gtx.Dp(7)), float32(bx.Min.Y+gtx.Dp(11))), w, g.th.AccentText)
-					strokeLine(gtx, f32.Pt(float32(bx.Min.X+gtx.Dp(7)), float32(bx.Min.Y+gtx.Dp(11))), f32.Pt(float32(bx.Min.X+gtx.Dp(12)), float32(bx.Min.Y+gtx.Dp(5))), w, g.th.AccentText)
+					drawIcon(gtx, icCheck, bx.Min.Add(bx.Size().Div(2)), gtx.Dp(14), g.th.AccentText)
 				} else {
 					paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
 				}
@@ -1158,12 +1155,10 @@ func (g *guiApp) layoutSavedHosts(gtx layout.Context, pad, y, inner int) int {
 			}
 			pointer.CursorPointer.Add(gtx.Ops)
 		})
-		iconServer(gtx, image.Pt(r.Min.X+gtx.Dp(16), r.Min.Y+r.Dy()/2), float32(gtx.Dp(6)), g.th.TextFaint)
+		drawIcon(gtx, icServer, image.Pt(r.Min.X+gtx.Dp(16), r.Min.Y+r.Dy()/2), iconSizeSmall(gtx), g.th.TextFaint)
 		g.drawTextMid(gtx, image.Pt(r.Min.X+gtx.Dp(32), r.Min.Y+r.Dy()/2), g.th.UISize, font.Normal, g.th.Text, host, r.Dx()-gtx.Dp(70))
 		xr := image.Rect(r.Max.X-gtx.Dp(30), r.Min.Y+gtx.Dp(3), r.Max.X-gtx.Dp(4), r.Max.Y-gtx.Dp(3))
-		if g.ghostButton(gtx, "chx-"+host, xr, "Forget "+host, false, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-			iconCross(gtx, c, float32(gtx.Dp(3.5)), float32(max(1, gtx.Dp(1.2))), col)
-		}) {
+		if g.ghostButton(gtx, "chx-"+host, xr, "Forget "+host, false, iconSmall(icX)) {
 			g.forgetHost(host)
 			return total
 		}

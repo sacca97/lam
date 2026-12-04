@@ -1370,11 +1370,11 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 						state = min(state, o.Phase())
 					}
 				}
-				name := " " + h.label
+				fold := "▾"
 				if h.collapsed {
-					name += " ▸"
+					fold = "▸"
 				}
-				cell = "\033[1;38;5;252m" + name + "\033[0m" + map[sessionPhase]string{
+				cell = " \033[38;5;242m" + fold + "\033[0m \033[1;38;5;252m" + h.label + "\033[0m" + map[sessionPhase]string{
 					stateBlocked: " \033[38;5;167m●\033[0m",
 					stateUnread:  " \033[38;5;209m●\033[0m",
 					stateWorking: " \033[38;5;108m●\033[0m",

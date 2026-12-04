@@ -21,15 +21,18 @@ func sessionActivity(s sessionInfo) (active, known bool) {
 // activityMarker resets only the foreground, so a selected row keeps its
 // background after it.
 func activityMarker(s sessionInfo) string {
-	if s.Activity == activityBlocked {
-		return "\033[38;5;167m!\033[39m"
-	}
-	active, known := sessionActivity(s)
-	if !known {
-		return "\033[38;5;240m?\033[39m"
-	}
-	if active {
+	// herdr's dots: filled for a state that wants a look, in its colour;
+	// hollow when idle; a middle dot when the state is not known.
+	switch s.Phase() {
+	case stateBlocked:
+		return "\033[38;5;167m●\033[39m"
+	case stateUnread:
+		return "\033[38;5;209m●\033[39m"
+	case stateWorking:
 		return "\033[38;5;108m●\033[39m"
+	}
+	if _, known := sessionActivity(s); !known {
+		return "\033[38;5;240m·\033[39m"
 	}
 	return "\033[38;5;240m○\033[39m"
 }

@@ -71,6 +71,11 @@ func (g *guiApp) paletteAll() []paletteItem {
 		}
 	}
 	add("Toggle the sidebar", mod+"B", func() { g.hideSide = !g.hideSide })
+	if g.groupByState() {
+		add("Group sessions by project", "", func() { g.setGroupByState(false) })
+	} else {
+		add("Group sessions by state", "", func() { g.setGroupByState(true) })
+	}
 	add("Search sessions", mod+"F", func() { g.focus, g.hideSide = focusFilter, false })
 	add("Settings", mod+",", func() { g.dlg = dialog{kind: dlgSettings} })
 	add("Keyboard shortcuts", "F1", func() { g.dlg = dialog{kind: dlgHelp} })

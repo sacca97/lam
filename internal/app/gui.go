@@ -592,7 +592,7 @@ func (g *guiApp) selectSession(name string) {
 func (g *guiApp) stepSession(step int) {
 	var list []sessionInfo
 	for _, r := range g.cachedRows() {
-		if !r.header {
+		if r.isSession() {
 			list = append(list, r.s)
 		}
 	}
@@ -1011,9 +1011,7 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 		// With the sidebar away, the button that brings it back is at the left.
 		b := gtx.Dp(30)
 		r := image.Rect(gtx.Dp(8), cy-b/2, gtx.Dp(8)+b, cy+b/2)
-		if g.ghostButton(gtx, "side-show", r, "Show sidebar  "+g.sideToggleKey(), false, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-			iconSidebar(gtx, c, float32(gtx.Dp(8)), col)
-		}) {
+		if g.ghostButton(gtx, "side-show", r, "Show sidebar  "+g.sideToggleKey(), false, icon(icSidebar)) {
 			g.hideSide = false
 		}
 		pad = r.Max.X + gtx.Dp(8)
@@ -1027,25 +1025,18 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 		return g.ghostButtonTinted(gtx, id, r, tip, false, hover, icon)
 	}
 	if guiOwnTitleBar {
-		ir := float32(gtx.Dp(5))
-		if btn("win-close", "", g.th.Danger, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-			iconCross(gtx, c, ir*0.9, float32(max(1, gtx.Dp(1.3))), col)
-		}) {
+		if btn("win-close", "", g.th.Danger, iconSmall(icX)) {
 			g.win.Perform(system.ActionClose)
 		}
 		maximized := g.maximized
-		if btn("win-max", "", color.NRGBA{}, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-			iconMaximize(gtx, c, ir, maximized, col)
-		}) {
+		if btn("win-max", "", color.NRGBA{}, iconSmall(map[bool]iconID{false: icMaximize, true: icRestore}[maximized])) {
 			if maximized {
 				g.win.Perform(system.ActionUnmaximize)
 			} else {
 				g.win.Perform(system.ActionMaximize)
 			}
 		}
-		if btn("win-min", "", color.NRGBA{}, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-			iconMinimize(gtx, c, ir, col)
-		}) {
+		if btn("win-min", "", color.NRGBA{}, iconSmall(icMinimize)) {
 			g.win.Perform(system.ActionMinimize)
 		}
 		x -= gtx.Dp(6)
@@ -1057,36 +1048,25 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 	if guiMac {
 		mod = "⌘"
 	}
-	ir := float32(gtx.Dp(8))
 	s, ok := g.selectedInfo()
 	if !ok {
 		return
 	}
-	if btn("stop", "Close pane  "+mod+"W", color.NRGBA{}, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-		iconCross(gtx, c, ir*0.55, float32(max(1, gtx.Dp(1.3))), col)
-	}) {
+	if btn("stop", "Close pane  "+mod+"W", color.NRGBA{}, icon(icClosePane)) {
 		g.closePane(s)
 	}
 	if root := g.currentLayout(); root != nil && !root.leaf() {
-		if btn("zoom", "Zoom  "+mod+"Z", color.NRGBA{}, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-			iconMaximize(gtx, c, ir*0.75, g.zoomed, col)
-		}) {
+		if btn("zoom", "Zoom  "+mod+"Z", color.NRGBA{}, icon(map[bool]iconID{false: icZoomIn, true: icZoomOut}[g.zoomed])) {
 			g.zoomed = !g.zoomed
 		}
 	}
-	if btn("rename", "Rename  "+mod+"R", color.NRGBA{}, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-		iconPencil(gtx, c, ir*0.9, col)
-	}) {
+	if btn("rename", "Rename  "+mod+"R", color.NRGBA{}, icon(icPencil)) {
 		g.openRename(s)
 	}
-	if btn("split-down", "Split down  "+mod+"T", color.NRGBA{}, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-		iconSplit(gtx, c, ir, splitDown, col)
-	}) {
+	if btn("split-down", "Split down  "+mod+"T", color.NRGBA{}, icon(icSplitDown)) {
 		g.splitPane(splitDown)
 	}
-	if btn("split-right", "Split right  "+mod+"D", color.NRGBA{}, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-		iconSplit(gtx, c, ir, splitRight, col)
-	}) {
+	if btn("split-right", "Split right  "+mod+"D", color.NRGBA{}, icon(icSplitRight)) {
 		g.splitPane(splitRight)
 	}
 
@@ -1416,16 +1396,17 @@ func (g *guiApp) filterInsert(text string) {
 
 // guiRow is one line of the session list: a project heading or a session.
 type guiRow struct {
-	header bool
-	num    int          // a project's place in the list, from 1
-	state  sessionPhase // a project's most pressing state
-	host   string       // the machine, for a project heading
-	first  bool         // a project heading right under its section heading
-	cwd    string
-	label  string
-	count  int
-	folded bool
-	s      sessionInfo
+	stateHead bool // the heading over the sessions in one state, when grouped by state
+	header    bool
+	num       int          // a project's place in the list, from 1
+	state     sessionPhase // a project's most pressing state
+	host      string       // the machine, for a project heading
+	first     bool         // a project heading right under its section heading
+	cwd       string
+	label     string
+	count     int
+	folded    bool
+	s         sessionInfo
 }
 
 // rowCache remembers the built sidebar rows until something they depend on
@@ -1452,7 +1433,7 @@ func (g *guiApp) cachedRows() []guiRow {
 		first = &all[0]
 	}
 	_, rhost := g.mb.Remote()
-	host, ver := g.hostLabel()+"|"+rhost+"|"+g.tabHost(), g.rowsVer.Load()
+	host, ver := g.hostLabel()+"|"+rhost+"|"+g.tabHost()+"|"+g.settings.GUIGroup, g.rowsVer.Load()
 	if c.valid && c.first == first && c.n == len(all) && c.filter == g.filter && c.selected == g.selected &&
 		c.host == host && c.ver == ver && c.seenCollapse == c.collapsedVer {
 		return c.rows
@@ -1474,8 +1455,22 @@ func (g *guiApp) tabHost() string {
 	return ""
 }
 
+// isSession is whether the row is a session, not a heading.
+func (r guiRow) isSession() bool { return !r.header && !r.stateHead }
+
+// groupByState is whether the sidebar lists the sessions by state rather
+// than by project.
+func (g *guiApp) groupByState() bool { return g.settings.GUIGroup == "state" }
+
+// setGroupByState switches the sidebar's grouping and remembers it.
+func (g *guiApp) setGroupByState(on bool) {
+	g.settings.GUIGroup = map[bool]string{true: "state"}[on]
+	saveSettings(g.settings)
+	g.rowsVer.Add(1)
+}
+
 // sidebarRows lists the sessions of the machine in front, by project as
-// herdr lists its workspaces.
+// herdr lists its workspaces, or by state.
 func (g *guiApp) sidebarRows(list []sessionInfo) []guiRow {
 	host := g.tabHost()
 	var here []sessionInfo
@@ -1484,7 +1479,41 @@ func (g *guiApp) sidebarRows(list []sessionInfo) []guiRow {
 			here = append(here, s)
 		}
 	}
+	if g.groupByState() {
+		return g.stateRows(here)
+	}
 	return g.folderRows(here)
+}
+
+// stateRows lists the sessions under their state, the most pressing first,
+// and the ones that changed last first within each.
+func (g *guiApp) stateRows(list []sessionInfo) []guiRow {
+	var buckets [len(sessionPhaseNames)][]sessionInfo
+	g.mu.Lock()
+	hold := g.holdName
+	for _, s := range list {
+		st := s.Phase()
+		if s.Name == hold && st == stateIdle {
+			st = stateUnread // read by selecting it: it stays until another is selected, or it works again
+		}
+		buckets[st] = append(buckets[st], s)
+	}
+	for _, b := range buckets {
+		slices.SortStableFunc(b, func(x, y sessionInfo) int { return g.statusSince[y.Name].Compare(g.statusSince[x.Name]) })
+	}
+	g.mu.Unlock()
+	var rows []guiRow
+	for i, b := range buckets {
+		if len(b) == 0 {
+			continue
+		}
+		st := sessionPhase(i)
+		rows = append(rows, guiRow{stateHead: true, state: st, label: st.Label(), count: len(b), first: len(rows) == 0})
+		for _, s := range b {
+			rows = append(rows, guiRow{s: s})
+		}
+	}
+	return rows
 }
 
 func (g *guiApp) folderRows(list []sessionInfo) []guiRow {

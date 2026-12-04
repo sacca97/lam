@@ -149,9 +149,7 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 	fy := top + tabH + gtx.Dp(8)
 	nb := image.Rect(size.X-pad-fh, fy, size.X-pad, fy+fh)
 	g.layoutSearch(gtx, image.Rect(pad, fy, nb.Min.X-gtx.Dp(6), fy+fh))
-	if g.ghostButton(gtx, "new", nb, "New session", true, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-		iconPlus(gtx, c, float32(gtx.Dp(6)), float32(max(1, gtx.Dp(1.6))), col)
-	}) {
+	if g.ghostButton(gtx, "new", nb, "New session", true, icon(icPlus)) {
 		g.openNewSessionOn(g.tabHost())
 	}
 
@@ -174,7 +172,7 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 			g.mu.Lock()
 			sel := g.selected
 			g.mu.Unlock()
-			if i := slices.IndexFunc(rows, func(r guiRow) bool { return !r.header && r.s.Name == sel }); i >= 0 {
+			if i := slices.IndexFunc(rows, func(r guiRow) bool { return r.isSession() && r.s.Name == sel }); i >= 0 {
 				if p := g.list.Position; i < p.First {
 					g.list.ScrollTo(i)
 				} else if i >= p.First+p.Count-1 && p.Count > 1 {
@@ -185,7 +183,7 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 		animate := false
 		g.nextAge = time.Time{}
 		g.list.Layout(lg, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
-			if !rows[i].header && rows[i].s.Working() {
+			if rows[i].isSession() && rows[i].s.Working() {
 				animate = true
 			}
 			return g.layoutRow(gtx, rows[i], pad, now)
@@ -206,20 +204,22 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 	fcy := size.Y - footer/2
 	hr := image.Rect(size.X-pad-b, fcy-b/2, size.X-pad, fcy-b/2+b)
 	sr := hr.Sub(image.Pt(b+gtx.Dp(2), 0))
-	if g.ghostButton(gtx, "settings", sr, "Settings", false, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-		iconSliders(gtx, c, float32(gtx.Dp(7)), col)
-	}) {
+	if g.ghostButton(gtx, "settings", sr, "Settings", false, icon(icSettings)) {
 		g.dlg = dialog{kind: dlgSettings}
 	}
-	if g.ghostButton(gtx, "help", hr, "Keyboard shortcuts", false, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-		iconKeyboard(gtx, c, float32(gtx.Dp(8)), col)
-	}) {
+	if g.ghostButton(gtx, "help", hr, "Keyboard shortcuts", false, icon(icKeyboard)) {
 		g.dlg = dialog{kind: dlgHelp}
 	}
-	tr := sr.Sub(image.Pt(b+gtx.Dp(2), 0))
-	if g.ghostButton(gtx, "side-toggle", tr, "Hide sidebar  "+g.sideToggleKey(), false, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-		iconSidebar(gtx, c, float32(gtx.Dp(8)), col)
-	}) {
+	gr := sr.Sub(image.Pt(b+gtx.Dp(2), 0))
+	groupTip, groupIcon := "Group by state", icByState
+	if g.groupByState() {
+		groupTip, groupIcon = "Group by project", icByProject
+	}
+	if g.ghostButton(gtx, "group", gr, groupTip, false, icon(groupIcon)) {
+		g.setGroupByState(!g.groupByState())
+	}
+	tr := gr.Sub(image.Pt(b+gtx.Dp(2), 0))
+	if g.ghostButton(gtx, "side-toggle", tr, "Hide sidebar  "+g.sideToggleKey(), false, icon(icSidebar)) {
 		g.hideSide = true
 	}
 	// A newer release: a quiet button before the icons.
@@ -371,9 +371,7 @@ func (g *guiApp) layoutHostTabs(gtx layout.Context, r image.Rectangle, pad int) 
 			if !t.connected {
 				tip = "Forget " + t.label
 			}
-			if g.ghostButton(gtx, "tabx-"+t.host, xr, tip, false, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-				iconCross(gtx, c, float32(gtx.Dp(3)), float32(max(1, gtx.Dp(1.2))), col)
-			}) {
+			if g.ghostButton(gtx, "tabx-"+t.host, xr, tip, false, iconTiny(icX)) {
 				if t.connected {
 					g.connID++
 					g.switchBackend(nil)
@@ -384,9 +382,7 @@ func (g *guiApp) layoutHostTabs(gtx layout.Context, r image.Rectangle, pad int) 
 		}
 	}
 	plus := image.Rect(r.Max.X-pad-gtx.Dp(28), r.Min.Y+gtx.Dp(3), r.Max.X-pad, r.Max.Y-gtx.Dp(3))
-	if g.ghostButton(gtx, "tab-add", plus, "Connect to a host  "+map[bool]string{true: "⌘O", false: "Ctrl+Shift+O"}[guiMac], false, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-		iconPlus(gtx, c, float32(gtx.Dp(5)), float32(max(1, gtx.Dp(1.4))), col)
-	}) {
+	if g.ghostButton(gtx, "tab-add", plus, "Connect to a host  "+map[bool]string{true: "⌘O", false: "Ctrl+Shift+O"}[guiMac], false, iconSmall(icPlus)) {
 		g.openConnect()
 	}
 }
@@ -445,7 +441,7 @@ func (g *guiApp) layoutSearch(gtx layout.Context, r image.Rectangle) {
 		pointer.CursorText.Add(gtx.Ops)
 	}).Pop()
 	h := r.Dy()
-	iconSearch(gtx, image.Pt(gtx.Dp(16), h/2), float32(gtx.Dp(4.5)), g.th.TextFaint)
+	drawIcon(gtx, icSearch, image.Pt(gtx.Dp(16), h/2), iconSizeSmall(gtx), g.th.TextFaint)
 	tx := gtx.Dp(30)
 	g.filterEd.sync(g.filter)
 	if g.fieldText(gtx, &g.filterEd, image.Rect(tx, 0, r.Dx()-gtx.Dp(28), h), h/2, g.th.TinySize, g.th.Text, "Search", focused) {
@@ -453,9 +449,7 @@ func (g *guiApp) layoutSearch(gtx layout.Context, r image.Rectangle) {
 	}
 	if g.filter != "" {
 		cr := image.Rect(r.Dx()-gtx.Dp(28), gtx.Dp(3), r.Dx()-gtx.Dp(3), h-gtx.Dp(3))
-		if g.ghostButton(gtx, "filter-clear", cr, "", false, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-			iconCross(gtx, c, float32(gtx.Dp(3.5)), float32(max(1, gtx.Dp(1.4))), col)
-		}) {
+		if g.ghostButton(gtx, "filter-clear", cr, "", false, iconSmall(icX)) {
 			g.filter = ""
 		}
 	}
@@ -530,6 +524,9 @@ func (g *guiApp) tooltip(gtx layout.Context, r image.Rectangle, text string) {
 
 func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time) layout.Dimensions {
 	w := gtx.Constraints.Max.X
+	if r.stateHead {
+		return g.layoutStateHead(gtx, r, pad)
+	}
 	if r.header {
 		return g.layoutGroupHeader(gtx, r, pad)
 	}
@@ -594,15 +591,21 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time)
 	right := inner.Max.X - gtx.Dp(10)
 	if showMore {
 		mr := image.Rect(right-gtx.Dp(26), cy-gtx.Dp(12), right+gtx.Dp(2), cy+gtx.Dp(12))
-		if g.ghostButton(gtx, "more-"+s.Name, mr, "", false, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-			iconMore(gtx, c, float32(gtx.Dp(4.5)), col)
-		}) {
+		if g.ghostButton(gtx, "more-"+s.Name, mr, "", false, icon(icMore)) {
 			g.openRowMenu(s)
 		}
 		if hovered || menuOpen || g.clickable("more-"+s.Name).Hovered() {
 			g.moreNext = s.Name
 		}
 		right = mr.Min.X - gtx.Dp(4)
+	} else if g.groupByState() {
+		// The heading says the state; the project tells the sessions apart.
+		if p := sessionProject(s); p != "" {
+			right -= gtx.Dp(2)
+			_, pw, _ := g.shape(gtx, g.th.TinySize, font.Normal, p, right-x-gtx.Dp(60))
+			g.drawTextRightMid(gtx, image.Pt(right, cy), g.th.TinySize, g.th.TextFaint, p)
+			right -= pw + gtx.Dp(8)
+		}
 	} else if word, col, _ := g.statusOf(s, now); word != "" {
 		right -= gtx.Dp(2)
 		_, ww, _ := g.shape(gtx, g.th.TinySize, font.Normal, word, 1<<20)
@@ -610,7 +613,7 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time)
 		right -= ww + gtx.Dp(8)
 	}
 	label := shortName(s.Name)
-	if !g.collapsed[groupKey(s)] {
+	if !g.collapsed[groupKey(s)] && !g.groupByState() {
 		label = sessionLabel(s)
 	}
 	nameCol := g.th.TextDim
@@ -638,29 +641,21 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time)
 // agent works, warm when it finished and waits, a hollow ring when idle.
 func (g *guiApp) statusDot(gtx layout.Context, c image.Point, s sessionInfo, now time.Time) {
 	r := float32(gtx.Dp(3.5))
-	circle := func(rad float32, col color.NRGBA) {
-		paint.FillShape(gtx.Ops, col, clip.Ellipse{
-			Min: image.Pt(int(float32(c.X)-rad), int(float32(c.Y)-rad)),
-			Max: image.Pt(int(float32(c.X)+rad+0.5), int(float32(c.Y)+rad+0.5)),
-		}.Op(gtx.Ops))
-	}
+	at := f32.Pt(float32(c.X)+0.5, float32(c.Y)+0.5)
 	switch {
 	case s.Activity == activityBlocked:
-		circle(r, g.th.Danger)
+		fillCircle(gtx, at, r, g.th.Danger)
 	case s.Unread:
-		circle(r, g.th.Unread)
+		fillCircle(gtx, at, r, g.th.Unread)
 	case s.Working():
 		phase := 0.5 + 0.5*math.Sin(float64(now.UnixMilli()%1600)/1600*2*math.Pi)
 		halo := g.th.Accent
 		halo.A = uint8(25 + 35*phase)
-		circle(r+float32(gtx.Dp(1.5))+float32(phase)*float32(gtx.Dp(1.5)), halo)
-		circle(r, g.th.Accent)
+		fillCircle(gtx, at, r+float32(gtx.Dp(1.5))+float32(phase)*float32(gtx.Dp(1.5)), halo)
+		fillCircle(gtx, at, r, g.th.Accent)
 	default:
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(float32(c.X)+r-0.5, float32(c.Y)))
-		p.ArcTo(f32.Pt(float32(c.X), float32(c.Y)), f32.Pt(float32(c.X), float32(c.Y)), 2*math.Pi)
-		paint.FillShape(gtx.Ops, g.th.Idle, clip.Stroke{Path: p.End(), Width: float32(max(1, gtx.Dp(1.3)))}.Op())
+		w := float32(max(1, gtx.Dp(1.3)))
+		strokeCircle(gtx, at, r-w/2, w, g.th.Idle)
 	}
 }
 
@@ -668,6 +663,24 @@ func (g *guiApp) statusDot(gtx layout.Context, c image.Point, s sessionInfo, now
 func (g *guiApp) forgetHost(host string) {
 	g.settings.GUIHosts = slices.DeleteFunc(slices.Clone(g.settings.GUIHosts), func(h string) bool { return h == host })
 	saveSettings(g.settings)
+}
+
+// layoutStateHead is the heading over the sessions in one state, drawn as a
+// project heading is: the name, and the state's dot.
+func (g *guiApp) layoutStateHead(gtx layout.Context, r guiRow, pad int) layout.Dimensions {
+	w := gtx.Constraints.Max.X
+	gap := 0
+	if !r.first {
+		gap = gtx.Dp(10)
+	}
+	h := gtx.Dp(28)
+	cy := gap + h/2 + gtx.Dp(3)
+	x := pad + gtx.Dp(4)
+	lw := g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.SemiBold, g.th.Text, r.label, w-x-pad-gtx.Dp(24))
+	if dot, ok := map[sessionPhase]color.NRGBA{stateBlocked: g.th.Danger, stateUnread: g.th.Unread, stateWorking: g.th.Accent}[r.state]; ok {
+		fillCircle(gtx, f32.Pt(float32(x+lw+gtx.Dp(11)), float32(cy)+0.5), float32(gtx.Dp(3)), dot)
+	}
+	return layout.Dimensions{Size: image.Pt(w, gap+h)}
 }
 
 // layoutGroupHeader draws a project heading: a click folds it, + starts a
@@ -704,9 +717,7 @@ func (g *guiApp) layoutGroupHeader(gtx layout.Context, r guiRow, pad int) layout
 	right := w - pad - gtx.Dp(4)
 	if hovered {
 		br := image.Rect(right-gtx.Dp(24), cy-gtx.Dp(12), right, cy+gtx.Dp(12))
-		if g.ghostButton(gtx, "new-in-"+key, br, "New session here", false, func(gtx layout.Context, c image.Point, col color.NRGBA) {
-			iconPlus(gtx, c, float32(gtx.Dp(4.5)), float32(max(1, gtx.Dp(1.4))), col)
-		}) {
+		if g.ghostButton(gtx, "new-in-"+key, br, "New session here", false, iconSmall(icPlus)) {
 			g.openNewSessionIn(r.cwd, r.host)
 		}
 		if c.Hovered() || g.clickable("new-in-"+key).Hovered() {
@@ -733,8 +744,7 @@ func (g *guiApp) layoutGroupHeader(gtx layout.Context, r guiRow, pad int) layout
 	lw := g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.SemiBold, nameCol, label, right-x-gtx.Dp(20))
 	if r.state != stateIdle {
 		dot := map[sessionPhase]color.NRGBA{stateBlocked: g.th.Danger, stateUnread: g.th.Unread, stateWorking: g.th.Accent}[r.state]
-		d, dx := gtx.Dp(6), x+lw+gtx.Dp(8)
-		paint.FillShape(gtx.Ops, dot, clip.Ellipse{Min: image.Pt(dx, cy-d/2), Max: image.Pt(dx+d, cy-d/2+d)}.Op(gtx.Ops))
+		fillCircle(gtx, f32.Pt(float32(x+lw+gtx.Dp(11)), float32(cy)+0.5), float32(gtx.Dp(3)), dot)
 	}
 	return dims
 }
@@ -747,149 +757,6 @@ func (g *guiApp) drawTextCentered(gtx layout.Context, r image.Rectangle, size un
 	}
 	asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
 	g.paintGlyphs(gtx, gl, image.Pt((r.Min.X+r.Max.X-w)/2, (r.Min.Y+r.Max.Y)/2+(asc-desc)/2), c)
-}
-
-// Icons, drawn as paths so they are sharp at any size.
-
-func strokeLine(gtx layout.Context, a, b f32.Point, width float32, col color.NRGBA) {
-	var p clip.Path
-	p.Begin(gtx.Ops)
-	p.MoveTo(a)
-	p.LineTo(b)
-	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: width}.Op())
-}
-
-func iconPlus(gtx layout.Context, c image.Point, r, width float32, col color.NRGBA) {
-	x, y := float32(c.X), float32(c.Y)
-	strokeLine(gtx, f32.Pt(x-r, y), f32.Pt(x+r, y), width, col)
-	strokeLine(gtx, f32.Pt(x, y-r), f32.Pt(x, y+r), width, col)
-}
-
-func iconCross(gtx layout.Context, c image.Point, r, width float32, col color.NRGBA) {
-	x, y := float32(c.X), float32(c.Y)
-	strokeLine(gtx, f32.Pt(x-r, y-r), f32.Pt(x+r, y+r), width, col)
-	strokeLine(gtx, f32.Pt(x-r, y+r), f32.Pt(x+r, y-r), width, col)
-}
-
-func iconSearch(gtx layout.Context, c image.Point, r float32, col color.NRGBA) {
-	x, y := float32(c.X)-r*0.25, float32(c.Y)-r*0.25
-	w := float32(math.Max(1.5, float64(r)/3))
-	var p clip.Path
-	p.Begin(gtx.Ops)
-	p.MoveTo(f32.Pt(x+r, y))
-	p.ArcTo(f32.Pt(x, y), f32.Pt(x, y), 2*math.Pi)
-	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: w}.Op())
-	d := r * 0.72
-	strokeLine(gtx, f32.Pt(x+d, y+d), f32.Pt(x+r*1.7, y+r*1.7), w, col)
-}
-
-// iconSliders is the settings icon: three lines with a knob on each.
-func iconSliders(gtx layout.Context, c image.Point, r float32, col color.NRGBA) {
-	x, y := float32(c.X), float32(c.Y)
-	w := float32(math.Max(1.5, float64(r)/5))
-	knob := r * 0.32
-	for i, at := range []float32{-0.45, 0.4, -0.1} {
-		ly := y + (float32(i)-1)*r*0.75
-		strokeLine(gtx, f32.Pt(x-r, ly), f32.Pt(x+r, ly), w, col)
-		kx := x + at*r*1.4
-		paint.FillShape(gtx.Ops, col, clip.Ellipse{Min: image.Pt(int(kx-knob), int(ly-knob)), Max: image.Pt(int(kx+knob), int(ly+knob))}.Op(gtx.Ops))
-	}
-}
-
-func iconMore(gtx layout.Context, c image.Point, gap float32, col color.NRGBA) {
-	d := int(math.Max(3, float64(gap)*0.55))
-	for i := -1; i <= 1; i++ {
-		x := c.X + int(float32(i)*gap)
-		paint.FillShape(gtx.Ops, col, clip.Ellipse{Min: image.Pt(x-d/2, c.Y-d/2), Max: image.Pt(x-d/2+d, c.Y-d/2+d)}.Op(gtx.Ops))
-	}
-}
-
-// iconKeyboard is a keyboard outline with keys, for the shortcuts list.
-func iconKeyboard(gtx layout.Context, c image.Point, r float32, col color.NRGBA) {
-	x, y := float32(c.X), float32(c.Y)
-	w := float32(math.Max(1.3, float64(r)/6))
-	hw, hh := r, r*0.65
-	var p clip.Path
-	p.Begin(gtx.Ops)
-	p.MoveTo(f32.Pt(x-hw, y-hh))
-	p.LineTo(f32.Pt(x+hw, y-hh))
-	p.LineTo(f32.Pt(x+hw, y+hh))
-	p.LineTo(f32.Pt(x-hw, y+hh))
-	p.Close()
-	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: w}.Op())
-	k := int(math.Max(1, float64(r)/5))
-	for row, n := range []int{4, 4} {
-		ky := y - hh*0.35 + float32(row)*hh*0.6
-		for i := 0; i < n; i++ {
-			kx := x - hw*0.6 + float32(i)*hw*0.4
-			paint.FillShape(gtx.Ops, col, clip.Rect{Min: image.Pt(int(kx)-k/2, int(ky)-k/2), Max: image.Pt(int(kx)-k/2+k, int(ky)-k/2+k)}.Op())
-		}
-	}
-	strokeLine(gtx, f32.Pt(x-hw*0.45, y+hh*0.55), f32.Pt(x+hw*0.45, y+hh*0.55), w, col)
-}
-
-// iconTerminal is a window with a prompt in it.
-func iconTerminal(gtx layout.Context, c image.Point, r float32, col color.NRGBA) {
-	x, y := float32(c.X), float32(c.Y)
-	w := float32(math.Max(1.3, float64(r)/6))
-	hw, hh := r, r*0.78
-	rr := clip.UniformRRect(image.Rect(int(x-hw), int(y-hh), int(x+hw), int(y+hh)), int(r/4))
-	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: rr.Path(gtx.Ops), Width: w}.Op())
-	var p clip.Path
-	p.Begin(gtx.Ops)
-	p.MoveTo(f32.Pt(x-hw*0.5, y-hh*0.3))
-	p.LineTo(f32.Pt(x-hw*0.15, y))
-	p.LineTo(f32.Pt(x-hw*0.5, y+hh*0.3))
-	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: w}.Op())
-	strokeLine(gtx, f32.Pt(x+hw*0.05, y+hh*0.32), f32.Pt(x+hw*0.5, y+hh*0.32), w, col)
-}
-
-// iconPencil is for renaming.
-func iconPencil(gtx layout.Context, c image.Point, r float32, col color.NRGBA) {
-	x, y := float32(c.X), float32(c.Y)
-	w := float32(math.Max(1.3, float64(r)/6))
-	var p clip.Path
-	p.Begin(gtx.Ops)
-	p.MoveTo(f32.Pt(x-r*0.75, y+r*0.75))
-	p.LineTo(f32.Pt(x-r*0.65, y+r*0.3))
-	p.LineTo(f32.Pt(x+r*0.45, y-r*0.8))
-	p.LineTo(f32.Pt(x+r*0.8, y-r*0.45))
-	p.LineTo(f32.Pt(x-r*0.3, y+r*0.65))
-	p.Close()
-	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: w}.Op())
-}
-
-// iconSidebar is a window with its left strip marked off.
-func iconSidebar(gtx layout.Context, c image.Point, r float32, col color.NRGBA) {
-	x, y := float32(c.X), float32(c.Y)
-	w := float32(math.Max(1.3, float64(r)/6))
-	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: clip.UniformRRect(image.Rect(c.X-int(r), c.Y-int(r*0.8), c.X+int(r), c.Y+int(r*0.8)), int(r*0.25)).Path(gtx.Ops), Width: w}.Op())
-	var l clip.Path
-	l.Begin(gtx.Ops)
-	l.MoveTo(f32.Pt(x-r*0.3, y-r*0.8))
-	l.LineTo(f32.Pt(x-r*0.3, y+r*0.8))
-	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: l.End(), Width: w}.Op())
-}
-
-// Window controls.
-
-func iconMinimize(gtx layout.Context, c image.Point, r float32, col color.NRGBA) {
-	strokeLine(gtx, f32.Pt(float32(c.X)-r, float32(c.Y)), f32.Pt(float32(c.X)+r, float32(c.Y)), float32(math.Max(1.2, float64(r)/4)), col)
-}
-
-func iconMaximize(gtx layout.Context, c image.Point, r float32, maximized bool, col color.NRGBA) {
-	w := float32(math.Max(1.2, float64(r)/4))
-	box := func(x, y, h float32) {
-		rr := clip.UniformRRect(image.Rect(int(x-h), int(y-h), int(x+h), int(y+h)), 1)
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: rr.Path(gtx.Ops), Width: w}.Op())
-	}
-	x, y := float32(c.X), float32(c.Y)
-	if maximized {
-		box(x+r*0.25, y-r*0.25, r*0.7)
-		box(x-r*0.2, y+r*0.2, r*0.7)
-		return
-	}
-	box(x, y, r*0.85)
 }
 
 // fitPath is a folder as it is on its machine, from the home folder when it
