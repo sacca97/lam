@@ -95,6 +95,7 @@ type sessionActivitySnapshot struct {
 	AttachedClients int       `json:"attachedClients,omitempty"`
 	State           string    `json:"state,omitempty"`    // "active" or "quiet", judged by the host
 	Program         string    `json:"program,omitempty"`  // the program in the foreground
+	Agent           string    `json:"agent,omitempty"`    // the agent whose state is read from its screen
 	Title           string    `json:"title,omitempty"`    // the program's terminal title
 	Notice          string    `json:"notice,omitempty"`   // its last desktop notification
 	NoticeAt        time.Time `json:"noticeAt,omitempty"` // when it sent it
@@ -348,6 +349,7 @@ func probeSession(name string) *sessionInfo {
 		CWD:      meta.CWD,
 		Unread:   hasUnread(name),
 		Activity: activityState,
+		Agent:    activity.Agent,
 		Shell:    shell,
 		Created:  meta.Created,
 		Clients:  activity.AttachedClients,

@@ -120,9 +120,6 @@ func TestCreateCLISessionRunsProviderCommandWithExtraArgs(t *testing.T) {
 	if want := "'codex' 'resume' '--last'"; backend.created.Command != want {
 		t.Fatalf("created command = %q, want %q", backend.created.Command, want)
 	}
-	if got, want := getLauncher(), "codex"; got != want {
-		t.Fatalf("last launcher = %q, want %q", got, want)
-	}
 }
 
 func TestSessionCommandPreservesShellTextAndArgumentBoundaries(t *testing.T) {

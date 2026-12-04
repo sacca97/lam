@@ -158,6 +158,9 @@ type hostSession struct {
 	notice       atomic.Pointer[hostNotice] // the last desktop notification it sent
 	lastBell     atomic.Int64               // unix nanoseconds
 	program      atomic.Pointer[string]     // the program in the foreground, as last read
+	rawTitle     atomic.Pointer[string]     // the terminal title as the program set it, for the agent rules
+	progress     atomic.Pointer[string]     // the last OSC 9;4 progress report, for the agent rules
+	paneAgent    atomic.Pointer[paneAgentState]
 
 	floodTimer *time.Timer // pending snapshot for clients withheld output; guarded by mu
 
@@ -321,6 +324,7 @@ func runHost(name, cwd, command string) error {
 	}()
 
 	go h.readPty()
+	go h.watchPane()
 	go func() {
 		waitErr := cmd.Wait()
 		h.setReason(fmt.Sprintf("command exited (%v)", describeExit(cmd, waitErr)))
@@ -800,6 +804,7 @@ func (h *hostSession) computeActivity(now time.Time) sessionActivitySnapshot {
 		busy, err := processHasLiveChildren(meta.PID)
 		idle = err == nil && !busy
 	}
+	status := agentStatus(name, agent, meta.Created)
 	snapshot.State = classifyActivity(activitySignals{
 		Now:          now,
 		LastOutputAt: snapshot.LastOutputAt,
@@ -807,8 +812,21 @@ func (h *hostSession) computeActivity(now time.Time) sessionActivitySnapshot {
 		IdlePrompt:   idle,
 		CPUBusy:      h.cpu.Busy(now),
 		Agent:        agent != "",
-		AgentStatus:  agentStatus(name, agent, meta.Created),
+		AgentStatus:  status,
 	})
+	// An agent whose screen lam can read is judged from it, as herdr does;
+	// what the agent reports through a hook still comes first.
+	if st := h.paneAgent.Load(); st != nil && st.Agent == agent && status == "" {
+		snapshot.Agent = st.Agent
+		switch st.State {
+		case agentWorking:
+			snapshot.State = activityActive
+		case agentIdle:
+			snapshot.State = activityQuiet
+		case agentBlocked:
+			snapshot.State = activityBlocked
+		}
+	}
 	return snapshot
 }
 

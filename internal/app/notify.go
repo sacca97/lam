@@ -30,7 +30,8 @@ type finishWatcher struct {
 	mu          sync.Mutex // refreshes can overlap
 	activeSince map[string]time.Time
 	quietSince  map[string]time.Time
-	last        time.Time // the previous update
+	blocked     map[string]bool // agents already reported waiting for an answer
+	last        time.Time       // the previous update
 }
 
 // reset forgets every session, as when the window moves to another host.
@@ -39,11 +40,12 @@ func (w *finishWatcher) reset() {
 	defer w.mu.Unlock()
 	clear(w.activeSince)
 	clear(w.quietSince)
+	clear(w.blocked)
 	w.last = time.Time{}
 }
 
 func newFinishWatcher() *finishWatcher {
-	return &finishWatcher{activeSince: map[string]time.Time{}, quietSince: map[string]time.Time{}}
+	return &finishWatcher{activeSince: map[string]time.Time{}, quietSince: map[string]time.Time{}, blocked: map[string]bool{}}
 }
 
 // update records the new list and returns the agent sessions that went from
@@ -64,6 +66,17 @@ func (w *finishWatcher) update(sessions []sessionInfo, now time.Time) []sessionI
 		if s.Shell {
 			continue
 		}
+		// An agent asking for an answer is reported once, at once.
+		if s.Activity == activityBlocked {
+			if !w.blocked[s.Name] {
+				w.blocked[s.Name] = true
+				finished = append(finished, s)
+			}
+			delete(w.activeSince, s.Name)
+			delete(w.quietSince, s.Name)
+			continue
+		}
+		delete(w.blocked, s.Name)
 		since, wasActive := w.activeSince[s.Name]
 		switch s.Activity {
 		case activityActive:
@@ -80,19 +93,26 @@ func (w *finishWatcher) update(sessions []sessionInfo, now time.Time) []sessionI
 				quiet = now
 				w.quietSince[s.Name] = now
 			}
-			if now.Sub(quiet) < notifyQuietFor {
+			// An agent whose screen is read is idle when its screen says so,
+			// as in herdr; otherwise a pause between steps must not count.
+			if s.Agent == "" && now.Sub(quiet) < notifyQuietFor {
 				break
 			}
 			delete(w.activeSince, s.Name)
 			delete(w.quietSince, s.Name)
 			// The work ran from the first activity until it went quiet.
-			if quiet.Sub(since) >= notifyMinWork {
+			if s.Agent != "" || quiet.Sub(since) >= notifyMinWork {
 				finished = append(finished, s)
 			}
 		default:
 			// Unknown (a host that did not answer): keep the work, but the
 			// quiet period starts over.
 			delete(w.quietSince, s.Name)
+		}
+	}
+	for name := range w.blocked {
+		if !seen[name] {
+			delete(w.blocked, name)
 		}
 	}
 	for name := range w.activeSince {
@@ -108,6 +128,9 @@ func (w *finishWatcher) update(sessions []sessionInfo, now time.Time) []sessionI
 // session's name, then its folder, and the host when it runs over SSH.
 func finishNotification(s sessionInfo, dir, backendName string) (title, body string) {
 	title = s.Name + " finished"
+	if s.Activity == activityBlocked {
+		title = s.Name + " needs you"
+	}
 	body = dir
 	if host, ok := strings.CutPrefix(backendName, "ssh:"); ok {
 		if body == "" {

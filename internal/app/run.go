@@ -98,12 +98,10 @@ func Run() {
 			newSessionCmd(os.Args[2:])
 			return
 		case "ssh":
-			usage := "usage: lam ssh <host> [--tui] [--prompt-me] [--builtin]"
-			promptMe, tui, host := false, false, ""
+			usage := "usage: lam ssh <host> [--tui] [--builtin]"
+			tui, host := false, ""
 			for _, arg := range os.Args[2:] { // options may come before or after the host
-				if arg == "--prompt-me" {
-					promptMe = true
-				} else if arg == "--builtin" {
+				if arg == "--builtin" {
 					builtinSSH = true
 					os.Setenv("LAM_SSH", "builtin") // the window is a new process
 				} else if arg == "--tui" {
@@ -122,11 +120,11 @@ func Run() {
 			// The window is the default; it opens detached and the terminal is
 			// free again. The terminal interface is for --tui, a "ui": "tui"
 			// setting, or where no window can open.
-			if !tui && !promptMe && preferGUI() && launchGUI("gui", "ssh", host) {
+			if !tui && preferGUI() && launchGUI("gui", "ssh", host) {
 				fmt.Fprintf(os.Stderr, "opened %s in a window (lam ssh %s --tui for the terminal)\n", host, host)
 				return
 			}
-			if err := runSSH(host, promptMe); err != nil {
+			if err := runSSH(host); err != nil {
 				fmt.Fprintf(os.Stderr, "  SSH: %v\n", err)
 				os.Exit(1)
 			}
@@ -146,7 +144,7 @@ func Run() {
 	}
 
 	// Flags
-	promptMe, tui := false, false
+	tui := false
 	startDir := ""
 	for _, arg := range os.Args[1:] {
 		if !strings.HasPrefix(arg, "-") && startDir == "" {
@@ -157,9 +155,6 @@ func Run() {
 			}
 			startDir = dir
 			continue
-		}
-		if arg == "--prompt-me" {
-			promptMe = true
 		}
 		if arg == "--tui" {
 			tui = true
@@ -175,13 +170,12 @@ func Run() {
 	}
 
 	// The window is the default: it opens detached and the terminal is free
-	// again. --tui, LAM_UI=tui, a "ui": "tui" setting, a folder argument or
-	// --prompt-me (which the window has no use for) keep the terminal interface,
-	// as does a machine where no window can open.
-	if !tui && !promptMe && startDir == "" && preferGUI() && launchGUI("gui") {
+	// again. --tui, LAM_UI=tui, a "ui": "tui" setting or a folder argument
+	// keep the terminal interface, as does a machine where no window can open.
+	if !tui && startDir == "" && preferGUI() && launchGUI("gui") {
 		return
 	}
-	runIDE(promptMe, startDir)
+	runIDE(startDir)
 }
 
 func printHelp() {
@@ -212,6 +206,5 @@ func printHelp() {
 	fmt.Println()
 	fmt.Println("Flags:")
 	fmt.Println("  --tui               Use the terminal interface instead of the window")
-	fmt.Println("  --prompt-me         Ask for a starting prompt when creating sessions")
 	fmt.Println("  --version           Print version and exit")
 }

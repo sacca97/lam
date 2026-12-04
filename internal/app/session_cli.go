@@ -86,7 +86,7 @@ func startSessionCmd(args []string) {
 		fmt.Fprintf(os.Stderr, "lam start: %v\n", err)
 		os.Exit(1)
 	}
-	if err := runIDEWithInitialSession(false, created.CWD, created.Name); err != nil {
+	if err := runIDEWithInitialSession(created.CWD, created.Name); err != nil {
 		if cleanupErr := killSession(created.Name); cleanupErr != nil {
 			fmt.Fprintf(os.Stderr, "lam start: %v (could not remove session %q: %v)\n", err, created.Name, cleanupErr)
 		} else {
@@ -142,9 +142,6 @@ func createCLISession(request cliSessionRequest) (sessionInfo, error) {
 	}
 	if err := newSession(name, cwd, command); err != nil {
 		return sessionInfo{}, fmt.Errorf("create session: %w", err)
-	}
-	if request.Provider != "" {
-		setLauncher(request.Provider)
 	}
 	rememberSelectedSession(name)
 	return sessionInfo{Name: name, CWD: cwd, Command: command, Shell: shell}, nil

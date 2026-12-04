@@ -24,7 +24,7 @@ func (g *guiApp) layoutEmptyMain(gtx layout.Context, r image.Rectangle) {
 		y += lineH
 	}
 	centre(font.SemiBold, "No sessions yet", false, gtx.Dp(30))
-	centre(font.Normal, "Start an agent or a shell, or connect to another machine.", true, gtx.Dp(44))
+	centre(font.Normal, "Start a shell and run an agent in it, or connect to another machine.", true, gtx.Dp(44))
 
 	type starter struct{ id, label string }
 	starters := []starter{{"main-new", "New session"}, {"main-connect", "Connect to a host"}}

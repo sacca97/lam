@@ -45,6 +45,34 @@ func programName(argv []string) string {
 	return name
 }
 
+// commandLine is the command argv runs, as it would be typed: the program by
+// its name (an interpreter's script by the script's), then its arguments,
+// quoted where the shell would need it.
+func commandLine(argv []string) string {
+	if len(argv) == 0 {
+		return ""
+	}
+	rest := argv[1:]
+	name := strings.TrimPrefix(filepath.Base(argv[0]), "-")
+	if program := programName(argv); program != name {
+		for i, a := range argv[1:] {
+			if !strings.HasPrefix(a, "-") {
+				rest = argv[i+2:]
+				break
+			}
+		}
+		name = program
+	}
+	words := []string{name}
+	for _, a := range rest {
+		if a == "" || strings.ContainsAny(a, " \t\n'\"\\$`|&;<>()*?[]{}~#!") {
+			a = shellQuote(a)
+		}
+		words = append(words, a)
+	}
+	return strings.Join(words, " ")
+}
+
 // foregroundProgram names the program in the foreground of the terminal and
 // its process. A `sh -c` running a command list (how sessions start) leads
 // its group without job control, so the program is the child it runs.

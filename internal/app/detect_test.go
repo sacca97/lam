@@ -1,0 +1,59 @@
+package app
+
+import "testing"
+
+func TestDetectRulesCompile(t *testing.T) {
+	rules, err := loadDetectRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range detectAgents() {
+		if len(rules[agent]) == 0 {
+			t.Errorf("%s has no rules", agent)
+		}
+	}
+}
+
+func TestDetectAgentState(t *testing.T) {
+	const rule = "────────────────────────────────────────"
+	for _, c := range []struct {
+		name, agent string
+		in          detectInput
+		want        string
+		visible     bool
+	}{
+		{"claude at its prompt", "claude", detectInput{Screen: "⏺ Done.\n\n" + rule + "\n❯ \n" + rule + "\n  ? for shortcuts\n"}, agentIdle, true},
+		{"claude working", "claude", detectInput{Screen: "✻ Pondering… (12s · ↓ 300 tokens)\n\n" + rule + "\n❯ \n" + rule + "\n  ⏵⏵ accept edits on · esc to interrupt\n"}, agentWorking, true},
+		{"claude working by title", "claude", detectInput{Screen: "anything", Title: "⠂ Fix the bug"}, agentWorking, true},
+		{"claude asking", "claude", detectInput{Screen: " Bash command\n   rm -rf build\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend · ctrl+e to explain\n"}, agentBlocked, true},
+		{"claude transcript", "claude", detectInput{Screen: "lots of history\n  Showing detailed transcript · ctrl+o to toggle\n"}, agentUnknown, false},
+		{"codex working", "codex", detectInput{Screen: "• Working (5s • esc to interrupt)\n\n› \n"}, agentWorking, true},
+		{"codex idle title", "codex", detectInput{Screen: "› ", Title: "repo"}, agentIdle, true},
+		{"codex approval", "codex", detectInput{Screen: "› fix it\n\nAllow command?\n  ls -la\n"}, agentBlocked, true},
+		{"pi working", "pi", detectInput{Screen: "output\n⠋ Working\n"}, agentWorking, true},
+		{"pi idle by default", "pi", detectInput{Screen: "> \n"}, agentIdle, false},
+		{"opencode asking", "opencode", detectInput{Screen: "△ Permission required\n  bash ls\n"}, agentBlocked, true},
+		{"agy working", "agy", detectInput{Screen: "⠙ Reading files\n" + rule + "\n> \n" + rule + " esc to cancel\n"}, agentWorking, true},
+		{"no rules", "omp", detectInput{Screen: "anything"}, agentUnknown, false},
+	} {
+		got := detectAgentState(c.agent, c.in)
+		if got.State != c.want || got.Visible != c.visible {
+			t.Errorf("%s: %+v, want %q visible %v", c.name, got, c.want, c.visible)
+		}
+	}
+}
+
+func TestDetectRegions(t *testing.T) {
+	in := detectInput{Screen: "a\n\nb\n───\nbox\n───\nfoot\n"}
+	for spec, want := range map[string]string{
+		"bottom_non_empty_lines(2)":  "───\nfoot\n",
+		"top_non_empty_lines(2)":     "a\n\nb\n",
+		"after_last_horizontal_rule": "foot\n",
+		"prompt_box_body":            "box\n",
+		"above_prompt_box":           "a\n\nb\n",
+	} {
+		if got := detectRegion(in, spec); got != want {
+			t.Errorf("%s = %q, want %q", spec, got, want)
+		}
+	}
+}

@@ -22,8 +22,9 @@ package app
 // The values Activity takes on the wire (the host's judgment, native.go
 // sessionActivitySnapshot.State and the remote protocol); "" is unknown.
 const (
-	activityActive = "active"
-	activityQuiet  = "quiet"
+	activityActive  = "active"
+	activityQuiet   = "quiet"
+	activityBlocked = "blocked" // an agent waiting for an answer
 )
 
 // sessionPhase is what a person sees of a session.
@@ -31,12 +32,13 @@ type sessionPhase int
 
 // In the order the sidebar lists them.
 const (
-	stateUnread  sessionPhase = iota // done: finished, and not looked at yet
+	stateBlocked sessionPhase = iota // an agent waiting for an answer: an approval, a question
+	stateUnread                      // done: finished, and not looked at yet
 	stateWorking                     // producing output or computing
 	stateIdle                        // quiet, or not known to be working
 )
 
-var sessionPhaseNames = [...]string{"unread", "working", "idle"}
+var sessionPhaseNames = [...]string{"blocked", "unread", "working", "idle"}
 
 // String is the machine-readable name: what `lam ls --json` and the window
 // title use, in lower case.
@@ -51,6 +53,8 @@ func (st sessionPhase) String() string {
 // tooltip and the footer.
 func (st sessionPhase) Label() string {
 	switch st {
+	case stateBlocked:
+		return "Needs you"
 	case stateUnread:
 		return "Done"
 	case stateWorking:
@@ -59,10 +63,13 @@ func (st sessionPhase) Label() string {
 	return "Idle"
 }
 
-// Phase is the one reading of Activity and Unread. Unread wins: an agent that
-// finished is waiting for you whatever it does next.
+// Phase is the one reading of Activity and Unread. An agent waiting for an
+// answer comes first; then Unread: an agent that finished is waiting for you
+// whatever it does next.
 func (s sessionInfo) Phase() sessionPhase {
 	switch {
+	case s.Activity == activityBlocked:
+		return stateBlocked
 	case s.Unread:
 		return stateUnread
 	case s.Activity == activityActive:

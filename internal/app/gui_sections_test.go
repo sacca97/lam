@@ -204,9 +204,6 @@ func TestSidebarKeepsSavedHosts(t *testing.T) {
 	if got := saved(); len(got) != 1 || got[0] != "lab-box" {
 		t.Fatalf("after forgetting: %v", got)
 	}
-	if _, err := g.launchersOn("lab-box"); err == nil {
-		t.Fatal("agents of a host that is not connected were listed")
-	}
 }
 
 // Selecting an unread session reads it, and it stays under Unread until

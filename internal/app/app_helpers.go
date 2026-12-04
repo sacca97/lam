@@ -18,40 +18,7 @@ func stateDir() string {
 	return filepath.Join(xdg, "lam")
 }
 
-func getLauncher() string {
-	data, err := os.ReadFile(filepath.Join(stateDir(), "launcher"))
-	if err != nil {
-		return "claude"
-	}
-	l := strings.TrimSpace(string(data))
-	if l == "claude" || l == "codex" || l == "opencode" || l == "pi" || l == "omp" || l == "agy" {
-		return l
-	}
-	return "claude"
-}
-
-func setLauncher(l string) {
-	dir := stateDir()
-	os.MkdirAll(dir, 0755)
-	os.WriteFile(filepath.Join(dir, "launcher"), []byte(l+"\n"), 0644)
-}
-
-type sessionLauncherLister interface {
-	AvailableLaunchers() ([]string, error)
-}
-
 var supportedLaunchers = []string{"claude", "codex", "opencode", "pi", "omp", "agy"}
-
-func availableSessionLaunchers() ([]string, error) {
-	if remote, ok := backend().(sessionLauncherLister); ok {
-		launchers, err := remote.AvailableLaunchers()
-		if err != nil {
-			return nil, err
-		}
-		return orderedSupportedLaunchers(launchers), nil
-	}
-	return installedLaunchers(), nil
-}
 
 func installedLaunchers() []string {
 	launchers := make([]string, 0, len(supportedLaunchers))
@@ -75,39 +42,6 @@ func orderedSupportedLaunchers(available []string) []string {
 		}
 	}
 	return ordered
-}
-
-func preferredLauncher(available []string, lastUsed string) string {
-	for _, launcher := range available {
-		if launcher == lastUsed {
-			return launcher
-		}
-	}
-	if len(available) == 0 {
-		return ""
-	}
-	return available[0]
-}
-
-func launcherLabel(launcher string) string {
-	switch launcher {
-	case "terminal":
-		return "Terminal"
-	case "claude":
-		return "Claude Code"
-	case "codex":
-		return "Codex"
-	case "opencode":
-		return "OpenCode"
-	case "pi":
-		return "Pi"
-	case "omp":
-		return "Oh My Pi"
-	case "agy":
-		return "Antigravity"
-	default:
-		return launcher
-	}
 }
 
 // autoApproveFlag is the launcher's automatic-approval mode (classifier /

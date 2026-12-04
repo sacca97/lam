@@ -12,7 +12,7 @@ disagree, make them one typed state.
 ### Session phase (`session_state.go`)
 
 What a person sees of a session. `sessionInfo.Phase()` is the only reading of
-`Activity` (the host's judgment, wire values `"active"`/`"quiet"`/`""`) and
+`Activity` (the host's judgment, wire values `"active"`/`"quiet"`/`"blocked"`/`""`) and
 `Unread`; the sidebar groups, the row dot, the tooltip, the "working · 4m"
 timing and `lam ls --json` go through it. The window title counts `Unread`, and
 the notifier and the footer count read `Activity` through the same named
@@ -21,16 +21,26 @@ constants (`activityActive`, `activityQuiet`) rather than `Phase`.
 ```
 Working ──finishes, nobody looking──▶ Done ──selected / attached──▶ Idle
 Idle ──works again──▶ Working            Done wins over Working
+any ──agent asks for an answer──▶ Blocked   Blocked wins over everything
 ```
 
-`lam ls --json` and `lam ps --json` carry it as `"state": "working" | "unread" | "idle"`
+`lam ls --json` and `lam ps --json` carry it as `"state": "blocked" | "working" | "unread" | "idle"`
 next to the older `activity` and `unread` fields, which are unchanged. The
 window labels the unread phase "Done" (`Label`); the machine-readable name
 stays `"unread"` (`String`). Agents
 should read `state`.
 
+Where Activity comes from: for an agent with detection rules (`detect_rules/`,
+herdr's), the host's pane watch (`host_detect.go`) reads the live screen,
+title and OSC 9;4 progress every 300 ms and the highest-priority matching rule
+decides; working turns idle only after three looks or 700 ms, the first 3 s of
+an agent are not read, and the agent is gone after six looks without it.
+Other programs: output, CPU and whether the shell is at its prompt
+(`classifyActivity`).
+
 What marks a session Done (`Unread`, the `/tmp/claude-unread-<name>` marker):
-claude's status hook going from working to waiting (the daemon), and, for any
+a detected agent going from working to idle, claude's status hook going from
+working to waiting (the daemon), and, for any
 program, a desktop notification it sends through its terminal (OSC 9 or 777)
 or, for an agent, the bell (`host_signals.go`; bursts count once per two
 seconds, and a shell's bell, a failed completion, does not count). Selecting
@@ -39,10 +49,9 @@ focus: a session that finishes while you watch is not Done.
 
 ### New-session form (`session_wizard.go`)
 
-`wizardStage`: `workdir → provider` with Enter, back with Esc (`prompt` is the
-terminal interface's extra step). `busy` is set while the folder is being
-resolved or the session created in the background; Enter is ignored then, and
-the answer is dropped if the dialog moved on.
+One step: the folder a shell starts in. `busy` is set while the folder is
+being resolved or the session created in the background; Enter is ignored
+then, and the answer is dropped if the dialog closed.
 
 ### Dialog kind, focus
 

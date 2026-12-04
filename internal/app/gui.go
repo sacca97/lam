@@ -1751,24 +1751,6 @@ func (g *guiApp) sourceFor(host string) sessionDirectorySource {
 	return g.pathSource
 }
 
-// launchersOn are the agents installed on the machine a new session is for:
-// asking this machine about a session on the remote host showed the agents
-// installed here, and hid the ones installed there.
-func (g *guiApp) launchersOn(host string) ([]string, error) {
-	if host != "" {
-		r, h := g.mb.Remote()
-		if lister, ok := r.(sessionLauncherLister); ok && h == host {
-			got, err := lister.AvailableLaunchers()
-			if err != nil {
-				return nil, err
-			}
-			return orderedSupportedLaunchers(got), nil
-		}
-		return nil, fmt.Errorf("%s is not connected", host)
-	}
-	return installedLaunchers(), nil
-}
-
 func hostOrNative(host string) string {
 	if host == "" {
 		return "native"

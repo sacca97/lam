@@ -7,37 +7,21 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// wizardStage is the step of the new-session form. It moves forward with
-// Enter (workdir → provider, after the folder is resolved; sessionWizard.busy
-// is set while that or the creation runs in the background) and back with Esc;
-// the prompt stage is the terminal interface's optional last step.
-type wizardStage string
-
-const (
-	wizardPrompt   wizardStage = "prompt"
-	wizardWorkdir  wizardStage = "workdir"
-	wizardProvider wizardStage = "provider"
-)
-
+// sessionWizard is the new-session form: the folder a shell starts in. An
+// agent is run in that shell like anywhere else. busy is set while the
+// folder is resolved or the session is created in the background.
 type sessionWizard struct {
-	stage             wizardStage
 	host              string                 // the remote machine the session is for; empty for this one
 	src               sessionDirectorySource // where its folders are browsed; nil means the default
 	sessions          []sessionInfo          // existing sessions, which the generated name must not collide with
-	prompt            string
 	defaultDir        string
 	defaultDirDisplay string
-	workdir           string
-	workdirDisplay    string
 	pathInput         []byte
 	cursor            int
-	providers         []string
-	selectedProvider  int
 	completionMatches []string
 	lastCompletion    string
 	showCompletions   bool
 	error             string
-	promptEnabled     bool
 	busy              bool // a remote or slow step is running in the background
 }
 
@@ -46,60 +30,23 @@ func (w sessionWizard) screen(input []byte, maxRows int) (lines []string, cursor
 	if maxRows <= 0 {
 		return nil, cursorRow, cursorCol
 	}
-	if w.stage == wizardProvider {
-		lines = []string{
-			"New session",
-			fmt.Sprintf("  %s · %s", w.nameFor(w.selectedProvider), w.workdirDisplay),
-			"",
-			"Choose how to start (last used highlighted):",
-		}
-		for i, provider := range w.providers {
-			if i == w.selectedProvider {
-				lines = append(lines, "\033[32m  › "+launcherLabel(provider)+"\033[0m")
-			} else {
-				lines = append(lines, "    "+launcherLabel(provider))
-			}
-		}
-		if w.selectedProvider >= 0 && w.selectedProvider < len(w.providers) && w.providers[w.selectedProvider] == "terminal" && strings.TrimSpace(w.prompt) != "" {
-			lines = append(lines, "", "Starting prompts are only used by agent providers.")
-		}
-		lines = append(lines, "", "↑/↓ choose · Enter create · Esc back")
-		if w.error != "" {
-			lines = append(lines, "Error: "+w.error)
-		}
-		return capWizardLines(lines, maxRows), cursorRow, cursorCol
-	}
-
-	var fieldLabel string
-	switch w.stage {
-	case wizardPrompt:
-		fieldLabel = "Starting prompt (agent only, optional): "
-	case wizardWorkdir:
-		fieldLabel = "Workdir [" + w.defaultDirDisplay + "]: "
-	default:
-		return nil, cursorRow, cursorCol
-	}
-	lines = []string{"New session", "", fieldLabel + string(input)}
+	fieldLabel := "Folder [" + w.defaultDirDisplay + "]: "
+	lines = []string{"New session: a shell in a folder", "", fieldLabel + string(input)}
 	cursorRow = len(lines) - 1
 	position := min(w.cursor, len(input))
 	cursorCol = ansi.StringWidth(fieldLabel + string(input[:position]))
-	switch w.stage {
-	case wizardPrompt:
-		lines = append(lines, "Enter continue · Esc cancel")
-	case wizardWorkdir:
-		lines = append(lines,
-			"Enter uses the default · relative paths start here",
-			"Tab completes directories · Enter continue · Esc back",
-		)
-		if w.showCompletions && len(w.completionMatches) > 0 {
-			lines = append(lines, "Matching directories:")
-			options := directoryCompletionLabels(string(input), w.completionMatches)
-			for i, option := range options {
-				lines = append(lines, "  "+option)
-				if len(lines) >= maxRows && i < len(options)-1 {
-					lines[len(lines)-1] = fmt.Sprintf("  … %d more", len(options)-i-1)
-					break
-				}
+	lines = append(lines,
+		"Enter uses the default · relative paths start here",
+		"Tab completes folders · Enter start · Esc cancel",
+	)
+	if w.showCompletions && len(w.completionMatches) > 0 {
+		lines = append(lines, "Matching directories:")
+		options := directoryCompletionLabels(string(input), w.completionMatches)
+		for i, option := range options {
+			lines = append(lines, "  "+option)
+			if len(lines) >= maxRows && i < len(options)-1 {
+				lines[len(lines)-1] = fmt.Sprintf("  … %d more", len(options)-i-1)
+				break
 			}
 		}
 	}
@@ -112,29 +59,9 @@ func (w sessionWizard) screen(input []byte, maxRows int) (lines []string, cursor
 	return capWizardLines(lines, maxRows), cursorRow, cursorCol
 }
 
-// nameFor is the name the session would get with the provider at index i: the
-// tool, then the last folder of the working directory (see generatedSessionName).
-func (w sessionWizard) nameFor(i int) string {
-	provider := "terminal"
-	if i >= 0 && i < len(w.providers) {
-		provider = w.providers[i]
-	}
-	return launcherSessionName(provider, w.sessions)
-}
-
-func sessionProviderChoices(available []string, lastUsed string) ([]string, int) {
-	choices := append([]string(nil), available...)
-	choices = append(choices, "terminal")
-	preferred := preferredLauncher(available, lastUsed)
-	if preferred == "" {
-		return choices, len(choices) - 1
-	}
-	for i, choice := range choices {
-		if choice == preferred {
-			return choices, i
-		}
-	}
-	return choices, 0
+// shellName is the name a new shell session gets.
+func (w sessionWizard) shellName() string {
+	return launcherSessionName("terminal", w.sessions)
 }
 
 func capWizardLines(lines []string, maxRows int) []string {

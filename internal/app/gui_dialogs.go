@@ -186,7 +186,6 @@ func (g *guiApp) openNewSessionIn(start, host string) {
 	}
 	dir := normalizedSessionDir(start, src)
 	g.dlg = dialog{kind: dlgNewSession, wizard: sessionWizard{
-		stage:             wizardWorkdir,
 		host:              host,
 		src:               src,
 		defaultDir:        dir,
@@ -247,10 +246,8 @@ func (g *guiApp) dialogText(s string) {
 			g.dlg.field.insert(s)
 		}
 	case dlgNewSession:
-		if g.dlg.wizard.stage == wizardWorkdir {
-			g.dlg.field.insert(s)
-			g.resetCompletion()
-		}
+		g.dlg.field.insert(s)
+		g.resetCompletion()
 	}
 }
 
@@ -322,24 +319,6 @@ func (g *guiApp) dialogKey(gtx layout.Context, ev key.Event) {
 			d.field.key(ev)
 		}
 	case dlgNewSession:
-		w := &d.wizard
-		if w.stage == wizardProvider {
-			switch {
-			case esc:
-				w.stage = wizardWorkdir
-				d.field.set(string(w.pathInput))
-				g.resetCompletion()
-			case ev.Name == key.NameUpArrow && len(w.providers) > 0:
-				w.selectedProvider = (w.selectedProvider + len(w.providers) - 1) % len(w.providers)
-				d.reveal = true
-			case ev.Name == key.NameDownArrow && len(w.providers) > 0:
-				w.selectedProvider = (w.selectedProvider + 1) % len(w.providers)
-				d.reveal = true
-			case enter:
-				g.confirmDialog()
-			}
-			return
-		}
 		switch {
 		case esc:
 			g.closeDialog()
@@ -487,83 +466,47 @@ func (g *guiApp) discardRestore() {
 	}
 }
 
+// advanceNewSession starts a shell in the folder typed in the form.
 func (g *guiApp) advanceNewSession() {
 	d := &g.dlg
 	w := &d.wizard
 	if w.busy {
 		return
 	}
-	switch w.stage {
-	case wizardWorkdir:
-		w.pathInput = append(w.pathInput[:0], d.field.buf...)
-		input := strings.TrimSpace(d.field.String())
-		if input == "" {
-			input = w.defaultDir
-		}
-		host, src, defaultDir := w.host, w.src, w.defaultDir
-		w.error, w.busy = "", true
-		// The machine may be far away: ask it off the UI goroutine.
-		go func() {
-			dir, err := src.ResolveSessionDir(input, defaultDir)
-			var available []string
-			if err == nil {
-				available, err = g.launchersOn(host)
-			}
-			g.onUI(func() {
-				if g.dlg.kind != dlgNewSession || g.dlg.wizard.stage != wizardWorkdir {
-					return // closed or moved on meanwhile
-				}
-				w := &g.dlg.wizard
-				w.busy = false
-				if err != nil {
-					w.error = err.Error()
-					return
-				}
-				w.workdir, w.workdirDisplay = dir, shortenHomePath(dir, w.src)
-				w.providers, w.selectedProvider = sessionProviderChoices(available, getLauncher())
-				w.sessions = g.sessionsOn(w.host)
-				w.stage = wizardProvider
-				g.resetCompletion()
-			})
-		}()
-	case wizardProvider:
-		if w.selectedProvider < 0 || w.selectedProvider >= len(w.providers) {
-			w.error = "No provider is available"
-			return
-		}
-		launcher := w.providers[w.selectedProvider]
-		command := launcherCmd(launcher, "")
-		if launcher == "terminal" {
-			command = fallbackShellCommand
-		}
-		w.sessions = g.sessionsOn(w.host)
-		name := hostPrefix(w.host) + w.nameFor(w.selectedProvider)
-		workdir := w.workdir
-		w.error, w.busy = "", true
-		go func() {
-			err := newSession(name, workdir, command)
-			if err == nil {
-				g.refreshSessions() // so the new row exists when it is selected
-			}
-			g.onUI(func() {
-				if g.dlg.kind != dlgNewSession {
-					return
-				}
-				w := &g.dlg.wizard
-				w.busy = false
-				if err != nil {
-					w.error = err.Error()
-					return
-				}
-				if launcher != "terminal" {
-					setLauncher(launcher)
-				}
-				g.closeDialog()
-				g.filter = ""
-				g.selectSession(name)
-			})
-		}()
+	w.pathInput = append(w.pathInput[:0], d.field.buf...)
+	input := strings.TrimSpace(d.field.String())
+	if input == "" {
+		input = w.defaultDir
 	}
+	host, src, defaultDir := w.host, w.src, w.defaultDir
+	w.error, w.busy = "", true
+	// The machine may be far away: ask it off the UI goroutine.
+	go func() {
+		dir, err := src.ResolveSessionDir(input, defaultDir)
+		name := ""
+		if err == nil {
+			wz := sessionWizard{sessions: g.sessionsOn(host)}
+			name = hostPrefix(host) + wz.shellName()
+			err = newSession(name, dir, fallbackShellCommand)
+		}
+		if err == nil {
+			g.refreshSessions() // so the new row exists when it is selected
+		}
+		g.onUI(func() {
+			if g.dlg.kind != dlgNewSession {
+				return // closed meanwhile
+			}
+			w := &g.dlg.wizard
+			w.busy = false
+			if err != nil {
+				w.error = err.Error()
+				return
+			}
+			g.closeDialog()
+			g.filter = ""
+			g.selectSession(name)
+		})
+	}()
 }
 
 // The settings rows, in the order they are shown, under these headings.
@@ -762,10 +705,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 	danger := false
 	switch d.kind {
 	case dlgNewSession:
-		title, ok, cancel = "New session", "Next", "Cancel"
-		if d.wizard.stage == wizardProvider {
-			ok, cancel = "Start", "Back"
-		}
+		title, ok, cancel = "New session", "Start", "Cancel"
 	case dlgRename:
 		title, ok, cancel = "Rename session", "Rename", "Cancel"
 	case dlgStop:
@@ -825,13 +765,9 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 			contentH += gtx.Dp(34)
 		}
 	case dlgNewSession:
-		if d.wizard.stage == wizardWorkdir {
-			contentH += gtx.Dp(70)
-			if d.wizard.showCompletions {
-				contentH += min(len(d.wizard.completionMatches), 8) * lineH
-			}
-		} else {
-			contentH += gtx.Dp(30) + len(d.wizard.providers)*gtx.Dp(42)
+		contentH += gtx.Dp(70)
+		if d.wizard.showCompletions {
+			contentH += min(len(d.wizard.completionMatches), 8) * lineH
 		}
 	case dlgSettings:
 		contentH += settingsHeight(gtx)
@@ -941,70 +877,17 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 		}
 	case dlgNewSession:
 		wz := &d.wizard
-		if wz.stage == wizardWorkdir {
-			g.drawText(gtx, image.Pt(pad, y), g.th.SmallSize, font.Medium, g.th.TextDim, "Directory · Tab completes", inner)
-			y += gtx.Dp(22)
-			g.drawField(gtx, image.Rect(pad, y, pad+inner, y+gtx.Dp(36)), &d.field, wz.defaultDirDisplay)
-			y += gtx.Dp(48)
-			if wz.showCompletions {
-				for i, label := range directoryCompletionLabels(d.field.String(), wz.completionMatches) {
-					if i == 8 {
-						break
-					}
-					g.drawText(gtx, image.Pt(pad+gtx.Dp(10), y), g.th.SmallSize, font.Normal, g.th.TextFaint, label, inner)
-					y += lineH
+		g.drawText(gtx, image.Pt(pad, y), g.th.SmallSize, font.Medium, g.th.TextDim, "A shell in this folder · Tab completes", inner)
+		y += gtx.Dp(22)
+		g.drawField(gtx, image.Rect(pad, y, pad+inner, y+gtx.Dp(36)), &d.field, wz.defaultDirDisplay)
+		y += gtx.Dp(48)
+		if wz.showCompletions {
+			for i, label := range directoryCompletionLabels(d.field.String(), wz.completionMatches) {
+				if i == 8 {
+					break
 				}
-			}
-		} else {
-			g.drawText(gtx, image.Pt(pad, y), g.th.SmallSize, font.Normal, g.th.TextDim, "in "+wz.workdirDisplay, inner)
-			y += gtx.Dp(30)
-			for i, p := range wz.providers {
-				id := fmt.Sprintf("prov-%d", i)
-				r := image.Rect(pad, y, pad+inner, y+gtx.Dp(38))
-				if d.reveal && i == wz.selectedProvider && maxScroll > 0 {
-					d.scroll += revealDelta(r, view, gtx.Dp(6))
-					d.reveal = false
-					gtx.Execute(op.InvalidateCmd{})
-				}
-				c := g.clickable(id)
-				for {
-					ev, ok := c.Update(gtx)
-					if !ok {
-						break
-					}
-					if ev.NumClicks > 0 {
-						wz.selectedProvider = i
-						if ev.NumClicks == 2 {
-							g.confirmDialog()
-							return
-						}
-					}
-				}
-				selected := i == wz.selectedProvider
-				func() {
-					defer clickAt(gtx, c, r, func(gtx layout.Context) {
-						rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8))
-						switch {
-						case selected:
-							paint.FillShape(gtx.Ops, g.th.Selected, rr.Op(gtx.Ops))
-						case c.Hovered():
-							paint.FillShape(gtx.Ops, g.th.Hover, rr.Op(gtx.Ops))
-						}
-						pointer.CursorPointer.Add(gtx.Ops)
-					}).Pop()
-					label := p
-					if p == "terminal" {
-						label = "Terminal"
-					}
-					col := g.th.TextDim
-					if selected {
-						col = g.th.Text
-					}
-					lw := g.drawTextMid(gtx, image.Pt(gtx.Dp(12), r.Dy()/2), g.th.UISize, font.Medium, col, label, inner/2)
-					wz.sessions = g.sessionsOn(wz.host)
-					g.drawTextMid(gtx, image.Pt(gtx.Dp(24)+lw, r.Dy()/2), g.th.SmallSize, font.Normal, g.th.TextFaint, wz.nameFor(i), inner-lw-gtx.Dp(36))
-				}()
-				y += gtx.Dp(42)
+				g.drawText(gtx, image.Pt(pad+gtx.Dp(10), y), g.th.SmallSize, font.Normal, g.th.TextFaint, label, inner)
+				y += lineH
 			}
 		}
 	case dlgSettings:
@@ -1076,13 +959,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 	case alt != "" && g.clicked(gtx, "dlg-alt"):
 		g.discardRestore()
 	case g.clicked(gtx, "dlg-cancel"):
-		if d.kind == dlgNewSession && d.wizard.stage == wizardProvider {
-			d.wizard.stage = wizardWorkdir
-			d.field.set(string(d.wizard.pathInput))
-			g.resetCompletion()
-		} else {
-			g.closeDialog()
-		}
+		g.closeDialog()
 	}
 }
 

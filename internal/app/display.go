@@ -9,7 +9,7 @@ import (
 
 func sessionActivity(s sessionInfo) (active, known bool) {
 	switch s.Activity {
-	case activityQuiet:
+	case activityQuiet, activityBlocked:
 		return false, true
 	case activityActive:
 		return true, true
@@ -21,6 +21,9 @@ func sessionActivity(s sessionInfo) (active, known bool) {
 // activityMarker resets only the foreground, so a selected row keeps its
 // background after it.
 func activityMarker(s sessionInfo) string {
+	if s.Activity == activityBlocked {
+		return "\033[38;5;167m!\033[39m"
+	}
 	active, known := sessionActivity(s)
 	if !known {
 		return "\033[38;5;240m?\033[39m"

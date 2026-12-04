@@ -20,6 +20,7 @@ type manifestEntry struct {
 	Name    string    `json:"name"`
 	CWD     string    `json:"cwd"`
 	Command string    `json:"command"`
+	Agent   string    `json:"agent,omitempty"` // the agent last seen in the pane's foreground, as its command line
 	Created time.Time `json:"created"`
 }
 
@@ -79,6 +80,27 @@ func manifestRecord(entry manifestEntry) {
 		}
 		return append(entries, entry)
 	})
+}
+
+// manifestSetAgent notes the agent running in a session's pane ("" for none).
+func manifestSetAgent(name, agent string) {
+	_ = updateManifest(func(entries []manifestEntry) []manifestEntry {
+		for i := range entries {
+			if entries[i].Name == name {
+				entries[i].Agent = agent
+			}
+		}
+		return entries
+	})
+}
+
+// restoreCommand is what a restored session runs: the agent last seen in
+// its pane, or the command it was started with, resumed.
+func (e manifestEntry) restoreCommand() string {
+	if e.Agent != "" {
+		return resumeCommand(e.Agent)
+	}
+	return resumeCommand(e.Command)
 }
 
 func manifestForget(names ...string) {
@@ -202,7 +224,7 @@ func restoreSessions(entries []manifestEntry) (restored int, failures []string) 
 				continue
 			}
 		}
-		if err := newSession(e.Name, e.CWD, resumeCommand(e.Command)); err != nil {
+		if err := newSession(e.Name, e.CWD, e.restoreCommand()); err != nil {
 			failures = append(failures, e.Name+": "+err.Error())
 			continue
 		}
@@ -226,7 +248,7 @@ func restoreCmd(args []string) error {
 	}
 	if list {
 		for _, e := range entries {
-			fmt.Printf("%s\t%s\t%s\n", e.Name, e.CWD, resumeCommand(e.Command))
+			fmt.Printf("%s\t%s\t%s\n", e.Name, e.CWD, e.restoreCommand())
 		}
 		return nil
 	}

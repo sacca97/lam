@@ -19,6 +19,7 @@ type sessionInfo struct {
 	CWD      string
 	Unread   bool
 	Activity string    `json:"activity,omitempty"`
+	Agent    string    `json:"agent,omitempty"` // the agent whose state is read from its screen
 	Shell    bool      `json:"shell,omitempty"`
 	Created  time.Time `json:"created,omitempty"`
 	Clients  int       `json:"clients,omitempty"`

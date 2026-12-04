@@ -5,37 +5,18 @@ import (
 	"testing"
 )
 
-func TestSessionWizardProviderScreenHighlightsSelection(t *testing.T) {
-	wizard := sessionWizard{
-		stage:            wizardProvider,
-		workdir:          "/home/me/repo",
-		workdirDisplay:   "~/repo",
-		sessions:         []sessionInfo{{Name: "codex"}},
-		providers:        []string{"claude", "codex", "terminal"},
-		selectedProvider: 1,
-	}
-	lines, row, _ := wizard.screen(nil, 20)
+func TestSessionWizardAsksOnlyForAFolder(t *testing.T) {
+	wizard := sessionWizard{defaultDirDisplay: "~/repo", sessions: []sessionInfo{{Name: "shell"}}}
+	lines, row, col := wizard.screen([]byte("src"), 20)
 	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "Choose how to start (last used highlighted):") || !strings.Contains(joined, "\033[32m  › Codex\033[0m") || !strings.Contains(joined, "Terminal") {
-		t.Fatalf("provider screen does not show the selected provider:\n%s", joined)
+	if !strings.Contains(joined, "Folder [~/repo]: src") || strings.Contains(joined, "Choose how to start") {
+		t.Fatalf("the form is not just the folder:\n%s", joined)
 	}
-	if !strings.Contains(joined, "codex-1 · ~/repo") {
-		t.Fatalf("provider screen does not show the generated name:\n%s", joined)
+	if row != 2 || col != len("Folder [~/repo]: ") {
+		t.Fatalf("cursor at %d,%d", row, col)
 	}
-	if row != -1 {
-		t.Fatalf("provider screen cursor row = %d, want hidden cursor", row)
-	}
-}
-
-func TestSessionProviderChoicesIncludesTerminalAndDefaultsSensibly(t *testing.T) {
-	choices, selected := sessionProviderChoices([]string{"claude", "codex"}, "codex")
-	if selected != 1 || choices[selected] != "codex" || choices[len(choices)-1] != "terminal" {
-		t.Fatalf("choices=%v selected=%d; expected codex selected and terminal offered", choices, selected)
-	}
-
-	choices, selected = sessionProviderChoices(nil, "claude")
-	if len(choices) != 1 || choices[selected] != "terminal" {
-		t.Fatalf("choices=%v selected=%d; want terminal as the only available choice", choices, selected)
+	if got := wizard.shellName(); got != "shell-1" {
+		t.Fatalf("shellName = %q, want shell-1", got)
 	}
 }
 

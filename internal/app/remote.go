@@ -640,7 +640,7 @@ func (b *remoteSessionBackend) cachedDirectory(op string) (string, error) {
 // errUpdatedLocal means this machine was updated and must be started again.
 var errUpdatedLocal = errors.New("lam was updated")
 
-func runSSH(host string, promptMe bool) error {
+func runSSH(host string) error {
 	backend, err := connectOfferingUpdate(host, func() (*sshSessionBackend, error) { return newSSHSessionBackend(host) },
 		func(b *sshSessionBackend) *remoteSessionBackend { return &b.remoteSessionBackend })
 	if errors.Is(err, errUpdatedLocal) {
@@ -656,7 +656,7 @@ func runSSH(host string, promptMe bool) error {
 	if err != nil {
 		return fmt.Errorf("read remote working directory: %w", err)
 	}
-	runIDE(promptMe, launchDir)
+	runIDE(launchDir)
 	return nil
 }
 

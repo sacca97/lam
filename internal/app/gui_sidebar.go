@@ -71,6 +71,8 @@ func (g *guiApp) statusOf(s sessionInfo, now time.Time) (status string, col colo
 		}
 	}
 	switch {
+	case s.Activity == activityBlocked:
+		return "needs you", g.th.Danger, age
 	case s.Unread:
 		return "done", g.th.Unread, age
 	case s.Working():
@@ -233,12 +235,14 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 		}
 	}
 	x := pad + gtx.Dp(4)
-	for _, st := range []sessionPhase{stateWorking, stateUnread, stateIdle} {
+	for _, st := range []sessionPhase{stateBlocked, stateWorking, stateUnread, stateIdle} {
 		if counts[st] == 0 && st != stateWorking {
 			continue
 		}
 		col, textCol := g.th.Idle, g.th.TextFaint
 		switch st {
+		case stateBlocked:
+			col, textCol = g.th.Danger, g.th.TextDim
 		case stateWorking:
 			col, textCol = g.th.Accent, g.th.TextDim
 		case stateUnread:
@@ -485,6 +489,8 @@ func (g *guiApp) layoutStateHead(gtx layout.Context, r guiRow, pad int) layout.D
 	cy := gap + h/2 + gtx.Dp(2)
 	col := g.th.TextFaint
 	switch r.state {
+	case stateBlocked:
+		col = g.th.Danger
 	case stateUnread:
 		col = g.th.Unread
 	case stateWorking:
@@ -777,6 +783,8 @@ func (g *guiApp) statusDot(gtx layout.Context, c image.Point, s sessionInfo, now
 		}.Op(gtx.Ops))
 	}
 	switch {
+	case s.Activity == activityBlocked:
+		circle(r, g.th.Danger)
 	case s.Unread:
 		circle(r, g.th.Unread)
 	case s.Working():

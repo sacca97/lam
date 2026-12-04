@@ -105,3 +105,14 @@ func TestResumeKeepsQuotedFlagValues(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoreResumesTheAgentSeenInThePane(t *testing.T) {
+	shell := manifestEntry{Command: fallbackShellCommand}
+	if got := shell.restoreCommand(); got != fallbackShellCommand {
+		t.Fatalf("a plain shell comes back as %q", got)
+	}
+	shell.Agent = "claude --model opus"
+	if got := shell.restoreCommand(); got != "claude --model opus --continue" {
+		t.Fatalf("the agent in the shell comes back as %q", got)
+	}
+}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -28,9 +29,26 @@ func (h *hostSession) signalOptions() []gh.TerminalOption {
 	return []gh.TerminalOption{
 		gh.WithTitleChanged(func(t *gh.Terminal) {
 			if title, err := t.Title(); err == nil {
+				raw := title
+				h.rawTitle.Store(&raw)
 				title = programTitle(title)
 				h.title.Store(&title)
 			}
+		}),
+		gh.WithProgressReport(func(_ *gh.Terminal, r gh.TerminalProgressReport) {
+			// As the OSC 9 payload herdr's rules read: "4;state[;percent]".
+			state := map[gh.TerminalProgressState]int{
+				gh.TerminalProgressStateRemove:        0,
+				gh.TerminalProgressStateSet:           1,
+				gh.TerminalProgressStateError:         2,
+				gh.TerminalProgressStateIndeterminate: 3,
+				gh.TerminalProgressStatePause:         4,
+			}[r.State]
+			p := fmt.Sprintf("4;%d", state)
+			if r.Progress >= 0 {
+				p += fmt.Sprintf(";%d", r.Progress)
+			}
+			h.progress.Store(&p)
 		}),
 		gh.WithBell(func(*gh.Terminal) {
 			// A shell rings for a failed completion; only an agent rings to

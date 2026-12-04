@@ -56,3 +56,19 @@ func TestSessionShowsTheAgentInFront(t *testing.T) {
 		t.Fatalf("session = command %q shell %v, want the codex agent", s.Command, s.Shell)
 	}
 }
+
+func TestCommandLine(t *testing.T) {
+	for _, c := range []struct {
+		argv []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"/usr/bin/claude", "--continue"}, "claude --continue"},
+		{[]string{"node", "--no-warnings", "/opt/pi/bin/pi.js", "--model", "x y"}, "pi --model 'x y'"},
+		{[]string{"codex", "fix it's bug"}, `codex 'fix it'\''s bug'`},
+	} {
+		if got := commandLine(c.argv); got != c.want {
+			t.Errorf("commandLine(%q) = %q, want %q", c.argv, got, c.want)
+		}
+	}
+}

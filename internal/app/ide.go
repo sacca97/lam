@@ -426,8 +426,8 @@ func (e *embedded) close() {
 	}
 }
 
-func runIDE(promptMe bool, launchDir string) {
-	if err := runIDEWithInitialSession(promptMe, launchDir, ""); err != nil {
+func runIDE(launchDir string) {
+	if err := runIDEWithInitialSession(launchDir, ""); err != nil {
 		fmt.Fprintf(os.Stderr, "Error opening LAM: %v\n", err)
 	}
 }
@@ -440,7 +440,7 @@ func checkInteractiveTerminal() error {
 	return nil
 }
 
-func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) error {
+func runIDEWithInitialSession(launchDir, initialSession string) error {
 	if err := checkInteractiveTerminal(); err != nil {
 		return err
 	}
@@ -1566,25 +1566,11 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		draw()
 	}
 
-	setWizardStage := func(stage wizardStage, value []byte) {
-		wizard.stage = stage
-		textBuf = append(textBuf[:0], value...)
-		wizard.cursor = len(textBuf)
-		wizard.error = ""
-		wizard.completionMatches = nil
-		wizard.lastCompletion = ""
-		wizard.showCompletions = false
-	}
 	beginNewSession := func() {
 		defaultDir := normalizedSessionDir(launchDir, pathSource)
 		wizard = sessionWizard{
-			stage:             wizardWorkdir,
 			defaultDir:        defaultDir,
 			defaultDirDisplay: shortenHomePath(defaultDir, pathSource),
-			promptEnabled:     promptMe,
-		}
-		if promptMe {
-			wizard.stage = wizardPrompt
 		}
 		mode = "new-session"
 		textBuf = nil
@@ -1593,9 +1579,6 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		dirty.Store(true)
 	}
 	completeWorkdir := func() {
-		if wizard.stage != wizardWorkdir {
-			return
-		}
 		currentInput := string(textBuf)
 		if wizard.lastCompletion == currentInput && len(wizard.completionMatches) > 1 {
 			wizard.showCompletions = true
@@ -1638,116 +1621,42 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		wizard.lastCompletion = currentInput
 		wizard.showCompletions = true
 	}
-	backNewSession := func() {
-		switch wizard.stage {
-		case wizardPrompt:
-			mode = ""
-			textBuf = nil
-			wizard = sessionWizard{}
-		case wizardWorkdir:
-			wizard.pathInput = append(wizard.pathInput[:0], textBuf...)
-			if wizard.promptEnabled {
-				setWizardStage(wizardPrompt, []byte(wizard.prompt))
-			} else {
-				mode = ""
-				textBuf = nil
-				wizard = sessionWizard{}
-			}
-		case wizardProvider:
-			setWizardStage(wizardWorkdir, wizard.pathInput)
+	// startNewSession starts a shell in the folder typed in the form.
+	startNewSession := func() {
+		dirInput := strings.TrimSpace(string(textBuf))
+		if dirInput == "" {
+			dirInput = wizard.defaultDir
 		}
-		dirty.Store(true)
-	}
-	advanceNewSession := func() {
-		switch wizard.stage {
-		case wizardPrompt:
-			wizard.prompt = string(textBuf)
-			wizard.pathInput = nil
-			setWizardStage(wizardWorkdir, wizard.pathInput)
-		case wizardWorkdir:
-			wizard.pathInput = append(wizard.pathInput[:0], textBuf...)
-			dirInput := strings.TrimSpace(string(textBuf))
-			if dirInput == "" {
-				dirInput = wizard.defaultDir
-			}
-			dir, err := pathSource.ResolveSessionDir(dirInput, wizard.defaultDir)
-			if err != nil {
-				wizard.error = err.Error()
-				return
-			}
-			wizard.workdir = dir
-			wizard.workdirDisplay = shortenHomePath(dir, pathSource)
-			available, err := availableSessionLaunchers()
-			if err != nil {
-				wizard.error = err.Error()
-				return
-			}
-			wizard.providers, wizard.selectedProvider = sessionProviderChoices(available, getLauncher())
-			wizard.sessions = sessions
-			setWizardStage(wizardProvider, nil)
-		case wizardProvider:
-			if wizard.selectedProvider < 0 || wizard.selectedProvider >= len(wizard.providers) {
-				wizard.error = "No provider is available"
-				return
-			}
-			launcher := wizard.providers[wizard.selectedProvider]
-			command := launcherCmd(launcher, wizard.prompt)
-			if launcher == "terminal" {
-				command = fallbackShellCommand
-			}
-			wizard.sessions = sessions
-			name := wizard.nameFor(wizard.selectedProvider)
-			if err := newSession(name, wizard.workdir, command); err != nil {
-				wizard.error = err.Error()
-				return
-			}
-			if launcher != "terminal" {
-				setLauncher(launcher)
-			}
-			created := name
-			mode = ""
-			textBuf = nil
-			wizard = sessionWizard{}
-			message = ""
-			if remoteMode {
-				pendingNewSession = created
-				refreshSessions()
-			} else {
-				refreshSessions()
-				for i, session := range visibleSessions() {
-					if session.Name == created {
-						selectSession(i)
-						focusSession = true
-					}
-				}
-			}
-		}
-		dirty.Store(true)
-	}
-	handleNewSessionKey := func(key string) {
-		if wizard.stage == wizardProvider {
-			switch key {
-			case "esc":
-				backNewSession()
-			case "up":
-				if len(wizard.providers) > 0 {
-					wizard.selectedProvider = (wizard.selectedProvider + len(wizard.providers) - 1) % len(wizard.providers)
-				}
-			case "down":
-				if len(wizard.providers) > 0 {
-					wizard.selectedProvider = (wizard.selectedProvider + 1) % len(wizard.providers)
-				}
-			case "enter":
-				advanceNewSession()
-			}
-			dirty.Store(true)
+		dir, err := pathSource.ResolveSessionDir(dirInput, wizard.defaultDir)
+		if err != nil {
+			wizard.error = err.Error()
 			return
 		}
+		wizard.sessions = sessions
+		name := wizard.shellName()
+		if err := newSession(name, dir, fallbackShellCommand); err != nil {
+			wizard.error = err.Error()
+			return
+		}
+		mode = ""
+		textBuf = nil
+		wizard = sessionWizard{}
+		message = ""
+		pendingNewSession = name
+		focusSession = true
+		refreshSessions()
+		if !remoteMode {
+			selectByName(name)
+		}
+	}
+	handleNewSessionKey := func(key string) {
 		switch key {
 		case "esc":
-			backNewSession()
+			mode = ""
+			textBuf = nil
+			wizard = sessionWizard{}
 		case "enter":
-			advanceNewSession()
+			startNewSession()
 		case "tab":
 			completeWorkdir()
 		default:

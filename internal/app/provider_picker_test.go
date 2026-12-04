@@ -21,19 +21,6 @@ func TestInstalledLaunchersIncludesOnlySupportedCommandsOnPath(t *testing.T) {
 	}
 }
 
-func TestPreferredLauncherUsesLastUsedWhenAvailable(t *testing.T) {
-	available := []string{"claude", "codex", "pi"}
-	if got := preferredLauncher(available, "codex"); got != "codex" {
-		t.Fatalf("preferredLauncher() = %q, want codex", got)
-	}
-	if got := preferredLauncher(available, "opencode"); got != "claude" {
-		t.Fatalf("preferredLauncher() fallback = %q, want claude", got)
-	}
-	if got := preferredLauncher(nil, "claude"); got != "" {
-		t.Fatalf("preferredLauncher() with no providers = %q, want empty", got)
-	}
-}
-
 func TestRemoteLauncherListOperation(t *testing.T) {
 	binDir := t.TempDir()
 	for _, name := range []string{"pi", "codex", "pig"} {
