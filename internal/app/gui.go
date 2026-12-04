@@ -120,7 +120,8 @@ type guiApp struct {
 	zoomed     bool                 // the selected pane fills the main area
 	probe      *termView            // measures the grid of a pane not attached yet
 	attachFail map[string]time.Time
-	emptyTried bool // a shell was started for an empty machine
+	attaching  map[string]bool // remote panes whose attach is under way
+	emptyTried bool            // a shell was started for an empty machine
 
 	dlg      dialog
 	message  string
@@ -203,6 +204,7 @@ func newGUIState() *guiApp {
 		list:        layout.List{Axis: layout.Vertical},
 		collapsed:   map[string]bool{},
 		attachFail:  map[string]time.Time{},
+		attaching:   map[string]bool{},
 		panes:       map[string]*guiPane{},
 		pending:     map[string]time.Time{},
 		rowClicks:   map[string]*widget.Clickable{},
@@ -585,7 +587,7 @@ func (g *guiApp) selectSession(name string) {
 		g.rowsVer.Add(1)
 	}
 	g.mu.Unlock()
-	rememberSelectedSession(name)
+	rememberSelectedSessionAsync(name)
 	go clearUnread(name)
 }
 

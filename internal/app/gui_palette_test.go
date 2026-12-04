@@ -131,7 +131,14 @@ func TestGUISplitsPanes(t *testing.T) {
 		t.Fatalf("after taking one out: %v", got)
 	}
 	d.frame()
+	// A pane no longer shown stays attached for a while, so going back is
+	// instant; one hidden for long is let go.
+	if g.panes["gui-two"] == nil {
+		t.Fatal("a pane just hidden was let go")
+	}
+	g.panes["gui-two"].lastSeen = time.Now().Add(-hiddenPaneKeep - time.Second)
+	d.frame()
 	if g.panes["gui-two"] != nil {
-		t.Fatal("a pane no longer shown stayed attached")
+		t.Fatal("a pane hidden for long stayed attached")
 	}
 }

@@ -4,6 +4,7 @@ package app
 
 import (
 	"image"
+	"slices"
 	"time"
 
 	"gioui.org/font"
@@ -21,10 +22,19 @@ import (
 
 // guiPane is a session attached for drawing.
 type guiPane struct {
-	p    *embedded
-	view *termView
-	seen bool // drawn this frame
+	p        *embedded
+	view     *termView
+	seen     bool      // drawn this frame
+	lastSeen time.Time // when it was last drawn
 }
+
+// A pane that leaves the screen stays attached for a while, so going back
+// to it is instant: no new connection, no snapshot to wait for. The ones not
+// shown for longest go first once there are too many.
+const (
+	hiddenPaneKeep = 5 * time.Minute
+	maxHiddenPanes = 12
+)
 
 // currentLayout is what the main area shows: the selected session's layout,
 // or the session alone.
@@ -189,7 +199,27 @@ func (g *guiApp) paneFor(s sessionInfo, cols, rows int) *guiPane {
 	if gp != nil {
 		g.dropPane(s.Name)
 	}
+	if s.Host != "" {
+		// Over the network the attach takes a round trip: it runs aside, and
+		// the pane fills in when it is done, so the window never waits.
+		if !g.attaching[s.Name] {
+			g.attaching[s.Name] = true
+			go func() {
+				p, err := startEmbedded(s.Name, cols, rows, g.dirty)
+				g.onUI(func() {
+					delete(g.attaching, s.Name)
+					g.attached(s, p, err)
+				})
+			}()
+		}
+		return nil
+	}
 	p, err := startEmbedded(s.Name, cols, rows, g.dirty)
+	return g.attached(s, p, err)
+}
+
+// attached adopts a pane just attached, or reports why it could not be.
+func (g *guiApp) attached(s sessionInfo, p *embedded, err error) *guiPane {
 	if err != nil {
 		g.attachFail[s.Name] = time.Now()
 		name := s.Name
@@ -197,12 +227,17 @@ func (g *guiApp) paneFor(s sessionInfo, cols, rows int) *guiPane {
 		return nil
 	}
 	delete(g.attachFail, s.Name)
+	if old := g.panes[s.Name]; old != nil {
+		g.dropPane(s.Name)
+	}
 	p.identity = sessionIdentity(s)
 	if s.Shell {
 		p.shell = true
 		p.setWorkingDirectory(s.CWD)
 	}
-	return g.adoptPane(s.Name, p)
+	gp := g.adoptPane(s.Name, p)
+	gp.lastSeen = time.Now()
+	return gp
 }
 
 // adoptPane shows an attached session in a pane of its own.
@@ -248,9 +283,22 @@ func (g *guiApp) layoutPanes(gtx layout.Context, body image.Rectangle) {
 			g.layoutNode(gtx, root, image.Rect(body.Min.X+gap, body.Min.Y+gap, body.Max.X-gap, body.Max.Y-gap))
 		}
 	}
+	now := time.Now()
+	var hidden []string
 	for name, gp := range g.panes {
-		if !gp.seen {
-			g.dropPane(name) // not shown: attached again when it is
+		switch {
+		case gp.seen:
+			gp.lastSeen = now
+		case now.Sub(gp.lastSeen) > hiddenPaneKeep:
+			g.dropPane(name)
+		default:
+			hidden = append(hidden, name)
+		}
+	}
+	if len(hidden) > maxHiddenPanes {
+		slices.SortFunc(hidden, func(a, b string) int { return g.panes[a].lastSeen.Compare(g.panes[b].lastSeen) })
+		for _, name := range hidden[:len(hidden)-maxHiddenPanes] {
+			g.dropPane(name)
 		}
 	}
 }

@@ -380,7 +380,7 @@ func newSSHSessionBackendVia(host string, builtin bool) (*sshSessionBackend, err
 	if err != nil {
 		return nil, err
 	}
-	b := &sshSessionBackend{host: host, remoteSessionBackend: remoteSessionBackend{name: "ssh:" + host, client: client}}
+	b := &sshSessionBackend{host: host, builtin: builtin, remoteSessionBackend: remoteSessionBackend{name: "ssh:" + host, client: client}}
 	b.supervise(func() (*muxClient, error) { return startRemoteRPCVia(host, true, builtin) })
 	return b, nil
 }
@@ -404,13 +404,24 @@ func newSSHSessionBackendKeysFirst(host string) (*sshSessionBackend, error) {
 		b.supervise(func() (*muxClient, error) { return startRemoteRPCVia(host, true, false) })
 		return b, nil
 	}
-	// A host that cannot be reached will not be reachable the second time.
-	for _, down := range []string{"timed out", "Connection refused", "No route to host", "Network is unreachable"} {
-		if strings.Contains(err.Error(), down) {
-			return nil, err
-		}
+	// Your ssh is the one used. Only what it cannot do without asking (a
+	// password, a passphrase, a host it does not know yet) goes to lam's own
+	// client, which can ask in the window; any other failure is ssh's to report.
+	if !sshNeedsAnAnswer(err) {
+		return nil, err
 	}
 	return newSSHSessionBackendVia(host, true)
+}
+
+// sshNeedsAnAnswer is whether ssh, run with BatchMode, failed only because it
+// would have had to ask something.
+func sshNeedsAnAnswer(err error) bool {
+	for _, s := range []string{"Permission denied", "Host key verification failed", "No more authentication methods", "passphrase"} {
+		if strings.Contains(err.Error(), s) {
+			return true
+		}
+	}
+	return false
 }
 
 func remoteToolCommand(args ...string) string {
@@ -427,7 +438,8 @@ func remoteToolCommand(args ...string) string {
 }
 
 type sshSessionBackend struct {
-	host string
+	host    string
+	builtin bool // connected with lam's own client, not the ssh binary
 	remoteSessionBackend
 }
 

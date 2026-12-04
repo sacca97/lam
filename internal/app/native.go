@@ -212,6 +212,7 @@ func (nativeBackend) Create(name, cwd, command string) error {
 	exited := make(chan struct{})
 	go func() { cmd.Wait(); close(exited) }() // reap the host when it exits; it does not depend on us
 	deadline := time.Now().Add(5 * time.Second)
+	wait := 2 * time.Millisecond
 	for time.Now().Before(deadline) {
 		if conn, err := connectSession(name, 200*time.Millisecond); err == nil {
 			conn.Close()
@@ -220,8 +221,9 @@ func (nativeBackend) Create(name, cwd, command string) error {
 		select {
 		case <-exited:
 			return fmt.Errorf("session %q did not start: the host exited", name)
-		case <-time.After(50 * time.Millisecond):
+		case <-time.After(wait):
 		}
+		wait = min(wait*2, 50*time.Millisecond) // a host is up within milliseconds; a slow one is not polled hard
 	}
 	_ = cmd.Process.Kill() // reported as failed, so it must not come up later
 	return fmt.Errorf("session %q did not start", name)

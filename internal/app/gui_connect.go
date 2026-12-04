@@ -335,7 +335,11 @@ func (g *guiApp) switchBackend(b SessionBackend) {
 		if src, ok := b.(sessionDirectorySource); ok {
 			go src.HomeDirectory()
 		}
-		g.say("Connected to %s", strings.TrimPrefix(b.Name(), "ssh:"))
+		if sb, ok := b.(*sshSessionBackend); ok && sb.builtin {
+			g.say("Connected to %s with lam's own SSH client (ssh needed a password or to trust the host)", strings.TrimPrefix(b.Name(), "ssh:"))
+		} else {
+			g.say("Connected to %s", strings.TrimPrefix(b.Name(), "ssh:"))
+		}
 	} else {
 		g.say("Disconnected from %s", oldHost)
 	}

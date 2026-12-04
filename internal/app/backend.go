@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -135,6 +136,39 @@ func rememberSelectedSession(name string) {
 		return
 	}
 	_ = writeFileAtomic(selectedSessionPath(), []byte(name+"\n"), 0600)
+}
+
+// selectedWriter writes the selected session aside from the interface, which
+// must not wait for the disk on every click: the latest name wins.
+var selectedWriter struct {
+	sync.Mutex
+	next    string
+	running bool
+}
+
+func rememberSelectedSessionAsync(name string) {
+	selectedWriter.Lock()
+	selectedWriter.next = name
+	if selectedWriter.running {
+		selectedWriter.Unlock()
+		return
+	}
+	selectedWriter.running = true
+	selectedWriter.Unlock()
+	go func() {
+		for {
+			selectedWriter.Lock()
+			n := selectedWriter.next
+			selectedWriter.next = ""
+			if n == "" {
+				selectedWriter.running = false
+				selectedWriter.Unlock()
+				return
+			}
+			selectedWriter.Unlock()
+			rememberSelectedSession(n)
+		}
+	}()
 }
 
 func selectedSessionPath() string {

@@ -412,13 +412,19 @@ func (g *guiApp) confirmDialog() {
 	case dlgStop:
 		t := d.target
 		g.closeDialog()
-		if err := killSessionIdentity(t); err != nil {
-			g.say("Stop %s: %v", t.Name, err)
-			return
-		}
+		// The pane goes at once; the stop, which lists the sessions to be sure
+		// of which one it is, runs aside.
 		g.forgetPane(t.Name)
-		go clearUnread(t.Name)
-		g.refreshAsync()
+		go func() {
+			err := killSessionIdentity(t)
+			clearUnread(t.Name)
+			g.onUI(func() {
+				if err != nil {
+					g.say("Stop %s: %v", t.Name, err)
+				}
+				g.refreshAsync()
+			})
+		}()
 	case dlgQuitAll:
 		g.closeDialog()
 		if failed := stopAllSessions(g.allSessions()); len(failed) > 0 {

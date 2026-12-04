@@ -174,3 +174,19 @@ func TestValidateSSHHost(t *testing.T) {
 		t.Errorf("host is not separated from ssh options: %v", args)
 	}
 }
+
+// Your ssh is used; only a failure that means it had to ask something goes
+// to lam's own client.
+func TestSSHNeedsAnAnswer(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"me@box: Permission denied (publickey,password).":          true,
+		"Host key verification failed.":                            true,
+		"ssh: connect to host box port 22: Connection refused":     false,
+		"LAM is not installed on this SSH host.":                   false,
+		"ssh: Could not resolve hostname box: Name or service not": false,
+	} {
+		if got := sshNeedsAnAnswer(errors.New(msg)); got != want {
+			t.Errorf("%q: %v, want %v", msg, got, want)
+		}
+	}
+}
