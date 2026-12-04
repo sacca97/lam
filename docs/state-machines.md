@@ -29,6 +29,14 @@ window labels the unread phase "Done" (`Label`); the machine-readable name
 stays `"unread"` (`String`). Agents
 should read `state`.
 
+What marks a session Done (`Unread`, the `/tmp/claude-unread-<name>` marker):
+claude's status hook going from working to waiting (the daemon), and, for any
+program, a desktop notification it sends through its terminal (OSC 9 or 777)
+or, for an agent, the bell (`host_signals.go`; bursts count once per two
+seconds, and a shell's bell, a failed completion, does not count). Selecting
+the session clears it, and so does the window or terminal showing it with the
+focus: a session that finishes while you watch is not Done.
+
 ### Document tab (`doc_state.go`)
 
 `Loading → Ready | Failed`, `Ready | Failed → Loading` (reload), any `→ Closed`

@@ -813,6 +813,7 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 	}
 	awake := newKeepAwake()
 	finishes := newFinishWatcher()
+	var notices noticeWatcher
 	notificationClicks := make(chan string, 4) // sessions whose notification was clicked
 	copyFailures := make(chan string, 1)       // what the background clipboard copy reports; message belongs to this loop
 	windowFocused := true                      // until the terminal reports otherwise
@@ -856,19 +857,31 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		}
 		lastListError = ""
 		next = filteredManagedShells(next)
-		for _, s := range finishes.update(next, time.Now()) {
-			// The session on screen in a focused window needs no notification.
-			if shown, ok := selectedSession(); settings.MuteNotifications || (windowFocused && ok && shown.Name == s.Name) {
-				continue
-			}
-			title, body := finishNotification(s, shortenHomePath(s.CWD, pathSource), backend().Name())
-			name := s.Name
+		notifyOpen := func(name, title, body string) {
 			notify(title, body, func() {
 				select {
 				case notificationClicks <- name:
 				default:
 				}
 			})
+		}
+		// The session on screen in a focused window needs no notification.
+		onScreen := func(name string) bool {
+			shown, ok := selectedSession()
+			return settings.MuteNotifications || (windowFocused && ok && shown.Name == name)
+		}
+		now := time.Now()
+		for _, s := range notices.update(next) {
+			if !onScreen(s.Name) {
+				notifyOpen(s.Name, s.Name, s.Notice)
+			}
+		}
+		for _, s := range finishes.update(next, now) {
+			if onScreen(s.Name) || noticedRecently(s, now) {
+				continue
+			}
+			title, body := finishNotification(s, shortenHomePath(s.CWD, pathSource), backend().Name())
+			notifyOpen(s.Name, title, body)
 		}
 		if remoteMode {
 			// The agents run elsewhere; this machine must stay up to keep the link
@@ -907,6 +920,15 @@ func runIDEWithInitialSession(promptMe bool, launchDir, initialSession string) e
 		}
 		if sessionCursor < 0 && len(sessions) > 0 {
 			focusSession = false
+		}
+		// A session that finished while the person watched it is not Done.
+		if shown, ok := selectedSession(); ok && windowFocused && focusSession && (shown.Unread || (!remoteMode && hasUnread(shown.Name))) {
+			for i := range sessions {
+				if sessions[i].Name == shown.Name {
+					sessions[i].Unread = false
+				}
+			}
+			go clearUnread(shown.Name)
 		}
 		for name, p := range panes {
 			var found *sessionInfo

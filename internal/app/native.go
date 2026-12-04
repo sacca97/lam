@@ -93,7 +93,10 @@ func parseResize(p []byte) (cols, rows int, ok bool) {
 type sessionActivitySnapshot struct {
 	LastOutputAt    time.Time `json:"lastOutputAt,omitempty"`
 	AttachedClients int       `json:"attachedClients,omitempty"`
-	State           string    `json:"state,omitempty"` // "active" or "quiet", judged by the host
+	State           string    `json:"state,omitempty"`    // "active" or "quiet", judged by the host
+	Title           string    `json:"title,omitempty"`    // the program's terminal title
+	Notice          string    `json:"notice,omitempty"`   // its last desktop notification
+	NoticeAt        time.Time `json:"noticeAt,omitempty"` // when it sent it
 }
 
 const activeOutputWindow = 20 * time.Second
@@ -324,7 +327,15 @@ func probeSession(name string) *sessionInfo {
 			AgentStatus:  agentStatus(name, meta.Command, meta.Created),
 		})
 	}
+	shell := isFallbackShellCommand(meta.Command)
+	title := activity.Title
+	if shell {
+		title = "" // a shell's title is its prompt's user@host:dir
+	}
 	return &sessionInfo{
+		Title:    title,
+		Notice:   activity.Notice,
+		NoticeAt: activity.NoticeAt,
 		Name:     name,
 		Identity: fmt.Sprintf("%s\x00%d\x00%d", name, meta.HostPID, meta.Created.UnixNano()),
 		PanePID:  strconv.Itoa(meta.PID),
@@ -332,7 +343,7 @@ func probeSession(name string) *sessionInfo {
 		CWD:      meta.CWD,
 		Unread:   hasUnread(name),
 		Activity: activityState,
-		Shell:    isFallbackShellCommand(meta.Command),
+		Shell:    shell,
 		Created:  meta.Created,
 		Clients:  activity.AttachedClients,
 	}

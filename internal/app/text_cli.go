@@ -24,6 +24,8 @@ type lsEntry struct {
 	Shell    bool   `json:"shell"`
 	PID      string `json:"pid,omitempty"`
 	Clients  int    `json:"clients,omitempty"`
+	Title    string `json:"title,omitempty"`  // what the program says it is doing
+	Notice   string `json:"notice,omitempty"` // the last desktop notification it sent
 }
 
 func lsCmd(args []string) error {
@@ -45,7 +47,7 @@ func writeLs(w io.Writer, sessions []sessionInfo, asJSON bool) error {
 	if asJSON {
 		out := make([]lsEntry, 0, len(sessions))
 		for _, s := range sessions {
-			out = append(out, lsEntry{s.Name, s.CWD, s.Command, s.Activity, s.Phase().String(), s.Unread, s.Shell, s.PanePID, s.Clients})
+			out = append(out, lsEntry{s.Name, s.CWD, s.Command, s.Activity, s.Phase().String(), s.Unread, s.Shell, s.PanePID, s.Clients, s.Title, s.Notice})
 		}
 		return json.NewEncoder(w).Encode(out)
 	}

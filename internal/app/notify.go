@@ -244,3 +244,39 @@ func wsl() bool {
 	_, err := os.Stat("/proc/sys/fs/binfmt_misc/WSLInterop")
 	return err == nil
 }
+
+// noticeWatcher picks out the desktop notifications sessions sent since the
+// previous list. A notice already there when a session is first seen is old.
+type noticeWatcher struct {
+	mu   sync.Mutex
+	seen map[string]time.Time
+}
+
+func (w *noticeWatcher) update(sessions []sessionInfo) (fresh []sessionInfo) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.seen == nil {
+		w.seen = map[string]time.Time{}
+	}
+	alive := make(map[string]bool, len(sessions))
+	for _, s := range sessions {
+		alive[s.Name] = true
+		last, known := w.seen[s.Name]
+		w.seen[s.Name] = s.NoticeAt
+		if known && s.Notice != "" && s.NoticeAt.After(last) {
+			fresh = append(fresh, s)
+		}
+	}
+	for name := range w.seen {
+		if !alive[name] {
+			delete(w.seen, name)
+		}
+	}
+	return fresh
+}
+
+// noticedRecently reports whether s sent a notification lately, which makes
+// lam's own "finished" notification for it a duplicate.
+func noticedRecently(s sessionInfo, now time.Time) bool {
+	return !s.NoticeAt.IsZero() && now.Sub(s.NoticeAt) < 2*time.Minute
+}

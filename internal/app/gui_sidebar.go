@@ -744,6 +744,9 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time)
 	if !byFolder {
 		note = g.fitPath(gtx, s.CWD, s.Host, rest)
 	}
+	if s.Title != "" {
+		note = s.Title // what the agent is doing says more than where
+	}
 	if rest > gtx.Dp(28) {
 		g.drawTextMid(gtx, image.Pt(x+nameW+gtx.Dp(8), cy), g.th.TinySize, font.Normal, g.th.TextFaint, note, rest)
 	}

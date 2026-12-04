@@ -154,6 +154,9 @@ type hostSession struct {
 	rows         int
 	clients      map[*hostClient]struct{}
 	lastOutputAt atomic.Int64
+	title        atomic.Pointer[string]     // the program's terminal title, as programTitle keeps it
+	notice       atomic.Pointer[hostNotice] // the last desktop notification it sent
+	lastBell     atomic.Int64               // unix nanoseconds
 
 	floodTimer *time.Timer // pending snapshot for clients withheld output; guarded by mu
 
@@ -191,13 +194,13 @@ var (
 
 // newHostTerminal creates the emulator that holds a session's screen.
 // writePty receives the terminal's replies to the program's queries.
-func newHostTerminal(cols, rows int, writePty func([]byte)) (*gh.Terminal, error) {
-	term, err := gh.NewTerminal(gh.WithSize(uint16(cols), uint16(rows)),
+func newHostTerminal(cols, rows int, writePty func([]byte), extra ...gh.TerminalOption) (*gh.Terminal, error) {
+	term, err := gh.NewTerminal(append([]gh.TerminalOption{gh.WithSize(uint16(cols), uint16(rows)),
 		gh.WithMaxScrollbackBytes(hostScrollbackBytes),
 		// Measure emoji sequences as one wide glyph, like the terminals that
 		// display them, so the screen's cell widths match the layout.
 		gh.WithModeDefault(gh.ModeGraphemeCluster, true),
-		gh.WithWritePty(func(_ *gh.Terminal, data []byte) { writePty(data) }))
+		gh.WithWritePty(func(_ *gh.Terminal, data []byte) { writePty(data) })}, extra...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +257,7 @@ func runHost(name, cwd, command string) error {
 	// attributes, colors, ...) through this callback; it runs inside VTWrite,
 	// under mu. Every attached client sees the same stream but must not answer
 	// it again, so this is the one place queries are answered.
-	term, err := newHostTerminal(hostDefaultCols, hostDefaultRows, func(data []byte) { h.writeInput(append([]byte(nil), data...)) })
+	term, err := newHostTerminal(hostDefaultCols, hostDefaultRows, func(data []byte) { h.writeInput(append([]byte(nil), data...)) }, h.signalOptions()...)
 	if err != nil {
 		cmd.Process.Kill()
 		ptmx.Close()
@@ -539,6 +542,7 @@ func (h *hostSession) handleConn(conn net.Conn) {
 			h.awake.Touch() // work that prints nothing still keeps the machine up
 		}
 		snapshot.AttachedClients = attachedClients
+		h.signals(&snapshot)
 		activity, _ := json.Marshal(snapshot)
 		writeFrame(conn, frameActivityResp, activity)
 	case frameRename:

@@ -171,6 +171,7 @@ type guiApp struct {
 	pressTag  bool
 	lastPress image.Point // window position of the last pointer press
 	finishes  *finishWatcher
+	notices   noticeWatcher
 	maximized bool
 }
 
@@ -369,21 +370,52 @@ func (g *guiApp) refreshSessions() (changed bool) {
 			}
 		}
 	}
-	for _, s := range g.finishes.update(hideOwnedTerminals(list), time.Now()) {
-		if mute || (focused && s.Name == selected) {
+	if focused && g.clearSeen(selected) {
+		changed = true
+	}
+	now := time.Now()
+	visible := hideOwnedTerminals(list)
+	for _, s := range g.notices.update(visible) {
+		if !mute && !(focused && s.Name == selected) {
+			g.notifyOpen(s.Name, s.Name, s.Notice)
+		}
+	}
+	for _, s := range g.finishes.update(visible, now) {
+		if mute || (focused && s.Name == selected) || noticedRecently(s, now) {
 			continue
 		}
 		title, body := finishNotification(s, shortenHomePath(s.CWD, g.sourceFor(s.Host)), hostOrNative(s.Host))
-		name := s.Name
-		notify(title, body, func() {
-			g.mu.Lock()
-			g.openReq = name
-			g.mu.Unlock()
-			g.win.Perform(system.ActionRaise)
-			g.win.Invalidate()
-		})
+		g.notifyOpen(s.Name, title, body)
 	}
 	return changed
+}
+
+// notifyOpen posts a notification that brings the window up on the session.
+func (g *guiApp) notifyOpen(name, title, body string) {
+	notify(title, body, func() {
+		g.mu.Lock()
+		g.openReq = name
+		g.mu.Unlock()
+		g.win.Perform(system.ActionRaise)
+		g.win.Invalidate()
+	})
+}
+
+// clearSeen drops the Done mark of the session in front of the person: it
+// finished while they watched.
+func (g *guiApp) clearSeen(name string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for i := range g.sessions {
+		if g.sessions[i].Name == name && g.sessions[i].Unread {
+			g.sessions[i].Unread = false
+			g.holdName = name // it stays where it was in the list
+			g.rowsVer.Add(1)
+			go clearUnread(name)
+			return true
+		}
+	}
+	return false
 }
 
 // pollInterval is how long to wait between session list reads: a window nobody
@@ -1223,19 +1255,50 @@ func (g *guiApp) layoutMain(gtx layout.Context) {
 		}
 		g.edgeHandle(gtx, divR.Inset(-gtx.Dp(3)), &g.splitTag, cursor)
 		strip := gtx.Dp(24)
-		label := "Terminal"
-		if g.beside != "" {
-			label = g.beside
-		} else if p := g.terminals[g.selected]; p != nil {
-			if cwd := p.workingDirectory(); cwd != "" {
-				label += " · " + shortenHomePath(cwd, g.sourceFor(hostOfName(g.selected)))
+		termFocused := g.focus == focusTerminal
+		g.mu.Lock()
+		windowFocused := g.windowFocused
+		g.mu.Unlock()
+		if windowFocused && g.dlg.kind == dlgNone {
+			// Two panes show: a line along the top of the one typing goes to.
+			fr := mainR
+			if termFocused {
+				fr = termR
 			}
+			paint.FillShape(gtx.Ops, g.th.Accent, clip.Rect(image.Rect(fr.Min.X, fr.Min.Y, fr.Max.X, fr.Min.Y+max(1, gtx.Dp(2)))).Op())
 		}
 		col := g.th.TextFaint
-		if g.focus == focusTerminal {
+		if termFocused {
 			col = g.th.TextDim
 		}
-		g.drawTextMid(gtx, image.Pt(termR.Min.X+pad, termR.Min.Y+strip/2+gtx.Dp(3)), g.th.SmallSize, font.Medium, col, label, termR.Dx()-2*pad-gtx.Dp(30))
+		lx, ly, room := termR.Min.X+pad, termR.Min.Y+strip/2+gtx.Dp(3), termR.Dx()-2*pad-gtx.Dp(30)
+		if s, ok := g.besideInfo(); ok {
+			// The session beside, like the header: its state, name and what it is doing.
+			_, dot, _ := g.statusOf(s, time.Now())
+			d := gtx.Dp(7)
+			paint.FillShape(gtx.Ops, dot, clip.Ellipse{Min: image.Pt(lx, ly-d/2), Max: image.Pt(lx+d, ly-d/2+d)}.Op(gtx.Ops))
+			lx += d + gtx.Dp(8)
+			nameCol := g.th.TextDim
+			if termFocused {
+				nameCol = g.th.Text
+			}
+			w := g.drawTextMid(gtx, image.Pt(lx, ly), g.th.SmallSize, font.SemiBold, nameCol, s.Name, room-d)
+			note := s.Title
+			if note == "" {
+				note = shortenHomePath(s.CWD, g.sourceFor(s.Host))
+			}
+			if rest := room - d - w - gtx.Dp(10); rest > gtx.Dp(30) {
+				g.drawTextMid(gtx, image.Pt(lx+w+gtx.Dp(10), ly), g.th.TinySize, font.Normal, g.th.TextFaint, note, rest)
+			}
+		} else {
+			label := "Terminal"
+			if p := g.terminals[g.selected]; p != nil {
+				if cwd := p.workingDirectory(); cwd != "" {
+					label += " · " + shortenHomePath(cwd, g.sourceFor(hostOfName(g.selected)))
+				}
+			}
+			g.drawTextMid(gtx, image.Pt(lx, ly), g.th.SmallSize, font.Medium, col, label, room)
+		}
 		closeTip := "Close terminal"
 		if g.beside != "" {
 			closeTip = "Close this pane"
@@ -1260,6 +1323,19 @@ func (g *guiApp) layoutMain(gtx layout.Context) {
 	} else {
 		g.termView.attach(nil)
 	}
+}
+
+// besideInfo is the session shown beside the selected one, if any.
+func (g *guiApp) besideInfo() (sessionInfo, bool) {
+	if g.beside == "" {
+		return sessionInfo{}, false
+	}
+	for _, s := range g.allSessions() {
+		if s.Name == g.beside {
+			return s, true
+		}
+	}
+	return sessionInfo{}, false
 }
 
 func (g *guiApp) drawView(gtx layout.Context, v *termView, r image.Rectangle, focused bool) {
@@ -1495,6 +1571,10 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 			asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
 			g.paintGlyphs(gtx, gl, image.Pt(cr.Min.X+gtx.Dp(20), cy+(asc-desc)/2), col)
 		}
+		tx = cr.Max.X + gtx.Dp(12)
+	}
+	if s.Title != "" && tx < x-gtx.Dp(60) { // what the agent says it is doing
+		g.drawTextMid(gtx, image.Pt(tx, cy), g.th.TinySize, font.Normal, g.th.TextDim, s.Title, x-tx-gtx.Dp(20))
 	}
 }
 

@@ -22,7 +22,10 @@ type sessionInfo struct {
 	Shell    bool      `json:"shell,omitempty"`
 	Created  time.Time `json:"created,omitempty"`
 	Clients  int       `json:"clients,omitempty"`
-	Host     string    `json:"-"` // the remote machine it runs on; empty for this one
+	Title    string    `json:"title,omitempty"`    // what the program says it is doing (its terminal title)
+	Notice   string    `json:"notice,omitempty"`   // the last desktop notification it sent
+	NoticeAt time.Time `json:"noticeAt,omitempty"` // when
+	Host     string    `json:"-"`                  // the remote machine it runs on; empty for this one
 }
 
 // SessionBackend is the process-persistence layer LAM sits on. The native
