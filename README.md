@@ -130,9 +130,10 @@ Set `LAM_FOCUS_CHORD=off` to pass both focus shortcuts to the session, or set it
 
 ## Sessions
 
-LAM runs a small host process for each session. It starts the command in a PTY, keeps terminal
-screen state and scrollback, and exposes a local Unix socket for the interface. Sessions remain
-available after LAM exits and can be reattached:
+One `lam server` per machine owns every session, as herdr's server does. For each session it
+starts the command in a PTY, keeps the screen and scrollback, and exposes a local Unix socket for
+the interface. The first session starts the server, and it exits a minute after the last one ends.
+Sessions remain available after LAM exits and can be reattached:
 
 ```sh
 lam attach <session>
@@ -141,6 +142,14 @@ lam attach <session>
 While attached, `Ctrl+Space` or `Ctrl+\` detaches and leaves the session running. A session
 ends when its command exits or you stop it from LAM. A red `●` marks an agent session that has
 finished since you last attached.
+
+A newer lam takes the server over without restarting anything. That happens when you update, or
+when you open a newer lam's window, terminal interface or `lam ssh`. The old server stops between
+two reads and passes every PTY, socket and attached window to the new one over a Unix socket
+(`SCM_RIGHTS`), along with each screen and its scrollback, then exits. The programs in the
+sessions never notice. Open panes redraw and stay attached, and output printed meanwhile waits
+in the PTY. If the handover fails, the old server keeps every session. Sessions started by a lam from before the server run in a
+process of their own and keep working until they end.
 
 When an agent finishes something it worked on for at least 15 seconds, LAM shows a desktop
 notification through the system's own mechanism: Notification Center on macOS (`osascript`),

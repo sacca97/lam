@@ -1,0 +1,314 @@
+package app
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// newerLam is a copy of the test lam that looks newer than LAM_BIN, as an
+// installed upgrade does.
+func newerLam(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(os.Getenv("LAM_BIN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "lam")
+	if err := os.WriteFile(bin, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(bin, later, later); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func waitFor(t *testing.T, what string, timeout time.Duration, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// readUntil reads frames from an attached stream until the screen so far
+// contains want.
+func readUntil(t *testing.T, conn net.Conn, want string) {
+	t.Helper()
+	var seen bytes.Buffer
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	defer conn.SetReadDeadline(time.Time{})
+	for {
+		typ, payload, err := readFrame(conn)
+		if err != nil {
+			t.Fatalf("waiting for %q: %v; saw %q", want, err, seen.String())
+		}
+		if typ == frameOutput || typ == frameSnapshot {
+			seen.Write(payload)
+		}
+		if strings.Contains(seen.String(), want) {
+			return
+		}
+	}
+}
+
+func serverPID(t *testing.T) int {
+	t.Helper()
+	hello, err := askServerHello(time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hello.PID
+}
+
+// Every session runs in the one server, not in a process of its own.
+func TestServerHostsEverySession(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	b := nativeBackend{}
+	for _, name := range []string{"one", "two"} {
+		if err := b.Create(name, t.TempDir(), "sleep 60"); err != nil {
+			t.Fatal(err)
+		}
+		defer killAndWait(t, b, name)
+	}
+	pid := serverPID(t)
+	for _, name := range []string{"one", "two"} {
+		meta, err := readSessionMeta(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if meta.HostPID != pid {
+			t.Errorf("%s is hosted by %d, not the server %d", name, meta.HostPID, pid)
+		}
+	}
+	if sessions, _ := b.List(); len(sessions) != 2 {
+		t.Errorf("listed %d sessions, want 2", len(sessions))
+	}
+}
+
+// A newer lam takes the server over: the program in a session keeps
+// running, an attached client stays connected and gets the screen again, and
+// the scrollback comes along.
+func TestServerTakeoverKeepsSessions(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	b := nativeBackend{}
+	if err := b.Create("keep", t.TempDir(), "cat"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, b, "keep")
+	before, _ := readSessionMeta("keep")
+	oldServer := serverPID(t)
+
+	stream, err := b.OpenAttachStream("keep", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := stream.(net.Conn)
+	defer conn.Close()
+	for i := 0; i < 40; i++ {
+		_ = writeFrame(conn, frameInput, []byte("line-before-"+strconv.Itoa(i)+"\r"))
+	}
+	readUntil(t, conn, "line-before-39")
+
+	t.Setenv("LAM_BIN", newerLam(t))
+	if err := ensureServer(); err != nil {
+		t.Fatal(err)
+	}
+	newServer := serverPID(t)
+	if newServer == oldServer {
+		log, _ := os.ReadFile(eventLogPath())
+		t.Log(string(log))
+		t.Fatal("the newer lam did not take the server over")
+	}
+	waitFor(t, "the old server to exit", 5*time.Second, func() bool { return syscall.Kill(oldServer, 0) == syscall.ESRCH })
+
+	after, err := readSessionMeta("keep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.PID != before.PID || after.HostPID != newServer || !after.Created.Equal(before.Created) {
+		t.Fatalf("session after takeover: %+v, before: %+v", after, before)
+	}
+	if syscall.Kill(before.PID, 0) != nil {
+		t.Fatal("the session's program did not survive")
+	}
+	_ = writeFrame(conn, frameInput, []byte("line-after\r"))
+	readUntil(t, conn, "line-after")
+	hist, err := b.History("keep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(hist, "line-before-0\n") || !strings.Contains(hist, "line-after") {
+		t.Errorf("history after takeover lost lines:\n%s", hist)
+	}
+
+	// A new session goes to the new server too.
+	if err := b.Create("fresh", t.TempDir(), "sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, b, "fresh")
+	if meta, _ := readSessionMeta("fresh"); meta.HostPID != newServer {
+		t.Errorf("new session hosted by %d, want %d", meta.HostPID, newServer)
+	}
+	// Stopping works through the new server, which reaps nothing itself.
+	killAndWait(t, b, "keep")
+	waitFor(t, "the program to end", 3*time.Second, func() bool { return !processAlive(before.PID) })
+}
+
+// Output a program prints while the server changes hands is all kept, in
+// order.
+func TestServerTakeoverLosesNoOutput(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	b := nativeBackend{}
+	if err := b.Create("count", t.TempDir(), "i=0; while [ $i -lt 3000 ]; do i=$((i+1)); echo n$i; [ $((i % 5)) = 0 ] && sleep 0.002; done; sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, b, "count")
+	t.Setenv("LAM_BIN", newerLam(t))
+	waitFor(t, "the count to start", 5*time.Second, func() bool {
+		hist, _ := b.History("count")
+		return strings.Contains(hist, "n50\n")
+	})
+	if err := ensureServer(); err != nil {
+		t.Fatal(err)
+	}
+	if hist, _ := b.History("count"); strings.Contains(hist, "n3000\n") {
+		t.Fatal("the count ended before the takeover; make it longer")
+	}
+	var hist string
+	waitFor(t, "the count to finish", 10*time.Second, func() bool {
+		hist, _ = b.History("count")
+		return strings.Contains(hist, "n3000\n")
+	})
+	want := 1
+	for _, m := range regexp.MustCompile(`(?m)^n(\d+)$`).FindAllStringSubmatch(hist, -1) {
+		n, _ := strconv.Atoi(m[1])
+		if want == 1 {
+			want = n // the scrollback may have dropped the start
+		}
+		if n != want {
+			t.Fatalf("line n%d where n%d was expected", n, want)
+		}
+		want++
+	}
+}
+
+// A server left with no sessions exits, and removes its socket.
+func TestServerExitsWhenIdle(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	b := nativeBackend{}
+	if err := b.Create("brief", t.TempDir(), "sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	pid := serverPID(t)
+	killAndWait(t, b, "brief")
+	waitFor(t, "the idle server to exit", 6*time.Second, func() bool { return syscall.Kill(pid, 0) == syscall.ESRCH })
+	if _, err := os.Stat(serverSocket()); !os.IsNotExist(err) {
+		t.Errorf("server socket left behind: %v", err)
+	}
+}
+
+// A client frame cut short keeps its start for whoever reads on.
+func TestFrameReaderKeepsAPartialFrame(t *testing.T) {
+	var full bytes.Buffer
+	_ = writeFrame(&full, frameInput, []byte("hello"))
+	_ = writeFrame(&full, frameInput, []byte("world"))
+	data := full.Bytes()
+	r := &frameReader{r: io.LimitReader(bytes.NewReader(data), int64(len(data)-3))}
+	if typ, p, err := r.next(); err != nil || typ != frameInput || string(p) != "hello" {
+		t.Fatalf("first frame: %d %q %v", typ, p, err)
+	}
+	if _, _, err := r.next(); err == nil {
+		t.Fatal("a cut frame was returned")
+	}
+	r2 := &frameReader{r: bytes.NewReader(data[len(data)-3:]), buf: r.buf}
+	if typ, p, err := r2.next(); err != nil || typ != frameInput || string(p) != "world" {
+		t.Fatalf("resumed frame: %d %q %v", typ, p, err)
+	}
+}
+
+// A takeover that fails leaves the old server serving every session, with
+// its attached clients, as before.
+func TestServerKeepsSessionsWhenTakeoverFails(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	if err := ensurePrivateDir(socketDir()); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := claimServerSocket()
+	if err != nil || ln == nil {
+		t.Fatalf("claim: %v", err)
+	}
+	s := &lamServer{ln: ln, sessions: map[*hostSession]struct{}{}, done: make(chan struct{})}
+	go s.acceptLoop()
+	defer func() {
+		s.mu.Lock()
+		s.stopping = true
+		s.exitLocked()
+		s.mu.Unlock()
+	}()
+	if err := s.create(serverCreateRequest{Name: "stay", CWD: t.TempDir(), Command: "cat"}); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, nativeBackend{}, "stay")
+	stream, err := nativeBackend{}.OpenAttachStream("stay", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := stream.(net.Conn)
+	defer conn.Close()
+	_ = writeFrame(conn, frameInput, []byte("first\r"))
+	readUntil(t, conn, "first")
+
+	// A new server that takes everything, then refuses it.
+	c, err := net.Dial("unix", serverSocket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc := c.(*net.UnixConn)
+	_ = writeFrame(uc, frameServerHandoff, nil)
+	typ, payload, err := readFrame(uc)
+	if err != nil || typ != frameServerState {
+		t.Fatalf("state: %d %v", typ, err)
+	}
+	var st handoffState
+	if err := json.Unmarshal(payload, &st); err != nil || st.Error != "" || len(st.Sessions) != 1 {
+		t.Fatalf("state %+v: %v", st, err)
+	}
+	fds, err := receiveFDs(uc, st.FDs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fd := range fds {
+		syscall.Close(fd)
+	}
+	_ = writeFrame(uc, frameServerAck, []byte("no thanks"))
+	uc.Close()
+
+	waitFor(t, "the old server to take its sessions back", 5*time.Second, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return !s.handing && len(s.sessions) == 1
+	})
+	_ = writeFrame(conn, frameInput, []byte("second\r"))
+	readUntil(t, conn, "second")
+	if hist, _ := (nativeBackend{}).History("stay"); !strings.Contains(hist, "first") {
+		t.Errorf("history lost after a failed takeover:\n%s", hist)
+	}
+	if err := s.create(serverCreateRequest{Name: "after", CWD: t.TempDir(), Command: "sleep 60"}); err != nil {
+		t.Errorf("no new sessions after a failed takeover: %v", err)
+	}
+	killAndWait(t, nativeBackend{}, "after")
+}

@@ -335,13 +335,16 @@ func updateCmd(args []string) error {
 	if msg := restartDaemonAfterUpdate(); msg != "" {
 		fmt.Println(msg)
 	}
-	fmt.Println("Sessions keep running; restart open lam windows to use the new version.")
+	fmt.Println("Sessions keep running, now under the new version; restart open lam windows to use it there too.")
 	return nil
 }
 
-// restartDaemonAfterUpdate points the background daemon at the new executable.
-// It returns what to tell the person, or "" when there is no daemon service.
+// restartDaemonAfterUpdate points the background daemon at the new executable,
+// and has the new lam take the session server over (nothing in the sessions
+// restarts). It returns what to tell the person, or "" when there is no daemon
+// service.
 func restartDaemonAfterUpdate() string {
+	upgradeServerIfOlder()
 	if !daemonServiceInstalled() {
 		return ""
 	}

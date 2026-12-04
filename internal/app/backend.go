@@ -198,9 +198,12 @@ func killSessionIdentity(target sessionInfo) error {
 }
 
 // envWithout returns the environment minus the given variable names.
-func envWithout(names ...string) []string {
+func envWithout(names ...string) []string { return envFilter(os.Environ(), names...) }
+
+// envFilter returns env minus the given variable names.
+func envFilter(env []string, names ...string) []string {
 	var out []string
-	for _, kv := range os.Environ() {
+	for _, kv := range env {
 		skip := false
 		for _, n := range names {
 			if strings.HasPrefix(kv, n+"=") {

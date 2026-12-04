@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -55,6 +56,18 @@ func Run() {
 				os.Exit(2)
 			}
 			if err := runHost(os.Args[2], os.Args[3], os.Args[4]); err != nil {
+				fmt.Fprintf(os.Stderr, "  Error: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		case "server":
+			// Internal: the process that owns every session (see server.go).
+			takeover := len(os.Args) == 3 && os.Args[2] == "--takeover"
+			if len(os.Args) > 3 || len(os.Args) == 3 && !takeover {
+				fmt.Fprintln(os.Stderr, "usage: lam server [--takeover]")
+				os.Exit(2)
+			}
+			if err := runServer(takeover); err != nil && !errors.Is(err, errServerCurrent) {
 				fmt.Fprintf(os.Stderr, "  Error: %v\n", err)
 				os.Exit(1)
 			}
@@ -135,6 +148,7 @@ func Run() {
 				fmt.Fprintln(os.Stderr, "usage: lam remote [--stdio] (run by `lam ssh` on the remote host)")
 				os.Exit(2)
 			}
+			go upgradeServerIfOlder() // a newer lam takes the session server over
 			if err := serveRemote(os.Stdin, os.Stdout); err != nil {
 				fmt.Fprintf(os.Stderr, "remote: %v\n", err)
 				os.Exit(1)

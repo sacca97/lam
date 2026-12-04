@@ -17,11 +17,19 @@ func foregroundPID(ptmx *os.File) int {
 	if ptmx == nil {
 		return 0
 	}
-	pgid, err := unix.IoctlGetInt(int(ptmx.Fd()), unix.TIOCGPGRP)
-	if err != nil || pgid <= 0 {
+	// Through SyscallConn: Fd would put the pty in blocking mode, and a
+	// blocking pty's reader cannot be stopped for a handoff.
+	raw, err := ptmx.SyscallConn()
+	if err != nil {
 		return 0
 	}
-	return pgid
+	pgid := 0
+	_ = raw.Control(func(fd uintptr) {
+		if n, err := unix.IoctlGetInt(int(fd), unix.TIOCGPGRP); err == nil {
+			pgid = n
+		}
+	})
+	return max(pgid, 0)
 }
 
 // interpreters run a program named by their first argument: `node .../bin/pi`

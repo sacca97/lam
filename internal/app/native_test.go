@@ -40,6 +40,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Setenv("LAM_BIN", bin)
+	os.Setenv("LAM_SERVER_IDLE", "2s") // every test's socket folder gets a server of its own
 	// Keep tests away from the real state and sockets: they create and stop
 	// sessions, which would otherwise show up in the user's own event log and
 	// restore list.
@@ -378,13 +379,10 @@ func shortTempDir(t *testing.T) string {
 // last writes to the state directory land before the test removes it.
 func killAndWait(t *testing.T, b nativeBackend, name string) {
 	t.Helper()
-	meta, err := readSessionMeta(name)
 	_ = b.Kill(name)
-	if err != nil || meta.HostPID <= 0 {
-		return
-	}
+	// The host removes the metadata after its last write elsewhere.
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if syscall.Kill(meta.HostPID, 0) == syscall.ESRCH {
+		if _, err := os.Stat(sessionMetaFile(name)); os.IsNotExist(err) {
 			return
 		}
 	}

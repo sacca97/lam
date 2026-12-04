@@ -427,6 +427,7 @@ func (e *embedded) close() {
 }
 
 func runIDE(launchDir string) {
+	go upgradeServerIfOlder() // a newer lam takes the session server over
 	if err := runIDEWithInitialSession(launchDir, ""); err != nil {
 		fmt.Fprintf(os.Stderr, "Error opening LAM: %v\n", err)
 	}

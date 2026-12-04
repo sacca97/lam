@@ -7,8 +7,11 @@ package app
 // keeps running after LAM exits. It exits when the command exits or is killed.
 
 import (
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -22,6 +25,7 @@ import (
 
 	"github.com/creack/pty"
 	gh "go.mitchellh.com/libghostty"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -69,6 +73,13 @@ type hostClient struct {
 	done    chan struct{}
 	once    sync.Once
 
+	// For a handoff: pause stops the writer after the frame it is writing,
+	// and writerDone is closed once it has stopped.
+	pause      chan struct{}
+	writerDone chan struct{}
+	reader     *frameReader // set under the session's mu
+	stopped    atomic.Bool  // its reader stopped for a handoff
+
 	// Guarded by the session's mu.
 	rateStart time.Time // start of the current flood-measuring interval
 	rateBytes int       // output offered to the client in it
@@ -110,8 +121,11 @@ func (c *hostClient) close() {
 // writeLoop is the only writer on the client connection, so a slow client
 // stalls only its own queue.
 func (c *hostClient) writeLoop() {
+	defer close(c.writerDone)
 	for {
 		select {
+		case <-c.pause:
+			return
 		case f := <-c.out:
 			c.pending.Add(-frameSize(f))
 			if err := writeFrame(c.conn, f.typ, f.payload); err != nil {
@@ -122,6 +136,14 @@ func (c *hostClient) writeLoop() {
 			return
 		}
 	}
+}
+
+func newHostClient(conn net.Conn) *hostClient {
+	if uc, ok := conn.(*net.UnixConn); ok {
+		_ = uc.SetWriteBuffer(hostSendBuffer)
+	}
+	return &hostClient{conn: conn, out: make(chan hostFrame, hostOutQueue), done: make(chan struct{}),
+		pause: make(chan struct{}), writerDone: make(chan struct{})}
 }
 
 type hostSession struct {
@@ -142,8 +164,17 @@ type hostSession struct {
 	inMu        sync.Mutex // guards inBuf and inWake
 	inBuf       []byte
 	inWake      bool
-	cmd         *exec.Cmd
+	pid         int // the session command, also its process group
 	ln          net.Listener
+
+	// Set when the session is being handed to a new server: its loops stop
+	// without closing anything, and run returns without cleaning up.
+	frozen   atomic.Bool
+	state    atomic.Int32  // hostLive, hostEnding or hostHanded
+	handed   chan struct{} // closed once the session belongs to another server
+	inFrozen bool          // guarded by inMu: input is kept, not written
+	// readers is every attached client's frame reader, for its unread bytes.
+	readers sync.WaitGroup
 
 	// mu guards the emulator, the pty size and the client set. Pty output is
 	// written to the emulator and broadcast under it, so a client's snapshot
@@ -176,10 +207,14 @@ func (h *hostSession) setReason(reason string) {
 	h.reason.CompareAndSwap(nil, reason)
 }
 
-// hostEnv is the environment for the session command. TMUX is dropped because
-// it would point at a server that is not the session's.
-func hostEnv() []string {
-	env := envWithout("TMUX", "TMUX_PANE", "TERM", "COLORTERM", "PI_CLIPBOARD_OSC52")
+// hostEnv is the environment for the session command: base, the environment
+// of the lam that asked for the session (this process's when nil). TMUX is
+// dropped because it would point at a server that is not the session's.
+func hostEnv(base []string) []string {
+	if base == nil {
+		base = os.Environ()
+	}
+	env := envFilter(base, "TMUX", "TMUX_PANE", "TERM", "COLORTERM", "PI_CLIPBOARD_OSC52")
 	// Pi sends a copy to the terminal (OSC 52) only when it sees an SSH
 	// session or this variable, which it documents for multiplexers. The
 	// window or terminal that shows the session may be on another machine, and
@@ -224,7 +259,9 @@ func paneCommand(command string) string {
 	return command
 }
 
-// runHost is the body of `lam host`. It blocks until the session ends.
+// runHost is the body of `lam host`, the one-process-per-session host that
+// sessions ran under before the server (server.go). It is kept for a server
+// that cannot start, and blocks until the session ends.
 func runHost(name, cwd, command string) error {
 	// A host is a short pipeline (pty, emulator, a few clients). On a many-core
 	// machine the default of one P per core only adds idle threads hunting for
@@ -232,54 +269,77 @@ func runHost(name, cwd, command string) error {
 	if os.Getenv("GOMAXPROCS") == "" {
 		runtime.GOMAXPROCS(2)
 	}
-	if err := validSessionName(name); err != nil {
+	h, err := startHostSession(name, cwd, command, nil)
+	if err != nil {
 		return err
 	}
+	// A plain SIGTERM or SIGINT to the host takes the same path as a Kill
+	// request. A hangup does not: the host has no terminal, so a SIGHUP means a
+	// login session or terminal somewhere went away, which must not end a
+	// session that is meant to outlive them.
+	sigs := make(chan os.Signal, 4)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	go func() {
+		for sig := range sigs {
+			if sig == syscall.SIGHUP {
+				logEvent("host %s ignored SIGHUP", h.currentName())
+				continue
+			}
+			h.stopBySignal(sig)
+			return
+		}
+	}()
+	h.run()
+	return nil
+}
+
+// stopBySignal ends the session because its host was told to stop: it stays
+// in the restore list.
+func (h *hostSession) stopBySignal(sig os.Signal) {
+	h.setReason("signal " + sig.String())
+	h.signaled.Store(true)
+	h.kill()
+}
+
+// startHostSession starts a session in this process: its command on a pty,
+// the emulator, and its socket. run then serves it until it ends.
+func startHostSession(name, cwd, command string, env []string) (*hostSession, error) {
+	if err := validSessionName(name); err != nil {
+		return nil, err
+	}
 	if err := ensurePrivateDir(socketDir()); err != nil {
-		return err
+		return nil, err
 	}
 	sock := sessionSocket(name)
 	ln, err := claimSessionSocket(name, sock)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	cmd := exec.Command("sh", "-c", paneCommand(command))
 	cmd.Dir = cwd
-	cmd.Env = hostEnv()
+	cmd.Env = hostEnv(env)
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: hostDefaultRows, Cols: hostDefaultCols})
+	if err == nil {
+		ptmx, err = pollablePTY(ptmx)
+		if err != nil {
+			cmd.Process.Kill()
+		}
+	}
 	if err != nil {
 		ln.Close()
 		os.Remove(sock)
-		return err
+		return nil, err
 	}
 
-	h := &hostSession{
-		awake:   newKeepAwake(),
-		name:    name,
-		ptmx:    ptmx,
-		cmd:     cmd,
-		ln:      ln,
-		cols:    hostDefaultCols,
-		rows:    hostDefaultRows,
-		clients: make(map[*hostClient]struct{}),
-		exited:  make(chan struct{}),
-		ptyDone: make(chan struct{}),
-	}
-	h.awake.still = func() bool { return h.activitySnapshot().State == activityActive }
-	// The terminal answers the program's queries (cursor position, device
-	// attributes, colors, ...) through this callback; it runs inside VTWrite,
-	// under mu. Every attached client sees the same stream but must not answer
-	// it again, so this is the one place queries are answered.
-	term, err := newHostTerminal(hostDefaultCols, hostDefaultRows, func(data []byte) { h.writeInput(append([]byte(nil), data...)) }, h.signalOptions()...)
-	if err != nil {
+	h := newHostSessionState(name, ptmx, cmd.Process.Pid, ln, hostDefaultCols, hostDefaultRows)
+	if err := h.openTerminal(""); err != nil {
 		cmd.Process.Kill()
 		ptmx.Close()
 		ln.Close()
 		os.Remove(sock)
-		return err
+		return nil, err
 	}
-	h.term = term
 
 	// Metadata goes last: List only trusts a session once it is listening.
 	if cwd == "" {
@@ -298,70 +358,124 @@ func runHost(name, cwd, command string) error {
 		cmd.Process.Kill()
 		ptmx.Close()
 		os.Remove(sock)
-		return err
+		h.closeTerminal()
+		return nil, err
 	}
 	h.meta = meta
 	h.cpu.pid = meta.PID
 	manifestRecord(manifestEntry{Name: name, CWD: cwd, Command: command, Created: meta.Created})
 
-	// A plain SIGTERM or SIGINT to the host takes the same path as a Kill
-	// request. A hangup does not: the host has no terminal, so a SIGHUP means a
-	// login session or terminal somewhere went away, which must not end a
-	// session that is meant to outlive them.
-	sigs := make(chan os.Signal, 4)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
-	go func() {
-		for sig := range sigs {
-			if sig == syscall.SIGHUP {
-				logEvent("host %s ignored SIGHUP", h.currentName())
-				continue
-			}
-			h.setReason("signal " + sig.String())
-			h.signaled.Store(true)
-			h.kill()
-			return
-		}
-	}()
-
-	go h.readPty()
-	go h.watchPane()
 	go func() {
 		waitErr := cmd.Wait()
 		h.setReason(fmt.Sprintf("command exited (%v)", describeExit(cmd, waitErr)))
 		close(h.exited)
 	}()
-	go h.acceptLoop()
+	h.startLoops()
+	return h, nil
+}
 
-	<-h.exited
+func newHostSessionState(name string, ptmx *os.File, pid int, ln net.Listener, cols, rows int) *hostSession {
+	h := &hostSession{
+		awake:   newKeepAwake(),
+		name:    name,
+		ptmx:    ptmx,
+		pid:     pid,
+		ln:      ln,
+		cols:    cols,
+		rows:    rows,
+		clients: make(map[*hostClient]struct{}),
+		exited:  make(chan struct{}),
+		ptyDone: make(chan struct{}),
+		handed:  make(chan struct{}),
+	}
+	h.awake.still = func() bool { return h.activitySnapshot().State == activityActive }
+	return h
+}
+
+// openTerminal creates the emulator, with screen, if given, written to it
+// first: what a server handing the session over saw.
+func (h *hostSession) openTerminal(screen string) error {
+	// The terminal answers the program's queries (cursor position, device
+	// attributes, colors, ...) through this callback; it runs inside VTWrite,
+	// under mu. Every attached client sees the same stream but must not answer
+	// it again, so this is the one place queries are answered.
+	answer := func(data []byte) { h.writeInput(append([]byte(nil), data...)) }
+	if screen != "" {
+		answer = func([]byte) {} // the old screen asks nothing a program waits on
+	}
+	var live atomic.Bool
+	term, err := newHostTerminal(h.cols, h.rows, func(data []byte) {
+		if live.Load() {
+			h.writeInput(append([]byte(nil), data...))
+		} else {
+			answer(data)
+		}
+	}, h.signalOptions()...)
+	if err != nil {
+		return err
+	}
+	if screen != "" {
+		term.VTWrite([]byte(screen))
+	}
+	live.Store(true)
+	h.term = term
+	return nil
+}
+
+func (h *hostSession) closeTerminal() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.termClosed && h.term != nil {
+		h.termClosed = true
+		h.term.Close()
+	}
+}
+
+func (h *hostSession) startLoops() {
+	go h.readPty()
+	go h.watchPane()
+	go h.acceptLoop()
+}
+
+// run serves the session until its command exits, then cleans up. It returns
+// early, touching nothing, if the session is handed to another server.
+func (h *hostSession) run() {
+	select {
+	case <-h.exited:
+	case <-h.handed:
+		return
+	}
+	if !h.state.CompareAndSwap(hostLive, hostEnding) {
+		return // handed over as it ended: the next server cleans up
+	}
 	select { // let the output reader drain what the command wrote before exiting
 	case <-h.ptyDone:
 	case <-time.After(time.Second):
 	}
 	h.renameMu.Lock()
 	h.closing = true
-	_ = ln.Close()
-	removeSessionFiles(h.name)
 	reason, _ := h.reason.Load().(string)
 	logEvent("host %s ended: %s", h.name, reason)
 	if !h.signaled.Load() {
 		manifestForget(h.name)
 	}
+	if ul, ok := h.ln.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false) // the socket is removed below, with the metadata first
+	}
+	_ = h.ln.Close()
+	removeSessionFiles(h.name)
 	h.renameMu.Unlock()
 	h.mu.Lock()
 	for cl := range h.clients {
 		cl.close()
 	}
 	h.mu.Unlock()
-	ptmx.Close()
+	h.ptmx.Close()
 	select { // the reader stops once the pty is closed; free the emulator after it
 	case <-h.ptyDone:
 	case <-time.After(2 * time.Second):
 	}
-	h.mu.Lock()
-	h.termClosed = true
-	term.Close()
-	h.mu.Unlock()
-	return nil
+	h.closeTerminal()
 }
 
 // claimSessionSocket listens on the session's socket before its command
@@ -398,6 +512,8 @@ func writeSessionMeta(meta sessionMeta) error {
 func (h *hostSession) readPty() {
 	defer close(h.ptyDone)
 	buf := make([]byte, 32*1024)
+	// A deadline only stops the reader for a handoff; the output it has not
+	// read stays in the pty for the next server.
 	for {
 		n, err := h.ptmx.Read(buf)
 		if n > 0 {
@@ -515,7 +631,10 @@ func (h *hostSession) acceptLoop() {
 	for {
 		conn, err := h.ln.Accept()
 		if err != nil {
-			return
+			if h.frozen.Load() || !isTimeout(err) {
+				return
+			}
+			continue
 		}
 		go h.handleConn(conn)
 	}
@@ -532,7 +651,9 @@ func (h *hostSession) handleConn(conn net.Conn) {
 	}
 	switch typ {
 	case frameResize:
-		h.attach(conn, payload)
+		if h.attach(conn, payload) {
+			return // handed over with the session, still open
+		}
 	case frameInput:
 		h.writeInput(payload)
 	case frameKill:
@@ -624,26 +745,41 @@ func moveSessionMarkers(oldName, newName string) {
 }
 
 // attach registers a client and streams the screen to it. It returns when the
-// client disconnects or the session ends.
-func (h *hostSession) attach(conn net.Conn, resize []byte) {
+// client disconnects or the session ends, or reports true when the session is
+// handed to another server with the client still connected.
+func (h *hostSession) attach(conn net.Conn, resize []byte) bool {
 	conn.SetDeadline(time.Time{})
-	if uc, ok := conn.(*net.UnixConn); ok {
-		_ = uc.SetWriteBuffer(hostSendBuffer)
-	}
-	cl := &hostClient{conn: conn, out: make(chan hostFrame, hostOutQueue), done: make(chan struct{})}
-
+	cl := newHostClient(conn)
 	h.mu.Lock()
 	if cols, rows, ok := parseResize(resize); ok {
 		h.resizeLocked(cols, rows)
 	}
+	return h.serveClient(cl, &frameReader{r: conn})
+}
+
+// serveClient sends the client the screen, then everything after it, and
+// reads its input. h.mu is held on entry and released.
+func (h *hostSession) serveClient(cl *hostClient, fr *frameReader) bool {
+	if h.frozen.Load() { // too late: the client reconnects to the next server
+		h.mu.Unlock()
+		cl.close()
+		return false
+	}
 	cl.send(hostFrame{typ: frameSnapshot, payload: []byte(h.snapshotLocked())})
 	h.clients[cl] = struct{}{}
+	cl.reader = fr
+	h.readers.Add(1)
 	h.mu.Unlock()
 
 	go cl.writeLoop()
 	for {
-		typ, payload, err := readFrame(conn)
+		typ, payload, err := fr.next()
 		if err != nil {
+			if h.frozen.Load() && isTimeout(err) {
+				cl.stopped.Store(true)
+				h.readers.Done() // the bytes it has not used yet go with it
+				return true
+			}
 			break
 		}
 		switch typ {
@@ -663,7 +799,44 @@ func (h *hostSession) attach(conn net.Conn, resize []byte) {
 	h.mu.Lock()
 	delete(h.clients, cl)
 	h.mu.Unlock()
+	h.readers.Done()
 	cl.close()
+	return false
+}
+
+// frameReader reads frames and keeps the bytes of one it has not finished, so
+// a connection handed to another server mid-frame loses nothing.
+type frameReader struct {
+	r   io.Reader
+	buf []byte
+}
+
+func (f *frameReader) next() (byte, []byte, error) {
+	var tmp [32 << 10]byte
+	for {
+		if len(f.buf) >= 5 {
+			n := binary.BigEndian.Uint32(f.buf[1:5])
+			if n > maxFramePayload {
+				return 0, nil, fmt.Errorf("frame too large: %d bytes", n)
+			}
+			if len(f.buf) >= 5+int(n) {
+				typ := f.buf[0]
+				payload := append([]byte(nil), f.buf[5:5+n]...)
+				f.buf = f.buf[5+n:]
+				return typ, payload, nil
+			}
+		}
+		n, err := f.r.Read(tmp[:])
+		f.buf = append(f.buf, tmp[:n]...)
+		if err != nil {
+			return 0, nil, err
+		}
+	}
+}
+
+func isTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout() || errors.Is(err, os.ErrDeadlineExceeded)
 }
 
 // resizeLocked resizes the pty and the emulator. h.mu must be held.
@@ -676,7 +849,7 @@ func (h *hostSession) resizeLocked(cols, rows int) {
 		return
 	}
 	h.term.Resize(uint16(cols), uint16(rows), 8, 16)
-	pty.Setsize(h.ptmx, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
+	setPTYSize(h.ptmx, cols, rows)
 }
 
 // kill terminates the session's process group: SIGHUP and SIGTERM, then
@@ -685,7 +858,7 @@ func (h *hostSession) resizeLocked(cols, rows int) {
 // two seconds. Once the command exits, runHost cleans up and returns.
 func (h *hostSession) kill() {
 	h.killOnce.Do(func() {
-		pgid := h.cmd.Process.Pid
+		pgid := h.pid
 		syscall.Kill(-pgid, syscall.SIGHUP)
 		syscall.Kill(-pgid, syscall.SIGTERM)
 		go func() {
@@ -855,6 +1028,10 @@ func (h *hostSession) drainInput() {
 		h.inMu.Lock()
 		data := h.inBuf
 		h.inBuf = nil
+		if h.inFrozen {
+			h.inBuf = data // goes with the session to the next server
+			data = nil
+		}
 		if len(data) == 0 {
 			h.inWake = false
 			h.inMu.Unlock()
@@ -868,6 +1045,35 @@ func (h *hostSession) drainInput() {
 			return
 		}
 	}
+}
+
+// pollablePTY replaces the pty creack/pty returns, which its size call has
+// put in blocking mode, with a non-blocking one Go's poller serves: a read
+// on it waits without holding a thread, and a deadline stops it, which a
+// handoff needs.
+func pollablePTY(f *os.File) (*os.File, error) {
+	fd, err := dupFD(f)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	f.Close()
+	if err := unix.SetNonblock(fd, true); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), "/dev/ptmx"), nil
+}
+
+// setPTYSize sets the pty's window size without making it blocking.
+func setPTYSize(f *os.File, cols, rows int) {
+	raw, err := f.SyscallConn()
+	if err != nil {
+		return
+	}
+	_ = raw.Control(func(fd uintptr) {
+		_ = unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, &unix.Winsize{Row: uint16(rows), Col: uint16(cols)})
+	})
 }
 
 // ensurePrivateDir creates dir for this user only. A directory that exists must

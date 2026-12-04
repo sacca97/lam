@@ -185,8 +185,8 @@ type nativeBackend struct{}
 
 func (nativeBackend) Name() string { return "native" }
 
-// Create starts a host process for the session and waits until it accepts
-// connections. The host is detached (setsid), so it outlives lam.
+// Create asks the lam server (server.go) for the session, starting the
+// server if none runs. The server is detached (setsid), so it outlives lam.
 func (nativeBackend) Create(name, cwd, command string) error {
 	if err := validSessionName(name); err != nil {
 		return err
@@ -200,6 +200,20 @@ func (nativeBackend) Create(name, cwd, command string) error {
 			return fmt.Errorf("directory %q does not exist", cwd)
 		}
 	}
+	if cwd == "" {
+		cwd, _ = startDirectory() // the server's own folder is not this lam's
+	}
+	err := serverCreate(name, cwd, command)
+	if !errors.Is(err, errNoServer) {
+		return err
+	}
+	logEvent("no lam server, hosting %s on its own: %v", name, err)
+	return createHostProcess(name, cwd, command)
+}
+
+// createHostProcess starts a host process of its own for the session, as lam
+// did before the server, and waits until it accepts connections.
+func createHostProcess(name, cwd, command string) error {
 	self, err := selfBinary()
 	if err != nil {
 		return err
@@ -345,7 +359,7 @@ func probeSession(name string) *sessionInfo {
 		Notice:   activity.Notice,
 		NoticeAt: activity.NoticeAt,
 		Name:     name,
-		Identity: fmt.Sprintf("%s\x00%d\x00%d", name, meta.HostPID, meta.Created.UnixNano()),
+		Identity: fmt.Sprintf("%s\x00%d\x00%d", name, meta.PID, meta.Created.UnixNano()), // not the host's: a new server takes sessions over
 		PanePID:  strconv.Itoa(meta.PID),
 		Command:  command,
 		CWD:      meta.CWD,
