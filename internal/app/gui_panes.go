@@ -87,8 +87,7 @@ func (g *guiApp) splitPane(dir splitDir) {
 				same = append(same, sessionInfo{Name: shortName(o.Name)})
 			}
 		}
-		name := hostPrefix(s.Host) + launcherSessionName("terminal", same)
-		err := newSession(name, cwd, fallbackShellCommand)
+		name, err := newShellSession(hostPrefix(s.Host), same, cwd)
 		g.onUI(func() {
 			if err != nil {
 				g.say("Split: %v", err)

@@ -943,8 +943,8 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 			return
 		}
 		emptyShellStarted = true
-		name := launcherSessionName("terminal", sessions)
-		if err := newSession(name, launchDir, fallbackShellCommand); err != nil {
+		name, err := newShellSession("", sessions, launchDir)
+		if err != nil {
 			message = fmt.Sprintf("Start shell: %v", err)
 			return
 		}
@@ -1068,8 +1068,8 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 		if cwd == "" {
 			cwd = launchDir
 		}
-		name := launcherSessionName("terminal", sessions)
-		if err := newSession(name, cwd, fallbackShellCommand); err != nil {
+		name, err := newShellSession("", sessions, cwd)
+		if err != nil {
 			message = fmt.Sprintf("Split: %v", err)
 			dirty.Store(true)
 			return
@@ -1639,9 +1639,8 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 			wizard.error = err.Error()
 			return
 		}
-		wizard.sessions = sessions
-		name := wizard.shellName()
-		if err := newSession(name, dir, fallbackShellCommand); err != nil {
+		name, err := newShellSession("", sessions, dir)
+		if err != nil {
 			wizard.error = err.Error()
 			return
 		}

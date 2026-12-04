@@ -635,8 +635,7 @@ func (g *guiApp) ensureShell() {
 	g.emptyTried = true
 	dir := g.launchDir
 	go func() {
-		name := launcherSessionName("terminal", nil)
-		err := newSession(name, dir, fallbackShellCommand)
+		name, err := newShellSession("", g.sessionsOn(""), dir)
 		g.onUI(func() {
 			if err != nil {
 				g.say("Start shell: %v", err)

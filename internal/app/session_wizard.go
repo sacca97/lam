@@ -13,7 +13,6 @@ import (
 type sessionWizard struct {
 	host              string                 // the remote machine the session is for; empty for this one
 	src               sessionDirectorySource // where its folders are browsed; nil means the default
-	sessions          []sessionInfo          // existing sessions, which the generated name must not collide with
 	defaultDir        string
 	defaultDirDisplay string
 	pathInput         []byte
@@ -57,11 +56,6 @@ func (w sessionWizard) screen(input []byte, maxRows int) (lines []string, cursor
 		cursorRow = -1
 	}
 	return capWizardLines(lines, maxRows), cursorRow, cursorCol
-}
-
-// shellName is the name a new shell session gets.
-func (w sessionWizard) shellName() string {
-	return launcherSessionName("terminal", w.sessions)
 }
 
 func capWizardLines(lines []string, maxRows int) []string {

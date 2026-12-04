@@ -484,9 +484,7 @@ func (g *guiApp) advanceNewSession() {
 		dir, err := src.ResolveSessionDir(input, defaultDir)
 		name := ""
 		if err == nil {
-			wz := sessionWizard{sessions: g.sessionsOn(host)}
-			name = hostPrefix(host) + wz.shellName()
-			err = newSession(name, dir, fallbackShellCommand)
+			name, err = newShellSession(hostPrefix(host), g.sessionsOn(host), dir)
 		}
 		if err == nil {
 			g.refreshSessions() // so the new row exists when it is selected

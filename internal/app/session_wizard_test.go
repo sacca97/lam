@@ -6,7 +6,7 @@ import (
 )
 
 func TestSessionWizardAsksOnlyForAFolder(t *testing.T) {
-	wizard := sessionWizard{defaultDirDisplay: "~/repo", sessions: []sessionInfo{{Name: "shell"}}}
+	wizard := sessionWizard{defaultDirDisplay: "~/repo"}
 	lines, row, col := wizard.screen([]byte("src"), 20)
 	joined := strings.Join(lines, "\n")
 	if !strings.Contains(joined, "Folder [~/repo]: src") || strings.Contains(joined, "Choose how to start") {
@@ -14,9 +14,6 @@ func TestSessionWizardAsksOnlyForAFolder(t *testing.T) {
 	}
 	if row != 2 || col != len("Folder [~/repo]: ") {
 		t.Fatalf("cursor at %d,%d", row, col)
-	}
-	if got := wizard.shellName(); got != "shell-1" {
-		t.Fatalf("shellName = %q, want shell-1", got)
 	}
 }
 

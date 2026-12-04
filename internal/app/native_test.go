@@ -389,3 +389,22 @@ func killAndWait(t *testing.T, b nativeBackend, name string) {
 		}
 	}
 }
+
+// A new shell whose name is taken by a session the list did not show yet
+// takes the next name instead of failing.
+func TestNewShellSessionPassesOverATakenName(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	b := nativeBackend{}
+	if err := b.Create("shell", t.TempDir(), "sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, b, "shell")
+	name, err := newShellSession("", nil, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, b, name)
+	if name != "shell-1" {
+		t.Fatalf("name = %q, want shell-1", name)
+	}
+}
