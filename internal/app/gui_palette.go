@@ -48,7 +48,6 @@ func (g *guiApp) paletteAll() []paletteItem {
 		add("Go to "+name, where, func() { g.selectSession(name); g.setFocus(focusMain) })
 	}
 	add("New session", mod+"N", g.openNewSession)
-	add("Open a document", mod+"D", g.openDocumentDialog)
 	if g.remote.Load() {
 		_, host := g.mb.Remote()
 		add("Disconnect from "+host, "", g.openConnect)

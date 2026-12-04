@@ -3,17 +3,12 @@
 package app
 
 import (
-	"path"
-	"regexp"
+	"os/exec"
 	"strings"
 )
 
 // Ctrl+click (⌘+click on a Mac) on a web address in a terminal opens the
-// browser, and on a markdown or PDF path the document viewer, from the machine
-// the session runs on. With the key held, the link under the pointer is
-// underlined.
-
-var pathLineSuffix = regexp.MustCompile(`:\d+(:\d+)?$`)
+// browser. With the key held, the link under the pointer is underlined.
 
 // termLink is a link found in a row: what it names and the columns it covers.
 type termLink struct {
@@ -31,26 +26,22 @@ func isWebLink(tok string) bool {
 	return false
 }
 
-// linkAt is the link under column x of a terminal row, one string per column
-// (empty for blank cells): a web address, or a markdown or PDF path with the
-// punctuation a sentence puts around it taken off.
+// linkAt is the web address under column x of a terminal row, one string per
+// column (empty for blank cells), without the punctuation a sentence puts
+// after it.
 func linkAt(cols []string, x int) (termLink, bool) {
 	if x < 0 || x >= len(cols) {
 		return termLink{}, false
 	}
-	// The word around x, up to a blank and, in the strict form, brackets and
-	// quotes too. An address may hold brackets, a path in a sentence is
-	// usually wrapped in them.
-	word := func(strict bool) (lo, hi int, ok bool) {
+	// The word around x, up to a blank or a quote. An address may hold
+	// brackets.
+	word := func() (lo, hi int, ok bool) {
 		blank := func(i int) bool {
 			c := cols[i]
 			if c == "\x00" {
 				return false
 			}
-			if c == "" || strings.TrimSpace(c) == "" || strings.ContainsAny(c, "\"'<>|`") {
-				return true
-			}
-			return strict && strings.ContainsAny(c, "()[]{}")
+			return c == "" || strings.TrimSpace(c) == "" || strings.ContainsAny(c, "\"'<>|`")
 		}
 		if blank(x) {
 			return 0, 0, false
@@ -67,7 +58,7 @@ func linkAt(cols []string, x int) (termLink, bool) {
 	text := func(lo, hi int) string {
 		return strings.ReplaceAll(strings.Join(cols[lo:hi+1], ""), "\x00", "")
 	}
-	if lo, hi, ok := word(false); ok && isWebLink(text(lo, hi)) {
+	if lo, hi, ok := word(); ok && isWebLink(text(lo, hi)) {
 		for hi > lo && (strings.ContainsAny(cols[hi], ".,;:!?") || cols[hi] == ")" && strings.Count(text(lo, hi), ")") > strings.Count(text(lo, hi), "(") ||
 			cols[hi] == "]" && strings.Count(text(lo, hi), "]") > strings.Count(text(lo, hi), "[")) {
 			hi--
@@ -77,24 +68,7 @@ func linkAt(cols []string, x int) (termLink, bool) {
 		}
 		return termLink{}, false
 	}
-	lo, hi, ok := word(true)
-	if !ok {
-		return termLink{}, false
-	}
-	for hi > lo && strings.ContainsAny(cols[hi], ".,;:!?") {
-		hi--
-	}
-	if x > hi {
-		return termLink{}, false
-	}
-	tok := text(lo, hi)
-	tok = strings.TrimPrefix(tok, "@") // Claude Code's @file mentions
-	tok = strings.TrimPrefix(tok, "file://")
-	tok = pathLineSuffix.ReplaceAllString(tok, "")
-	if tok == "" || documentKind(tok) == docNone {
-		return termLink{}, false
-	}
-	return termLink{tok, lo, hi}, true
+	return termLink{}, false
 }
 
 // rowColumns is the text of a laid-out row, one entry per column.
@@ -118,60 +92,22 @@ func (v *termView) linkAtCell(cell, row int) (termLink, bool) {
 	return linkAt(rowColumns(&v.lines[row+1]), cell)
 }
 
-// openTerminalLink opens what was clicked in a terminal: a web address in the
-// browser, a path in the viewer. Relative paths start in the session's folder
-// and the file is read where the session runs.
+// openTerminalLink opens a clicked web address in the browser.
 func (g *guiApp) openTerminalLink(tok string) bool {
 	if isWebLink(tok) {
 		openInBrowser(tok)
 		return true
 	}
-	s, ok := g.selectedInfo()
-	if !ok {
-		return false
+	return false
+}
+
+func openInBrowser(dest string) {
+	name := "xdg-open"
+	if guiMac {
+		name = "open"
 	}
-	home := ""
-	if tok == "~" || strings.HasPrefix(tok, "~/") {
-		src := g.sourceFor(s.Host)
-		if src == nil {
-			return false
-		}
-		var err error
-		if home, err = src.HomeDirectory(); err != nil || home == "" {
-			g.say("Cannot find the home folder on that machine")
-			return true
-		}
+	cmd := exec.Command(name, dest)
+	if cmd.Start() == nil {
+		go cmd.Wait()
 	}
-	if home != "" || strings.HasPrefix(tok, "/") {
-		g.openDocument(s.Host, absoluteDocPath(tok, s.CWD, home))
-		return true
-	}
-	// A relative path is not always relative to the folder the session started
-	// in (an agent names a file in a subfolder, or from where it has moved to):
-	// look for it, off the UI goroutine, as the machine may be far away.
-	src := g.documentSourceFor(s.Host)
-	if src == nil {
-		g.openDocument(s.Host, absoluteDocPath(tok, s.CWD, ""))
-		return true
-	}
-	host, recorded, name := s.Host, s.CWD, s.Name
-	g.say("Looking for %s…", path.Base(tok))
-	go func() {
-		var bases []string
-		if live, err := sessionProcessWorkingDirectory(name); err == nil && live != "" {
-			bases = append(bases, live)
-		}
-		if recorded != "" && (len(bases) == 0 || bases[0] != recorded) {
-			bases = append(bases, recorded)
-		}
-		found, ok := findDocument(src, bases, tok)
-		g.onUI(func() {
-			if !ok {
-				g.say("Cannot find %s in %s or below it", tok, shortenHomePath(recorded, g.sourceFor(host)))
-				return
-			}
-			g.openDocument(host, found)
-		})
-	}()
-	return true
 }

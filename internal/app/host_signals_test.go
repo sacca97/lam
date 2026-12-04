@@ -9,11 +9,11 @@ import (
 
 func TestProgramTitle(t *testing.T) {
 	for in, want := range map[string]string{
-		"✳ Fix the login bug":    "Fix the login bug",
+		"✳ Fix the login bug":   "Fix the login bug",
 		"⠂ Run\tthe\x1b tests ": "Run the tests",
-		"Claude Code":            "",
-		"✳ Claude Code":          "",
-		"":                       "",
+		"Claude Code":           "",
+		"✳ Claude Code":         "",
+		"":                      "",
 	} {
 		if got := programTitle(in); got != want {
 			t.Errorf("programTitle(%q) = %q, want %q", in, got, want)

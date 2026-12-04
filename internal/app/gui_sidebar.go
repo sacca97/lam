@@ -987,28 +987,6 @@ func iconPencil(gtx layout.Context, c image.Point, r float32, col color.NRGBA) {
 	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: w}.Op())
 }
 
-// iconDocument is a page with a folded corner and two lines of text.
-func iconDocument(gtx layout.Context, c image.Point, r float32, col color.NRGBA) {
-	x, y := float32(c.X), float32(c.Y)
-	w := float32(math.Max(1.3, float64(r)/6))
-	var p clip.Path
-	p.Begin(gtx.Ops)
-	p.MoveTo(f32.Pt(x-r*0.6, y-r*0.9))
-	p.LineTo(f32.Pt(x+r*0.15, y-r*0.9))
-	p.LineTo(f32.Pt(x+r*0.6, y-r*0.45))
-	p.LineTo(f32.Pt(x+r*0.6, y+r*0.9))
-	p.LineTo(f32.Pt(x-r*0.6, y+r*0.9))
-	p.Close()
-	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: w}.Op())
-	for _, dy := range []float32{0.1, 0.5} {
-		var l clip.Path
-		l.Begin(gtx.Ops)
-		l.MoveTo(f32.Pt(x-r*0.3, y+r*dy))
-		l.LineTo(f32.Pt(x+r*0.3, y+r*dy))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: l.End(), Width: w}.Op())
-	}
-}
-
 // iconSidebar is a window with its left strip marked off.
 func iconSidebar(gtx layout.Context, c image.Point, r float32, col color.NRGBA) {
 	x, y := float32(c.X), float32(c.Y)

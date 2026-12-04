@@ -27,7 +27,7 @@ func (g *guiApp) layoutEmptyMain(gtx layout.Context, r image.Rectangle) {
 	centre(font.Normal, "Start an agent or a shell, or connect to another machine.", true, gtx.Dp(44))
 
 	type starter struct{ id, label string }
-	starters := []starter{{"main-new", "New session"}, {"main-doc", "Open a document"}, {"main-connect", "Connect to a host"}}
+	starters := []starter{{"main-new", "New session"}, {"main-connect", "Connect to a host"}}
 	total, gap := 0, gtx.Dp(10)
 	widths := make([]int, len(starters))
 	for i, s := range starters {
@@ -44,9 +44,6 @@ func (g *guiApp) layoutEmptyMain(gtx layout.Context, r image.Rectangle) {
 	if g.clicked(gtx, "main-new") {
 		g.openNewSession()
 	}
-	if g.clicked(gtx, "main-doc") {
-		g.openDocumentDialog()
-	}
 	if g.clicked(gtx, "main-connect") {
 		g.openConnect()
 	}
@@ -56,7 +53,7 @@ func (g *guiApp) layoutEmptyMain(gtx layout.Context, r image.Rectangle) {
 		mod = "⌘"
 	}
 	col := cx - gtx.Dp(150)
-	for _, h := range [][2]string{{mod + "N", "New session"}, {mod + "K", "Command palette"}, {mod + "D", "Open a document"}, {mod + "O", "Connect to a host"}, {"F1", "All shortcuts"}} {
+	for _, h := range [][2]string{{mod + "N", "New session"}, {mod + "K", "Command palette"}, {mod + "O", "Connect to a host"}, {"F1", "All shortcuts"}} {
 		g.drawText(gtx, image.Pt(col, y), g.th.SmallSize, font.Medium, g.th.TextDim, h[0], gtx.Dp(130))
 		g.drawText(gtx, image.Pt(col+gtx.Dp(140), y), g.th.SmallSize, font.Normal, g.th.TextFaint, h[1], gtx.Dp(200))
 		y += gtx.Dp(24)

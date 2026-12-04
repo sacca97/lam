@@ -18,7 +18,7 @@ import (
 type guiTheme struct {
 	Name                                                   string      // the key in guiThemes, as saved in the settings
 	Title                                                  string      // what Settings shows
-	Dark                                                   bool        // light text on a dark ground: the document page and the macOS title bar follow it
+	Dark                                                   bool        // light text on a dark ground: the macOS title bar follows it
 	Scrim                                                  color.NRGBA // what dims the window behind a dialog
 	Shadow                                                 float32     // strength of drop shadows, 1 on dark
 	Bg, Sidebar, Surface, Selected, Hover, Divider, Border color.NRGBA

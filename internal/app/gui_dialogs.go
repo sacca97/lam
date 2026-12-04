@@ -43,7 +43,6 @@ const (
 	dlgAsk
 	dlgUpdate
 	dlgForget
-	dlgOpenDoc
 	dlgPalette
 )
 
@@ -59,11 +58,10 @@ type dialog struct {
 	scroll   int  // pixels the content of a tall dialog is scrolled up
 	reveal   bool // bring the settings row into view
 	scrim    bool
-	cardTag  bool       // the card takes presses, so only the scrim around it dismisses
-	busy     bool       // connecting
-	remember bool       // keep the password in the keychain
-	ask      *sshAsk    // the SSH client's question
-	pick     *docPicker // the file browser of the open-document dialog
+	cardTag  bool    // the card takes presses, so only the scrim around it dismisses
+	busy     bool    // connecting
+	remember bool    // keep the password in the keychain
+	ask      *sshAsk // the SSH client's question
 }
 
 // textField is a one-line editor using the TUI's editing helpers.
@@ -208,59 +206,6 @@ func (g *guiApp) sessionsOn(host string) []sessionInfo {
 	return out
 }
 
-// openDocumentDialog asks for a markdown or PDF file on the machine of the
-// session being looked at, starting in its home folder.
-func (g *guiApp) openDocumentDialog() {
-	host := ""
-	if s, ok := g.selectedInfo(); ok {
-		host = s.Host
-	}
-	src := g.sourceFor(host)
-	start := g.homeOf(host)
-	if start == "" {
-		if dir, err := src.WorkingDirectory(); err == nil {
-			start = dir
-		}
-	}
-	g.dlg = dialog{kind: dlgOpenDoc, target: sessionInfo{Host: host, CWD: start}, pick: &docPicker{host: host, base: start, sel: -1}}
-	g.dlg.field.set(dirField(start, src))
-	g.dlg.pick.hist = []string{g.dlg.field.String()}
-	g.pickRefresh()
-}
-
-// dirField is a folder as the field shows it: the path with a closing slash,
-// which "/" already has.
-func dirField(dir string, src sessionDirectorySource) string {
-	if shown := shortenHomePath(dir, src); shown != "/" {
-		return shown + "/"
-	}
-	return "/"
-}
-
-// completeDocument completes the path in the open-document dialog on Tab.
-func (g *guiApp) completeDocument() {
-	d := &g.dlg
-	completer, ok := g.documentSourceFor(d.target.Host).(documentCompleter)
-	if !ok {
-		return
-	}
-	input := d.field.String()
-	matches, err := completer.CompleteDocumentPath(input, d.target.CWD)
-	if err != nil {
-		d.err = err.Error()
-		return
-	}
-	switch len(matches) {
-	case 0:
-	case 1:
-		d.field.set(matches[0])
-	default:
-		d.field.set(commonDirectoryPrefix(matches))
-		names := directoryCompletionLabels(input, matches)
-		d.err = strings.Join(names[:min(len(names), 8)], "   ")
-	}
-}
-
 func (g *guiApp) openRename(s sessionInfo) {
 	g.dlg = dialog{kind: dlgRename, target: s}
 	g.dlg.field.set(shortName(s.Name))
@@ -288,13 +233,12 @@ func (g *guiApp) closeDialog() {
 
 func (g *guiApp) dialogText(s string) {
 	switch g.dlg.kind {
-	case dlgRename, dlgConnect, dlgOpenDoc:
+	case dlgRename, dlgConnect:
 		if g.dlg.busy {
 			return
 		}
 		g.dlg.field.insert(s)
 		g.dlg.err = ""
-		g.pickEdited()
 	case dlgPalette:
 		g.dlg.field.insert(s)
 		g.dlg.row, g.dlg.scroll = 0, 0
@@ -356,20 +300,15 @@ func (g *guiApp) dialogKey(gtx layout.Context, ev key.Event) {
 		}
 	case dlgPalette:
 		g.paletteKey(ev)
-	case dlgRename, dlgConnect, dlgOpenDoc:
+	case dlgRename, dlgConnect:
 		switch {
 		case esc:
 			g.closeDialog()
-		case d.kind == dlgOpenDoc && g.pickKey(ev):
 		case enter:
 			g.confirmDialog()
 		case d.busy:
-		case ev.Name == key.NameTab && d.kind == dlgOpenDoc:
-			g.completeDocument()
-			g.pickEdited()
 		case d.field.key(ev):
 			d.err = ""
-			g.pickEdited()
 		}
 	case dlgAsk:
 		switch {
@@ -471,24 +410,6 @@ func (g *guiApp) confirmDialog() {
 	case dlgForget:
 		vaultForgetAll()
 		g.closeDialog()
-	case dlgOpenDoc:
-		src := g.sourceFor(d.target.Host)
-		home, herr := src.HomeDirectory()
-		if in := strings.TrimSpace(d.field.String()); (herr != nil || home == "") && (in == "~" || strings.HasPrefix(in, "~/")) {
-			d.err = "Cannot find the home folder on that machine"
-			return
-		}
-		p := absoluteDocPath(d.field.String(), d.target.CWD, home)
-		if documentKind(p) == docNone {
-			if strings.HasSuffix(strings.TrimSpace(d.field.String()), "/") || d.field.String() == "" {
-				return // a folder: the list shows it
-			}
-			d.err = "Not a markdown or PDF file"
-			return
-		}
-		host := d.target.Host
-		g.closeDialog()
-		g.openDocument(host, p)
 	case dlgRename:
 		newName := strings.TrimSpace(d.field.String())
 		if err := validSessionName(newName); err != nil {
@@ -810,15 +731,13 @@ func guiShortcuts() [][2]string {
 			{"⌘↑/↓, ⌘⇧[ / ]", "Previous/next session"},
 			{"⌘F", "Filter sessions"},
 			{"⌘O", "Connect to a host over SSH"},
-			{"⌘D", "Open a markdown or PDF file as a tab"},
-			{"⌘W, Ctrl+Tab", "Close the document in front, go round the tabs"},
 			{"⌘C / ⌘V", "Copy / paste"},
 			{"Right click", "Copy selection, or paste"},
 			{"⇧PgUp/PgDn, wheel", "Scroll history"},
 			{"⇧drag", "Select in programs that use the mouse"},
 			{"⌘= / ⌘- / ⌘0", "Text size"},
 			{"⌘B, F2", "Toggle sidebar"},
-			{"⌘-click a link or .md/.pdf path", "Open it"},
+			{"⌘-click a web address", "Open it in the browser"},
 			{"⌘,", "Settings"},
 			{"⌘⇧Q", "Stop all sessions and quit"},
 			{"⌘Q, close the window", "Quit; sessions keep running"},
@@ -834,15 +753,13 @@ func guiShortcuts() [][2]string {
 		{"Ctrl+Shift+↑/↓, Ctrl+PgUp/PgDn", "Previous/next session"},
 		{"Ctrl+Shift+F", "Filter sessions"},
 		{"Ctrl+Shift+O", "Connect to a host over SSH"},
-		{"Ctrl+Shift+D", "Open a markdown or PDF file as a tab"},
-		{"Ctrl+W, Ctrl+Tab", "Close the document in front, go round the tabs"},
 		{"Ctrl+Shift+C / V", "Copy / paste"},
 		{"Right click", "Copy selection, or paste"},
 		{"Shift+PgUp/PgDn, wheel", "Scroll history"},
 		{"Shift+drag", "Select in programs that use the mouse"},
 		{"Ctrl+Shift+= / - / 0", "Text size"},
 		{"Ctrl+Shift+B, F2", "Toggle sidebar"},
-		{"Ctrl-click a link or .md/.pdf path", "Open it"},
+		{"Ctrl-click a web address", "Open it in the browser"},
 		{"Ctrl+Shift+,", "Settings"},
 		{"Ctrl+Shift+Q", "Stop all sessions and quit"},
 		{"Close the window", "Quit; sessions keep running"},
@@ -889,12 +806,6 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 		}
 	case dlgRename:
 		title, ok, cancel = "Rename session", "Rename", "Cancel"
-	case dlgOpenDoc:
-		title, ok, cancel = "Open a document", "Open", "Cancel"
-		body = []string{"Pick a markdown or PDF file, or type its path."}
-		if d.target.Host != "" {
-			body[0] = "Pick a markdown or PDF file on " + d.target.Host + ", or type its path."
-		}
 	case dlgStop:
 		title, ok, cancel, danger = "Stop session", "Stop", "Cancel", true
 		body = []string{fmt.Sprintf("Stop %s?", d.target.Name), "Its running program will be terminated."}
@@ -944,9 +855,6 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 		contentH += gtx.Dp(44)
 	case dlgConnect:
 		contentH += gtx.Dp(44) + g.savedHostsHeight(gtx, d.busy)
-	case dlgOpenDoc:
-		d.pick.visible = min(9, max(3, (size.Y-gtx.Dp(370))/gtx.Dp(docPickRowDp)))
-		contentH += gtx.Dp(48) + gtx.Dp(30) + d.pick.visible*gtx.Dp(docPickRowDp) + gtx.Dp(8)
 	case dlgAsk:
 		if !d.ask.yesNo {
 			contentH += gtx.Dp(44)
@@ -1031,9 +939,6 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 	case dlgRename:
 		g.drawField(gtx, image.Rect(pad, y, pad+inner, y+gtx.Dp(36)), &d.field, "")
 		y += gtx.Dp(44)
-	case dlgOpenDoc:
-		y += gtx.Dp(6)
-		y += g.layoutDocPick(gtx, pad, y, inner) + gtx.Dp(8)
 	case dlgConnect:
 		hint := "user@host, or a name from ~/.ssh/config"
 		if d.busy {

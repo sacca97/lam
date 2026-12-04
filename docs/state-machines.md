@@ -37,12 +37,6 @@ seconds, and a shell's bell, a failed completion, does not count). Selecting
 the session clears it, and so does the window or terminal showing it with the
 focus: a session that finishes while you watch is not Done.
 
-### Document tab (`doc_state.go`)
-
-`Loading → Ready | Failed`, `Ready | Failed → Loading` (reload), any `→ Closed`
-(final, so a late answer from the loader cannot revive a closed tab). Changed
-only by `docView.transition`, under `guiApp.mu`.
-
 ### New-session form (`session_wizard.go`)
 
 `wizardStage`: `workdir → provider` with Enter, back with Esc (`prompt` is the
@@ -50,9 +44,9 @@ terminal interface's extra step). `busy` is set while the folder is being
 resolved or the session created in the background; Enter is ignored then, and
 the answer is dropped if the dialog moved on.
 
-### Dialog kind, focus, document kind
+### Dialog kind, focus
 
-`dialogKind` (`gui_dialogs.go`), `guiFocus` (`gui.go`), `docKind` are plain
+`dialogKind` (`gui_dialogs.go`) and `guiFocus` (`gui.go`) are plain
 enums: one value at a time, no flags beside them.
 
 ## Implicit (still flags)
@@ -66,7 +60,6 @@ enums: one value at a time, no flags beside them.
 | Mux stream | `mux.go` | `once`, `done`, `closed` | open → closed once; `Close` sends the close frame in the background. |
 | Terminal start | `gui.go` | `termPending`, `termVisible`, `terminals` | closed → preparing (folder and leftover shells asked off the UI goroutine) → open; the answer is dropped if the user moved on. |
 | Sidebar slide, toasts, dialog fade | `gui.go` | `sideAnim/sideAt/sideInit`, `toasts`, `opened` | pure animation timers, driven from the frame clock. |
-| Document selection | `gui_doc.go` | `selecting`, `hasSel`, `selA/selB`, `stale` | none → dragging → selected; cleared whenever the layout is rebuilt. |
 | Keep-awake helper | `keepawake.go` | `starting`, `busy` | one helper at a time. |
 | Updates | `update_check.go`, `gui` | record file, chip | checked daily → newer found → downloaded → swapped. |
 
