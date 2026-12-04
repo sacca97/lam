@@ -61,6 +61,12 @@ const (
 	icByState
 	icByProject
 	icCheck
+	icStop
+	icFolderPlus
+	icChevronLeft
+	icChevronRight
+	icPower
+	icTakeOut
 )
 
 // lucideRect and lucideCircle are Lucide's <rect> and <circle> as path data.
@@ -74,26 +80,32 @@ func lucideCircle(cx, cy, r float64) string {
 }
 
 var iconSource = map[iconID][]string{
-	icPlus:       {"M5 12h14", "M12 5v14"},
-	icX:          {"M18 6 6 18", "m6 6 12 12"},
-	icSearch:     {"m21 21-4.34-4.34", lucideCircle(11, 11, 8)},
-	icSettings:   {"M10 5H3", "M12 19H3", "M14 3v4", "M16 17v4", "M21 12h-9", "M21 19h-5", "M21 5h-7", "M8 10v4", "M8 12H3"}, // sliders-horizontal
-	icMore:       {lucideCircle(12, 12, 1), lucideCircle(19, 12, 1), lucideCircle(5, 12, 1)},                                 // ellipsis
-	icKeyboard:   {"M10 8h.01", "M12 12h.01", "M14 8h.01", "M16 12h.01", "M18 8h.01", "M6 8h.01", "M7 16h10", "M8 12h.01", lucideRect(2, 4, 20, 16, 2)},
-	icPencil:     {"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z", "m15 5 4 4"},
-	icSidebar:    {lucideRect(3, 3, 18, 18, 2), "M9 3v18"},                                                 // panel-left
-	icMinimize:   {"M5 12h14"},                                                                             // minus
-	icMaximize:   {lucideRect(3, 3, 18, 18, 2)},                                                            // square
-	icRestore:    {lucideRect(8, 8, 14, 14, 2), "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"}, // copy
-	icSplitRight: {lucideRect(3, 3, 18, 18, 2), "M12 3v18"},                                                // columns-2
-	icSplitDown:  {lucideRect(3, 3, 18, 18, 2), "M3 12h18"},                                                // rows-2
-	icZoomIn:     {"M15 3h6v6", "m21 3-7 7", "m3 21 7-7", "M9 21H3v-6"},                                    // maximize-2
-	icZoomOut:    {"m14 10 7-7", "M20 10h-6V4", "m3 21 7-7", "M4 14h6v6"},                                  // minimize-2
-	icClosePane:  {lucideRect(3, 3, 18, 18, 2), "m15 9-6 6", "m9 9 6 6"},                                   // square-x
-	icServer:     {lucideRect(2, 2, 20, 8, 2), lucideRect(2, 14, 20, 8, 2), "M6 6h.01", "M6 18h.01"},
-	icByState:    {"M2 5h20", "M6 12h12", "M9 19h6"}, // list-filter
-	icCheck:      {"M20 6 9 17l-5-5"},
-	icByProject:  {"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"}, // folder
+	icPlus:         {"M5 12h14", "M12 5v14"},
+	icX:            {"M18 6 6 18", "m6 6 12 12"},
+	icSearch:       {"m21 21-4.34-4.34", lucideCircle(11, 11, 8)},
+	icSettings:     {"M10 5H3", "M12 19H3", "M14 3v4", "M16 17v4", "M21 12h-9", "M21 19h-5", "M21 5h-7", "M8 10v4", "M8 12H3"}, // sliders-horizontal
+	icMore:         {lucideCircle(12, 12, 1), lucideCircle(19, 12, 1), lucideCircle(5, 12, 1)},                                 // ellipsis
+	icKeyboard:     {"M10 8h.01", "M12 12h.01", "M14 8h.01", "M16 12h.01", "M18 8h.01", "M6 8h.01", "M7 16h10", "M8 12h.01", lucideRect(2, 4, 20, 16, 2)},
+	icPencil:       {"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z", "m15 5 4 4"},
+	icSidebar:      {lucideRect(3, 3, 18, 18, 2), "M9 3v18"},                                                 // panel-left
+	icMinimize:     {"M5 12h14"},                                                                             // minus
+	icMaximize:     {lucideRect(3, 3, 18, 18, 2)},                                                            // square
+	icRestore:      {lucideRect(8, 8, 14, 14, 2), "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"}, // copy
+	icSplitRight:   {lucideRect(3, 3, 18, 18, 2), "M12 3v18"},                                                // columns-2
+	icSplitDown:    {lucideRect(3, 3, 18, 18, 2), "M3 12h18"},                                                // rows-2
+	icZoomIn:       {"M15 3h6v6", "m21 3-7 7", "m3 21 7-7", "M9 21H3v-6"},                                    // maximize-2
+	icZoomOut:      {"m14 10 7-7", "M20 10h-6V4", "m3 21 7-7", "M4 14h6v6"},                                  // minimize-2
+	icClosePane:    {lucideRect(3, 3, 18, 18, 2), "m15 9-6 6", "m9 9 6 6"},                                   // square-x
+	icServer:       {lucideRect(2, 2, 20, 8, 2), lucideRect(2, 14, 20, 8, 2), "M6 6h.01", "M6 18h.01"},
+	icByState:      {"M2 5h20", "M6 12h12", "M9 19h6"}, // list-filter
+	icCheck:        {"M20 6 9 17l-5-5"},
+	icStop:         {lucideCircle(12, 12, 10), lucideRect(9, 9, 6, 6, 1)}, // circle-stop
+	icFolderPlus:   {"M12 10v6", "M9 13h6", "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"},
+	icChevronLeft:  {"m15 18-6-6 6-6"},
+	icChevronRight: {"m9 18 6-6-6-6"},
+	icPower:        {"M12 2v10", "M18.4 6.6a9 9 0 1 1-12.77.04"},
+	icTakeOut:      {lucideRect(3, 3, 18, 18, 2), "M15 3v18", "m8 9 3 3-3 3"},                                                                  // panel-right-close
+	icByProject:    {"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"}, // folder
 }
 
 // iconSeg is one drawing step on the 24-unit grid: a move, a line, a cubic

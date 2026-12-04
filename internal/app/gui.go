@@ -1635,13 +1635,16 @@ func (g *guiApp) drawTextMid(gtx layout.Context, pt image.Point, size unit.Sp, w
 	return w
 }
 
-func (g *guiApp) drawTextRightMid(gtx layout.Context, pt image.Point, size unit.Sp, c color.NRGBA, s string) {
+// drawTextRightMid draws one line ending at pt.X, centred on pt.Y, and
+// returns its width.
+func (g *guiApp) drawTextRightMid(gtx layout.Context, pt image.Point, size unit.Sp, c color.NRGBA, s string) int {
 	gl, w, _ := g.shape(gtx, size, font.Medium, s, 1<<20)
 	if len(gl) == 0 {
-		return
+		return 0
 	}
 	asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
 	g.paintGlyphs(gtx, gl, image.Pt(pt.X-w, pt.Y+(asc-desc)/2), c)
+	return w
 }
 
 // newUIShaper shapes interface text in the desktop's sans serif, with Go's

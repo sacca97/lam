@@ -4,10 +4,10 @@ package app
 
 import (
 	"image"
-	"image/color"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"gioui.org/font"
 	"gioui.org/io/event"
@@ -17,13 +17,15 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
-	"gioui.org/unit"
 )
 
 // The command palette: one box to reach a session or anything lam can do.
 
 type paletteItem struct {
 	label, detail string
+	keys          string       // its shortcut, drawn as keys
+	icon          iconID       // an action's icon
+	s             *sessionInfo // a session, drawn with its state's dot
 	run           func()
 }
 
@@ -35,7 +37,9 @@ func (g *guiApp) openPalette() { g.dlg = dialog{kind: dlgPalette} }
 // machine, then the actions that make sense for what is on screen.
 func (g *guiApp) paletteAll() []paletteItem {
 	var items []paletteItem
-	add := func(label, detail string, run func()) { items = append(items, paletteItem{label, detail, run}) }
+	add := func(ic iconID, label, keys string, run func()) {
+		items = append(items, paletteItem{label: label, keys: keys, icon: ic, run: run})
+	}
 	mod := "Ctrl+Shift+"
 	if guiMac {
 		mod = "⌘"
@@ -46,40 +50,40 @@ func (g *guiApp) paletteAll() []paletteItem {
 		if s.CWD != "" {
 			where += " · " + shortenHomePath(s.CWD, g.sourceFor(s.Host))
 		}
-		add("Go to "+name, where, func() { g.selectSession(name); g.setFocus(focusMain) })
+		items = append(items, paletteItem{label: name, detail: where, s: &s, run: func() { g.selectSession(name); g.setFocus(focusMain) }})
 	}
-	add("New session", mod+"N", g.openNewSession)
+	add(icPlus, "New session", mod+"N", g.openNewSession)
 	if g.remote.Load() {
 		_, host := g.mb.Remote()
-		add("Disconnect from "+host, "", g.openConnect)
+		add(icServer, "Disconnect from "+host, "", g.openConnect)
 	}
-	add("Connect to a host", mod+"O", g.openConnect)
+	add(icServer, "Connect to a host", mod+"O", g.openConnect)
 	if s, ok := g.selectedInfo(); ok {
-		add("Rename "+s.Name, mod+"R", func() { g.openRename(s) })
-		add("Stop "+s.Name, mod+"W", func() { g.openStop(s) })
-		add("Split right", mod+"D", func() { g.splitPane(splitRight) })
-		add("Split down", mod+"T", func() { g.splitPane(splitDown) })
-		add("Zoom the pane", mod+"Z", func() { g.zoomed = !g.zoomed })
+		add(icPencil, "Rename "+s.Name, mod+"R", func() { g.openRename(s) })
+		add(icStop, "Stop "+s.Name, mod+"W", func() { g.openStop(s) })
+		add(icSplitRight, "Split right", mod+"D", func() { g.splitPane(splitRight) })
+		add(icSplitDown, "Split down", mod+"T", func() { g.splitPane(splitDown) })
+		add(icZoomIn, "Zoom the pane", mod+"Z", func() { g.zoomed = !g.zoomed })
 		if g.layouts.of(s.Name) != nil {
-			add("Take "+s.Name+" out of the split", "", func() { g.dropFromLayouts(s.Name) })
+			add(icTakeOut, "Take "+s.Name+" out of the split", "", func() { g.dropFromLayouts(s.Name) })
 		}
 	}
 	shown := g.currentLayout().names()
 	for _, o := range g.allSessions() {
 		if name := o.Name; g.selected != "" && !slices.Contains(shown, name) {
-			add("Show "+name+" beside", "split right", func() { g.placeBeside(name, splitRight) })
+			add(icSplitRight, "Show "+name+" beside", "", func() { g.placeBeside(name, splitRight) })
 		}
 	}
-	add("Toggle the sidebar", mod+"B", func() { g.hideSide = !g.hideSide })
+	add(icSidebar, "Toggle the sidebar", mod+"B", func() { g.hideSide = !g.hideSide })
 	if g.groupByState() {
-		add("Group sessions by project", "", func() { g.setGroupByState(false) })
+		add(icByProject, "Group sessions by project", "", func() { g.setGroupByState(false) })
 	} else {
-		add("Group sessions by state", "", func() { g.setGroupByState(true) })
+		add(icByState, "Group sessions by state", "", func() { g.setGroupByState(true) })
 	}
-	add("Search sessions", mod+"F", func() { g.focus, g.hideSide = focusFilter, false })
-	add("Settings", mod+",", func() { g.dlg = dialog{kind: dlgSettings} })
-	add("Keyboard shortcuts", "F1", func() { g.dlg = dialog{kind: dlgHelp} })
-	add("Stop all sessions and quit", mod+"Q", g.openQuitAll)
+	add(icSearch, "Search sessions", mod+"F", func() { g.focus, g.hideSide = focusFilter, false })
+	add(icSettings, "Settings", mod+",", func() { g.dlg = dialog{kind: dlgSettings} })
+	add(icKeyboard, "Keyboard shortcuts", "F1", func() { g.dlg = dialog{kind: dlgHelp} })
+	add(icPower, "Stop all sessions and quit", mod+"Q", g.openQuitAll)
 	return items
 }
 
@@ -176,7 +180,7 @@ func (g *guiApp) layoutPalette(gtx layout.Context) {
 
 	items := g.paletteMatches()
 	d.row = min(d.row, max(len(items)-1, 0))
-	rowH, pad := gtx.Dp(36), gtx.Dp(10)
+	rowH, pad := gtx.Dp(listRowH), gtx.Dp(8)
 	visible := min(max(len(items), 1), paletteRows)
 	visible = min(visible, max(1, (size.Y-gtx.Dp(140))/rowH))
 	// Keep the chosen row in view.
@@ -187,7 +191,7 @@ func (g *guiApp) layoutPalette(gtx layout.Context) {
 	d.scroll = max(0, min(d.scroll, max(len(items)-visible, 0)))
 	w := min(size.X-gtx.Dp(32), gtx.Dp(600))
 	h := pad + gtx.Dp(40) + pad + visible*rowH + pad
-	top := min(max(gtx.Dp(16), size.Y/5), max(gtx.Dp(16), size.Y-h-gtx.Dp(16)))
+	top := panelTop(gtx, size.Y, h)
 	card := image.Rect((size.X-w)/2, top, (size.X+w)/2, top+h)
 	cardArea := clip.Rect(card).Push(gtx.Ops)
 	event.Op(gtx.Ops, &d.cardTag)
@@ -205,20 +209,14 @@ func (g *guiApp) layoutPalette(gtx layout.Context) {
 			d.scroll = max(0, min(d.scroll+step, max(len(items)-visible, 0)))
 		}
 	}
-	for i := 6; i >= 1; i-- {
-		sh := color.NRGBA{A: uint8(float32(14+4*(6-i)) * g.th.Shadow)}
-		r := card.Inset(-gtx.Dp(unit.Dp(i * 2))).Add(image.Pt(0, gtx.Dp(unit.Dp(i))))
-		paint.FillShape(gtx.Ops, sh, clip.UniformRRect(r, gtx.Dp(12)+gtx.Dp(unit.Dp(i*2))).Op(gtx.Ops))
-	}
-	paint.FillShape(gtx.Ops, g.th.Sidebar, clip.UniformRRect(card, gtx.Dp(12)).Op(gtx.Ops))
-	paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: clip.UniformRRect(card, gtx.Dp(12)).Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+	g.panel(gtx, card)
 
 	defer op.Offset(card.Min).Push(gtx.Ops).Pop()
 	inner := w - 2*pad
 	g.drawField(gtx, image.Rect(pad, pad, pad+inner, pad+gtx.Dp(40)), &d.field, "Type a command or a session name")
 	y := pad + gtx.Dp(40) + pad
 	if len(items) == 0 {
-		g.drawText(gtx, image.Pt(pad+gtx.Dp(8), y+gtx.Dp(8)), g.th.UISize, font.Normal, g.th.TextFaint, "Nothing matches", inner)
+		g.drawTextMid(gtx, image.Pt(pad+gtx.Dp(rowInset), y+rowH/2), g.th.UISize, font.Normal, g.th.TextFaint, "Nothing matches", inner)
 		return
 	}
 	var chosen func()
@@ -232,22 +230,29 @@ func (g *guiApp) layoutPalette(gtx layout.Context) {
 		}
 		func() {
 			defer clickAt(gtx, c, r, func(gtx layout.Context) {
-				rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8))
-				switch {
-				case idx == d.row:
-					paint.FillShape(gtx.Ops, g.th.Selected, rr.Op(gtx.Ops))
-				case c.Hovered():
-					paint.FillShape(gtx.Ops, g.th.Hover, rr.Op(gtx.Ops))
-				}
+				g.rowBackground(gtx, r.Size(), idx == d.row, c.Hovered())
 				pointer.CursorPointer.Add(gtx.Ops)
 			}).Pop()
 			col := g.th.TextDim
 			if idx == d.row {
 				col = g.th.Text
 			}
-			lw := g.drawTextMid(gtx, image.Pt(gtx.Dp(12), r.Dy()/2), g.th.UISize, font.Medium, col, it.label, r.Dx()*3/5)
-			if it.detail != "" {
-				g.drawTextMid(gtx, image.Pt(gtx.Dp(24)+lw, r.Dy()/2), g.th.TinySize, font.Normal, g.th.TextFaint, it.detail, r.Dx()-lw-gtx.Dp(36))
+			// As in the sidebar and the menus: the mark, then the words.
+			cy, is := r.Dy()/2, iconSizeSmall(gtx)
+			mark := image.Pt(gtx.Dp(rowInset)+is/2, cy)
+			if it.s != nil {
+				g.statusDot(gtx, mark, *it.s, time.Now())
+			} else {
+				drawIcon(gtx, it.icon, mark, is, g.th.TextDim)
+			}
+			x := gtx.Dp(rowInset) + is + gtx.Dp(10)
+			right := r.Dx() - gtx.Dp(rowInset)
+			if it.keys != "" {
+				right -= g.keyChips(gtx, right, cy, it.keys, true) + gtx.Dp(12)
+			}
+			lw := g.drawTextMid(gtx, image.Pt(x, cy), g.th.UISize, font.Medium, col, it.label, right-x)
+			if it.detail != "" && right-x-lw > gtx.Dp(40) {
+				g.drawTextMid(gtx, image.Pt(x+lw+gtx.Dp(10), cy), g.th.TinySize, font.Normal, g.th.TextFaint, it.detail, right-x-lw-gtx.Dp(10))
 			}
 		}()
 	}

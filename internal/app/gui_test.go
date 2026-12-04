@@ -150,10 +150,15 @@ func TestRenderScreenshot(t *testing.T) {
 		"ask": func() {
 			g.dlg = dialog{kind: dlgAsk, ask: &sshAsk{title: "Password", text: "Password for me@build-box", canRemember: true}}
 		},
-		"menu": func() { g.dlg = dialog{}; g.menu = &rowMenu{s: g.sessions[2], at: image.Pt(120, 230)} },
+		"menu":    func() { g.dlg = dialog{}; g.menu = &rowMenu{s: g.sessions[2], at: image.Pt(120, 230)} },
+		"palette": g.openPalette,
+		"help":    func() { g.dlg = dialog{kind: dlgHelp} },
+		"rename":  func() { g.openRename(g.sessions[2]) },
+		"quit":    func() { g.dlg = dialog{kind: dlgQuitAll} },
 	} {
 		g.dlg, g.menu = dialog{}, nil
 		open()
+		g.dlg.opened = time.Now().Add(-time.Second) // past its fade-in
 		img := renderGUI(t, g, 1240, 720, 1)
 		f, _ := os.Create(dir + "/gui-" + name + ".png")
 		png.Encode(f, img)

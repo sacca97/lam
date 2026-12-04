@@ -535,8 +535,8 @@ func settingSection(row int) string {
 }
 
 const (
-	settingRowH     = 34 // dp
-	settingRowPitch = 36
+	settingRowH     = listRowH // dp
+	settingRowPitch = listRowH + 2
 	settingHeadH    = 26
 )
 
@@ -616,55 +616,56 @@ func (g *guiApp) settingValues() [guiSettingsRows][2]string {
 	}
 }
 
-// guiShortcuts lists lam's keys, with Cmd on a Mac.
+// guiShortcuts lists lam's keys, with Cmd on a Mac. Each alternative
+// (", ") is drawn as a key; words ("Click a pane") as text.
 func guiShortcuts() [][2]string {
 	if guiMac {
 		return [][2]string{
 			{"Click a pane", "Type into it"},
-			{"⌘K", "Command palette: any session or action"},
+			{"⌘K", "Command palette"},
 			{"⌘N", "New session"},
-			{"⌘D, ⌘⇧D or ⌘T", "Split right, split down: a shell in the pane's folder"},
-			{"⌘⌥←/→/↑/↓", "Go to the pane on that side"},
-			{"⌘Z", "Zoom the pane; again to show the split"},
-			{"⌘R", "Rename session"},
+			{"⌘D, ⌘⇧D", "Split right, split down"},
+			{"⌘⌥Arrow", "Go to the pane on that side"},
+			{"⌘Z", "Zoom the pane, or show the split again"},
+			{"⌘R", "Rename the session"},
 			{"⌘W", "Stop the session in the pane"},
-			{"⌘↑/↓, ⌘⇧[ / ]", "Previous/next session"},
-			{"⌘F", "Filter sessions"},
+			{"⌘↑, ⌘↓", "Previous or next session"},
+			{"⌘F", "Search sessions"},
 			{"⌘O", "Connect to a host over SSH"},
-			{"⌘C / ⌘V", "Copy / paste"},
-			{"Right click", "Copy selection, or paste"},
-			{"⇧PgUp/PgDn, wheel", "Scroll history"},
-			{"⇧drag", "Select in programs that use the mouse"},
-			{"⌘= / ⌘- / ⌘0", "Text size"},
-			{"⌘B, F2", "Toggle sidebar"},
-			{"⌘-click a web address", "Open it in the browser"},
+			{"⌘C, ⌘V", "Copy, paste"},
+			{"Right click", "Copy the selection, or paste"},
+			{"⇧PgUp, ⇧PgDn", "Scroll the history"},
+			{"⇧Drag", "Select in programs that use the mouse"},
+			{"⌘=, ⌘-, ⌘0", "Text size"},
+			{"⌘B, F2", "Show or hide the sidebar"},
+			{"⌘Click", "Open a web address in the browser"},
 			{"⌘,", "Settings"},
 			{"⌘⇧Q", "Stop all sessions and quit"},
-			{"⌘Q, close the window", "Quit; sessions keep running"},
+			{"⌘Q", "Quit; the sessions keep running"},
 		}
 	}
 	return [][2]string{
 		{"Click a pane", "Type into it"},
-		{"Ctrl+Shift+K", "Command palette: any session or action"},
+		{"Ctrl+Shift+K", "Command palette"},
 		{"Ctrl+Shift+N", "New session"},
-		{"Ctrl+Shift+D / T", "Split right / down: a shell in the pane's folder"},
-		{"Ctrl+Alt+←/→/↑/↓", "Go to the pane on that side"},
-		{"Ctrl+Shift+Z", "Zoom the pane; again to show the split"},
-		{"Ctrl+Shift+R", "Rename session"},
+		{"Ctrl+Shift+D, Ctrl+Shift+T", "Split right, split down"},
+		{"Ctrl+Alt+Arrow", "Go to the pane on that side"},
+		{"Ctrl+Shift+Z", "Zoom the pane, or show the split again"},
+		{"Ctrl+Shift+R", "Rename the session"},
 		{"Ctrl+Shift+W", "Stop the session in the pane"},
-		{"Ctrl+Shift+↑/↓, Ctrl+PgUp/PgDn", "Previous/next session"},
-		{"Ctrl+Shift+F", "Filter sessions"},
+		{"Ctrl+Shift+↑, Ctrl+Shift+↓", "Previous or next session"},
+		{"Ctrl+Shift+F", "Search sessions"},
 		{"Ctrl+Shift+O", "Connect to a host over SSH"},
-		{"Ctrl+Shift+C / V", "Copy / paste"},
-		{"Right click", "Copy selection, or paste"},
-		{"Shift+PgUp/PgDn, wheel", "Scroll history"},
-		{"Shift+drag", "Select in programs that use the mouse"},
-		{"Ctrl+Shift+= / - / 0", "Text size"},
-		{"Ctrl+Shift+B, F2", "Toggle sidebar"},
-		{"Ctrl-click a web address", "Open it in the browser"},
+		{"Ctrl+Shift+C, Ctrl+Shift+V", "Copy, paste"},
+		{"Right click", "Copy the selection, or paste"},
+		{"Shift+PgUp, Shift+PgDn", "Scroll the history"},
+		{"Shift+Drag", "Select in programs that use the mouse"},
+		{"Ctrl+Shift+=, Ctrl+Shift+-", "Text size"},
+		{"Ctrl+Shift+B, F2", "Show or hide the sidebar"},
+		{"Ctrl+Click", "Open a web address in the browser"},
 		{"Ctrl+Shift+,", "Settings"},
 		{"Ctrl+Shift+Q", "Stop all sessions and quit"},
-		{"Close the window", "Quit; sessions keep running"},
+		{"Close the window", "Quit; the sessions keep running"},
 	}
 }
 
@@ -694,7 +695,10 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 	}
 
 	pad := gtx.Dp(20)
-	w := min(size.X-gtx.Dp(32), gtx.Dp(560))
+	w := min(size.X-gtx.Dp(32), gtx.Dp(520))
+	if d.kind == dlgHelp {
+		w = min(size.X-gtx.Dp(32), gtx.Dp(640))
+	}
 	lineH := gtx.Dp(26)
 	var title string
 	var body []string
@@ -791,7 +795,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 		maxScroll = full - h
 	}
 	d.scroll = max(0, min(d.scroll, maxScroll))
-	top := max(gtx.Dp(16), (size.Y-h)/2)
+	top := panelTop(gtx, size.Y, h)
 	card := image.Rect((size.X-w)/2, top, (size.X+w)/2, top+h)
 	cardArea := clip.Rect(card).Push(gtx.Ops)
 	event.Op(gtx.Ops, &d.cardTag)
@@ -805,14 +809,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 			d.scroll = max(0, min(d.scroll+int(pe.Scroll.Y), maxScroll))
 		}
 	}
-	// A soft shadow, then the card with a hairline border.
-	for i := 6; i >= 1; i-- {
-		sh := color.NRGBA{A: uint8(float32(14+4*(6-i)) * g.th.Shadow)}
-		r := card.Inset(-gtx.Dp(unit.Dp(i * 2))).Add(image.Pt(0, gtx.Dp(unit.Dp(i))))
-		paint.FillShape(gtx.Ops, sh, clip.UniformRRect(r, gtx.Dp(12)+gtx.Dp(unit.Dp(i*2))).Op(gtx.Ops))
-	}
-	paint.FillShape(gtx.Ops, g.th.Sidebar, clip.UniformRRect(card, gtx.Dp(12)).Op(gtx.Ops))
-	paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: clip.UniformRRect(card, gtx.Dp(12)).Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+	g.panel(gtx, card)
 
 	defer op.Offset(card.Min).Push(gtx.Ops).Pop()
 	inner := w - 2*pad
@@ -866,14 +863,17 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 				} else {
 					paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
 				}
-				g.drawTextMid(gtx, image.Pt(gtx.Dp(28), r.Dy()/2), g.th.SmallSize, font.Normal, g.th.TextDim, "Remember in the keychain  (Tab)", inner-gtx.Dp(28))
+				lw := g.drawTextMid(gtx, image.Pt(gtx.Dp(28), r.Dy()/2), g.th.SmallSize, font.Normal, g.th.TextDim, "Remember in the keychain", inner-gtx.Dp(80))
+				g.keyChips(gtx, gtx.Dp(28)+lw+gtx.Dp(8), r.Dy()/2, "Tab", false)
 			}()
 			y += gtx.Dp(34)
 		}
 	case dlgNewSession:
 		wz := &d.wizard
-		g.drawText(gtx, image.Pt(pad, y), g.th.SmallSize, font.Medium, g.th.TextDim, "A shell in this folder · Tab completes", inner)
-		y += gtx.Dp(22)
+		g.drawTextMid(gtx, image.Pt(pad, y+gtx.Dp(10)), g.th.UISize, font.Normal, g.th.TextDim, "A shell in this folder", inner/2)
+		tw := g.drawTextRightMid(gtx, image.Pt(pad+inner, y+gtx.Dp(10)), g.th.TinySize, g.th.TextFaint, "completes")
+		g.keyChips(gtx, pad+inner-tw-gtx.Dp(6), y+gtx.Dp(10), "Tab", true)
+		y += gtx.Dp(26)
 		g.drawField(gtx, image.Rect(pad, y, pad+inner, y+gtx.Dp(36)), &d.field, wz.defaultDirDisplay)
 		y += gtx.Dp(48)
 		if wz.showCompletions {
@@ -889,7 +889,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 		values := g.settingValues()
 		for i, row := range values {
 			if head := settingSection(i); head != "" {
-				g.drawText(gtx, image.Pt(pad+gtx.Dp(12), y+gtx.Dp(8)), g.th.TinySize, font.Bold, g.th.TextFaint, strings.ToUpper(head), inner)
+				g.sectionLabel(gtx, image.Pt(pad+gtx.Dp(rowInset), y+gtx.Dp(settingHeadH)/2+gtx.Dp(2)), head, inner)
 				y += gtx.Dp(settingHeadH)
 			}
 			r := image.Rect(pad, y, pad+inner, y+gtx.Dp(settingRowH))
@@ -907,25 +907,33 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 			}
 			func() {
 				defer clickAt(gtx, c, r, func(gtx layout.Context) {
-					rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8))
-					if i == d.row || c.Hovered() {
-						paint.FillShape(gtx.Ops, g.th.Hover, rr.Op(gtx.Ops))
-					}
+					g.rowBackground(gtx, r.Size(), i == d.row, c.Hovered())
 					pointer.CursorPointer.Add(gtx.Ops)
 				}).Pop()
-				g.drawTextMid(gtx, image.Pt(gtx.Dp(12), r.Dy()/2), g.th.UISize, font.Normal, g.th.Text, row[0], inner/2)
-				value := "‹ " + row[1] + " ›"
-				if i == settingVersion || i == settingPasswords {
-					value = row[1]
+				cy, right := r.Dy()/2, r.Dx()-gtx.Dp(rowInset)
+				g.drawTextMid(gtx, image.Pt(gtx.Dp(rowInset), cy), g.th.UISize, font.Normal, g.th.Text, row[0], inner/2)
+				switch i {
+				case settingNotify, settingUpdates:
+					// On or off: a switch.
+					g.toggleSwitch(gtx, right, cy, row[1] == "On")
+				case settingVersion, settingPasswords:
+					// An action: its word, in the accent.
+					g.drawTextRightMid(gtx, image.Pt(right, cy), g.th.UISize, g.th.Accent, row[1])
+				default:
+					// One of several: the value between arrows that step it.
+					is := iconSizeSmall(gtx)
+					drawIcon(gtx, icChevronRight, image.Pt(right-is/2, cy), is, g.th.TextFaint)
+					vw := g.drawTextRightMid(gtx, image.Pt(right-is-gtx.Dp(4), cy), g.th.UISize, g.th.Text, row[1])
+					drawIcon(gtx, icChevronLeft, image.Pt(right-is-gtx.Dp(8)-vw-is/2, cy), is, g.th.TextFaint)
 				}
-				g.drawTextRightMid(gtx, image.Pt(r.Dx()-gtx.Dp(12), r.Dy()/2), g.th.UISize, g.th.Accent, value)
 			}()
 			y += gtx.Dp(settingRowPitch)
 		}
 	case dlgHelp:
+		keysW := inner * 9 / 20
 		for _, b := range guiShortcuts() {
-			g.drawText(gtx, image.Pt(pad, y), g.th.SmallSize, font.Medium, g.th.Text, b[0], inner/2)
-			g.drawText(gtx, image.Pt(pad+inner/2, y), g.th.SmallSize, font.Normal, g.th.TextDim, b[1], inner/2)
+			g.keyChips(gtx, pad, y+lineH/2, b[0], false)
+			g.drawTextMid(gtx, image.Pt(pad+keysW, y+lineH/2), g.th.SmallSize, font.Normal, g.th.Text, b[1], inner-keysW)
 			y += lineH
 		}
 	}
@@ -1023,6 +1031,7 @@ type rowMenu struct {
 
 type menuItem struct {
 	label  string
+	icon   iconID
 	danger bool
 	run    func()
 }
@@ -1039,33 +1048,27 @@ func (g *guiApp) openRowMenu(s sessionInfo) {
 func (g *guiApp) layoutMenu(gtx layout.Context) {
 	m := g.menu
 	items := []menuItem{
-		{"Rename…", false, func() { g.openRename(m.s) }},
-		{"New session here…", false, func() { g.openNewSessionIn(m.s.CWD, m.s.Host) }},
-		{"Stop…", true, func() { g.openStop(m.s) }},
+		{"Rename…", icPencil, false, func() { g.openRename(m.s) }},
+		{"New session here…", icFolderPlus, false, func() { g.openNewSessionIn(m.s.CWD, m.s.Host) }},
+		{"Stop…", icStop, true, func() { g.openStop(m.s) }},
 	}
 	if g.layouts.of(m.s.Name) != nil {
-		items = slices.Insert(items, 0, menuItem{"Take out of the split", false, func() { g.dropFromLayouts(m.s.Name) }})
+		items = slices.Insert(items, 0, menuItem{"Take out of the split", icTakeOut, false, func() { g.dropFromLayouts(m.s.Name) }})
 	}
 	if m.front != "" && m.front != m.s.Name {
 		front := m.front
 		items = slices.Insert(items, 0,
-			menuItem{"Split right with " + shortName(front), false, func() { g.selectSession(front); g.placeBeside(m.s.Name, splitRight) }},
-			menuItem{"Split down with " + shortName(front), false, func() { g.selectSession(front); g.placeBeside(m.s.Name, splitDown) }})
+			menuItem{"Split right with " + shortName(front), icSplitRight, false, func() { g.selectSession(front); g.placeBeside(m.s.Name, splitRight) }},
+			menuItem{"Split down with " + shortName(front), icSplitDown, false, func() { g.selectSession(front); g.placeBeside(m.s.Name, splitDown) }})
 	}
-	itemH, w, pad := gtx.Dp(36), gtx.Dp(230), gtx.Dp(5)
+	itemH, w, pad := gtx.Dp(listRowH), gtx.Dp(250), gtx.Dp(5)
 	h := len(items)*itemH + 2*pad
 	size := gtx.Constraints.Max
 	at := image.Pt(min(m.at.X, size.X-w-gtx.Dp(4)), min(m.at.Y, size.Y-h-gtx.Dp(4)))
 	m.at = at
 	m.rect = image.Rect(0, 0, w, h)
 	defer op.Offset(at).Push(gtx.Ops).Pop()
-	for i := 4; i >= 1; i-- {
-		sh := color.NRGBA{A: uint8(float32(16+6*(4-i)) * g.th.Shadow)}
-		r := m.rect.Inset(-gtx.Dp(unit.Dp(i * 2))).Add(image.Pt(0, gtx.Dp(unit.Dp(i))))
-		paint.FillShape(gtx.Ops, sh, clip.UniformRRect(r, gtx.Dp(8)+gtx.Dp(unit.Dp(i*2))).Op(gtx.Ops))
-	}
-	paint.FillShape(gtx.Ops, g.th.Surface, clip.UniformRRect(m.rect, gtx.Dp(8)).Op(gtx.Ops))
-	paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: clip.UniformRRect(m.rect, gtx.Dp(8)).Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+	g.panel(gtx, m.rect)
 	for i, it := range items {
 		id := fmt.Sprintf("menu-%d", i)
 		c := g.clickable(id)
@@ -1077,16 +1080,17 @@ func (g *guiApp) layoutMenu(gtx layout.Context) {
 		r := image.Rect(pad, pad+i*itemH, w-pad, pad+(i+1)*itemH)
 		func() {
 			defer clickAt(gtx, c, r, func(gtx layout.Context) {
-				if c.Hovered() {
-					paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(6)).Op(gtx.Ops))
-				}
+				g.rowBackground(gtx, r.Size(), false, c.Hovered())
 				pointer.CursorPointer.Add(gtx.Ops)
 			}).Pop()
-			col := g.th.Text
+			col, icol := g.th.Text, g.th.TextDim
 			if it.danger {
-				col = g.th.Unread
+				col, icol = g.th.Danger, g.th.Danger
 			}
-			g.drawTextMid(gtx, image.Pt(gtx.Dp(10), r.Dy()/2), g.th.UISize, font.Normal, col, it.label, r.Dx()-gtx.Dp(20))
+			is := iconSizeSmall(gtx)
+			drawIcon(gtx, it.icon, image.Pt(gtx.Dp(rowInset)+is/2, r.Dy()/2), is, icol)
+			tx := gtx.Dp(rowInset) + is + gtx.Dp(10)
+			g.drawTextMid(gtx, image.Pt(tx, r.Dy()/2), g.th.UISize, font.Normal, col, it.label, r.Dx()-tx-gtx.Dp(rowInset))
 		}()
 	}
 }
@@ -1126,7 +1130,7 @@ func (g *guiApp) savedHostsHeight(gtx layout.Context, busy bool) int {
 	if busy || n == 0 {
 		return 0
 	}
-	return gtx.Dp(26) + n*gtx.Dp(34)
+	return gtx.Dp(26) + n*gtx.Dp(listRowH)
 }
 
 // layoutSavedHosts lists the hosts connected to before in the connect dialog:
@@ -1137,10 +1141,10 @@ func (g *guiApp) layoutSavedHosts(gtx layout.Context, pad, y, inner int) int {
 	if total == 0 {
 		return 0
 	}
-	g.drawText(gtx, image.Pt(pad, y+gtx.Dp(4)), g.th.TinySize, font.Bold, g.th.TextFaint, "SAVED HOSTS", inner)
+	g.sectionLabel(gtx, image.Pt(pad+gtx.Dp(rowInset), y+gtx.Dp(13)), "Saved hosts", inner)
 	y0 := y + gtx.Dp(26)
 	for i, host := range slices.Clone(g.settings.GUIHosts[:min(len(g.settings.GUIHosts), maxSavedHostRows)]) {
-		r := image.Rect(pad, y0+i*gtx.Dp(34), pad+inner, y0+i*gtx.Dp(34)+gtx.Dp(32))
+		r := image.Rect(pad, y0+i*gtx.Dp(listRowH), pad+inner, y0+(i+1)*gtx.Dp(listRowH))
 		c := g.clickable("ch-" + host)
 		if c.Clicked(gtx) {
 			g.dlg.field.set(host)
@@ -1148,13 +1152,12 @@ func (g *guiApp) layoutSavedHosts(gtx layout.Context, pad, y, inner int) int {
 			return total
 		}
 		clickArea(gtx, c, r, func(gtx layout.Context) {
-			if c.Hovered() {
-				paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8)).Op(gtx.Ops))
-			}
+			g.rowBackground(gtx, r.Size(), false, c.Hovered())
 			pointer.CursorPointer.Add(gtx.Ops)
 		})
-		drawIcon(gtx, icServer, image.Pt(r.Min.X+gtx.Dp(16), r.Min.Y+r.Dy()/2), iconSizeSmall(gtx), g.th.TextFaint)
-		g.drawTextMid(gtx, image.Pt(r.Min.X+gtx.Dp(32), r.Min.Y+r.Dy()/2), g.th.UISize, font.Normal, g.th.Text, host, r.Dx()-gtx.Dp(70))
+		is := iconSizeSmall(gtx)
+		drawIcon(gtx, icServer, image.Pt(r.Min.X+gtx.Dp(rowInset)+is/2, r.Min.Y+r.Dy()/2), is, g.th.TextDim)
+		g.drawTextMid(gtx, image.Pt(r.Min.X+gtx.Dp(rowInset)+is+gtx.Dp(10), r.Min.Y+r.Dy()/2), g.th.UISize, font.Normal, g.th.Text, host, r.Dx()-gtx.Dp(80))
 		xr := image.Rect(r.Max.X-gtx.Dp(30), r.Min.Y+gtx.Dp(3), r.Max.X-gtx.Dp(4), r.Max.Y-gtx.Dp(3))
 		if g.ghostButton(gtx, "chx-"+host, xr, "Forget "+host, false, iconSmall(icX)) {
 			g.forgetHost(host)

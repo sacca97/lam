@@ -279,7 +279,7 @@ func TestGUIFieldScrollsAndTakesAClick(t *testing.T) {
 		t.Fatal("a long text did not scroll to the caret")
 	}
 	// Press at the left edge of the field: the caret goes to the start of what shows.
-	p := f32.Pt(300, 344)
+	p := f32.Pt(325, 188) // the field: dialogs open a sixth of the way down
 	d.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: p, Time: time.Millisecond},
 		pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: p, Time: 2 * time.Millisecond},
 		pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: p, Time: 3 * time.Millisecond})

@@ -50,7 +50,7 @@ func TestPaletteGoesToASession(t *testing.T) {
 	d.frame()
 	g.dialogText("opencode")
 	m := g.paletteMatches()
-	if len(m) == 0 || m[0].label != "Go to opencode-notes" {
+	if len(m) == 0 || m[0].label != "opencode-notes" {
 		t.Fatalf("matches = %v", m)
 	}
 	g.dialogKey(d.gtx(), key.Event{Name: key.NameReturn, State: key.Press})
