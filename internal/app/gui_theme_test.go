@@ -84,7 +84,7 @@ func TestGUIThemeScreenshots(t *testing.T) {
 		g := newTestApp(t, pane)
 		g.th = themeNamed(e.name)
 		pane.em.Write([]byte(demoScreen))
-		g.mainView.applyColors()
+		g.focusedPane().view.applyColors()
 		img := renderGUI(t, g, 1240, 720, 1)
 		f, err := os.Create(dir + "/theme-" + e.name + ".png")
 		if err != nil {

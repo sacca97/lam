@@ -58,7 +58,7 @@ enums: one value at a time, no flags beside them.
 | Remote link | `remote.go` `linkStatus` | `Up`, `Attempt`, `RetryAt`, `Err` | up → down (retrying, with backoff) → up; `Gen` changes with every new connection, and panes compare it. |
 | Connect dialog | `gui_connect.go` | `dlg.busy`, `connID`, `askReq`, `connRes` | idle → connecting → (asking a host-key/password question → connecting) → connected or failed; `connID` cancels an attempt by changing it. |
 | Mux stream | `mux.go` | `once`, `done`, `closed` | open → closed once; `Close` sends the close frame in the background. |
-| Terminal start | `gui.go` | `termPending`, `termVisible`, `terminals` | closed → preparing (folder and leftover shells asked off the UI goroutine) → open; the answer is dropped if the user moved on. |
+| Split start | `gui_panes.go` | `pending`, `layouts` | the shell is started off the UI goroutine → placed beside the pane (`pending` until it is listed, so it is not pruned) → attached when listed; the answer is dropped if the user moved on. |
 | Sidebar slide, toasts, dialog fade | `gui.go` | `sideAnim/sideAt/sideInit`, `toasts`, `opened` | pure animation timers, driven from the frame clock. |
 | Keep-awake helper | `keepawake.go` | `starting`, `busy` | one helper at a time. |
 | Updates | `update_check.go`, `gui` | record file, chip | checked daily → newer found → downloaded → swapped. |

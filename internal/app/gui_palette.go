@@ -5,6 +5,7 @@ package app
 import (
 	"image"
 	"image/color"
+	"slices"
 	"sort"
 	"strings"
 
@@ -56,15 +57,18 @@ func (g *guiApp) paletteAll() []paletteItem {
 	if s, ok := g.selectedInfo(); ok {
 		add("Rename "+s.Name, mod+"R", func() { g.openRename(s) })
 		add("Stop "+s.Name, mod+"W", func() { g.openStop(s) })
-		add("Toggle the terminal", mod+"T", g.toggleTerminal)
-	}
-	for _, o := range g.allSessions() {
-		if name := o.Name; name != g.selected && name != g.beside && !o.Shell {
-			add("Show "+name+" beside", "second pane", func() { g.openBeside(name) })
+		add("Split right", mod+"D", func() { g.splitPane(splitRight) })
+		add("Split down", mod+"T", func() { g.splitPane(splitDown) })
+		add("Zoom the pane", mod+"Z", func() { g.zoomed = !g.zoomed })
+		if g.layoutOf(s.Name) >= 0 {
+			add("Take "+s.Name+" out of the split", "", func() { g.dropFromLayouts(s.Name) })
 		}
 	}
-	if g.beside != "" {
-		add("Close the second pane", "", g.closeBeside)
+	shown := g.currentLayout().names()
+	for _, o := range g.allSessions() {
+		if name := o.Name; g.selected != "" && !slices.Contains(shown, name) {
+			add("Show "+name+" beside", "split right", func() { g.placeBeside(name, splitRight) })
+		}
 	}
 	add("Toggle the sidebar", mod+"B", func() { g.hideSide = !g.hideSide })
 	if g.settings.GUIGroup == "folder" {

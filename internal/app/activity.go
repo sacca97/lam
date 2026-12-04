@@ -244,10 +244,10 @@ func procChildren(pid int) ([]int, error) {
 	return out, nil
 }
 
-// agentStatus reads what a Claude session reported about itself. The report
-// only counts when it is newer than the session.
-func agentStatus(name, command string, created time.Time) string {
-	if commandName(command) != "claude" {
+// agentStatus reads what Claude, running in session name, reported about
+// itself. The report only counts when it is newer than the session.
+func agentStatus(name, agent string, created time.Time) string {
+	if agent != "claude" {
 		return ""
 	}
 	path := fmt.Sprintf("/tmp/claude-status-%s", name)
@@ -265,4 +265,19 @@ func agentStatus(name, command string, created time.Time) string {
 // isAgentCommand says whether a session runs one of the coding agents lam knows.
 func isAgentCommand(command string) bool {
 	return slices.Contains(supportedLaunchers, commandName(command))
+}
+
+// paneAgent is the agent in a pane: the program in its foreground when that
+// is known, else the command the session was started with. Empty for none.
+func paneAgent(program, command string) string {
+	if program != "" {
+		if isAgentProgram(program) {
+			return program
+		}
+		return ""
+	}
+	if isAgentCommand(command) {
+		return commandName(command)
+	}
+	return ""
 }

@@ -157,6 +157,7 @@ type hostSession struct {
 	title        atomic.Pointer[string]     // the program's terminal title, as programTitle keeps it
 	notice       atomic.Pointer[hostNotice] // the last desktop notification it sent
 	lastBell     atomic.Int64               // unix nanoseconds
+	program      atomic.Pointer[string]     // the program in the foreground, as last read
 
 	floodTimer *time.Timer // pending snapshot for clients withheld output; guarded by mu
 
@@ -210,6 +211,16 @@ func newHostTerminal(cols, rows int, writePty func([]byte), extra ...gh.Terminal
 	return term, nil
 }
 
+// paneCommand is what a session's shell runs. Every session is a terminal:
+// when an agent started with it exits, the pane goes on as a shell in the
+// same folder, as it would in any terminal.
+func paneCommand(command string) string {
+	if isAgentCommand(command) {
+		return command + "\n" + fallbackShellCommand
+	}
+	return command
+}
+
 // runHost is the body of `lam host`. It blocks until the session ends.
 func runHost(name, cwd, command string) error {
 	// A host is a short pipeline (pty, emulator, a few clients). On a many-core
@@ -230,7 +241,7 @@ func runHost(name, cwd, command string) error {
 		return err
 	}
 
-	cmd := exec.Command("sh", "-c", command)
+	cmd := exec.Command("sh", "-c", paneCommand(command))
 	cmd.Dir = cwd
 	cmd.Env = hostEnv()
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: hostDefaultRows, Cols: hostDefaultCols})
@@ -782,8 +793,16 @@ func (h *hostSession) computeActivity(now time.Time) sessionActivitySnapshot {
 	h.renameMu.Lock()
 	name, meta := h.name, h.meta
 	h.renameMu.Unlock()
+	fg, program := foregroundProgram(h.ptmx)
+	h.program.Store(&program)
+	snapshot.Program = program
+	agent := paneAgent(program, meta.Command)
 	idle := false
-	if isFallbackShellCommand(meta.Command) {
+	switch {
+	case fg != 0:
+		// The shell itself in front: at its prompt, whatever it redraws.
+		idle = isShellProgram(program) && fg == meta.PID
+	case isFallbackShellCommand(meta.Command):
 		busy, err := processHasLiveChildren(meta.PID)
 		idle = err == nil && !busy
 	}
@@ -793,8 +812,8 @@ func (h *hostSession) computeActivity(now time.Time) sessionActivitySnapshot {
 		RecentBytes:  h.meter.recent(now),
 		IdlePrompt:   idle,
 		CPUBusy:      h.cpu.Busy(now),
-		Agent:        isAgentCommand(meta.Command),
-		AgentStatus:  agentStatus(name, meta.Command, meta.Created),
+		Agent:        agent != "",
+		AgentStatus:  agentStatus(name, agent, meta.Created),
 	})
 	return snapshot
 }

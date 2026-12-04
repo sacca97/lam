@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// Stopping the shell shown when there are no sessions is quick, leaves the
-// window open with nothing in it, and quitting leaves no host behind.
-func TestGUIStoppedEmptyShellLeavesWindowEmpty(t *testing.T) {
+// With no sessions at all the window starts a shell, once: when it is
+// stopped, the window stays empty rather than starting another.
+func TestGUIStartsOneShellOnAnEmptyMachine(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "lam-empty")
 	if err != nil {
 		t.Fatal(err)
@@ -22,31 +22,29 @@ func TestGUIStoppedEmptyShellLeavesWindowEmpty(t *testing.T) {
 	g.settings = defaultSettings()
 	g.listed = true
 	g.launchDir = dir
-	p := g.mainPane(100, 30)
-	if p == nil {
-		t.Fatal("no shell was started for an empty window")
+	g.ensureShell()
+	var list []sessionInfo
+	for i := 0; i < 250 && len(list) == 0; i++ {
+		time.Sleep(20 * time.Millisecond)
+		list, _ = backend().List()
 	}
-	g.refreshSessions()
-	start := time.Now()
-	if err := killSession(p.name); err != nil {
+	if len(list) != 1 || !list[0].Shell || list[0].CWD != dir {
+		t.Fatalf("sessions = %+v", list)
+	}
+	if err := killSession(list[0].Name); err != nil {
 		t.Fatal(err)
 	}
-	for time.Since(start) < 5*time.Second {
+	for i := 0; i < 250; i++ {
 		if l, _ := backend().List(); len(l) == 0 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if took := time.Since(start); took > time.Second {
-		t.Fatalf("stopping a shell took %v", took)
-	}
+	g.runUITasks()
 	g.refreshSessions()
-	if g.mainPane(100, 30) != nil || g.emptyShell != nil {
-		t.Fatal("a stopped shell was kept or replaced")
-	}
-	g.shutdown()
+	g.ensureShell()
 	time.Sleep(300 * time.Millisecond)
 	if l, _ := backend().List(); len(l) != 0 {
-		t.Fatalf("sessions left after quitting: %+v", l)
+		t.Fatalf("a stopped shell was replaced: %+v", l)
 	}
 }

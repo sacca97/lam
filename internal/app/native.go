@@ -94,6 +94,7 @@ type sessionActivitySnapshot struct {
 	LastOutputAt    time.Time `json:"lastOutputAt,omitempty"`
 	AttachedClients int       `json:"attachedClients,omitempty"`
 	State           string    `json:"state,omitempty"`    // "active" or "quiet", judged by the host
+	Program         string    `json:"program,omitempty"`  // the program in the foreground
 	Title           string    `json:"title,omitempty"`    // the program's terminal title
 	Notice          string    `json:"notice,omitempty"`   // its last desktop notification
 	NoticeAt        time.Time `json:"noticeAt,omitempty"` // when it sent it
@@ -316,7 +317,11 @@ func probeSession(name string) *sessionInfo {
 		}
 	}
 	conn.Close()
+	agent := paneAgent(activity.Program, meta.Command)
 	command := commandName(meta.Command)
+	if activity.Program != "" {
+		command = activity.Program
+	}
 	activityState := activity.State
 	if activityState == "" && !activity.LastOutputAt.IsZero() {
 		// A host started before it judged activity itself.
@@ -324,12 +329,12 @@ func probeSession(name string) *sessionInfo {
 			Now:          time.Now(),
 			LastOutputAt: activity.LastOutputAt,
 			RecentBytes:  activityOutputBytes,
-			AgentStatus:  agentStatus(name, meta.Command, meta.Created),
+			AgentStatus:  agentStatus(name, agent, meta.Created),
 		})
 	}
-	shell := isFallbackShellCommand(meta.Command)
+	shell := agent == "" // a terminal with no agent in front
 	title := activity.Title
-	if shell {
+	if isShellProgram(activity.Program) || activity.Program == "" && isFallbackShellCommand(meta.Command) {
 		title = "" // a shell's title is its prompt's user@host:dir
 	}
 	return &sessionInfo{

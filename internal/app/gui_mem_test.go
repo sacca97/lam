@@ -70,7 +70,6 @@ func TestMemRealSessionChurn(t *testing.T) {
 		}
 		g.applySessions(listSessionsWithError())
 		g.selected = name
-		g.termVisible = true
 		for k := 0; k < 4; k++ {
 			d.frame()
 			time.Sleep(20 * time.Millisecond)
@@ -83,12 +82,11 @@ func TestMemRealSessionChurn(t *testing.T) {
 		}
 	}
 	g.selected = ""
-	g.termVisible = false
 	for k := 0; k < 5; k++ {
 		d.frame()
 	}
 	h1, n1 := memNow()
-	t.Logf("terminals still held=%d (all sessions are dead); goroutines %d -> %d; heap %d -> %d KB", len(g.terminals), n0, n1, h0>>10, h1>>10)
+	t.Logf("panes still held=%d (all sessions are dead); goroutines %d -> %d; heap %d -> %d KB", len(g.panes), n0, n1, h0>>10, h1>>10)
 }
 
 // Thousands of frames with output scrolling: heap and goroutines.
@@ -102,7 +100,6 @@ func TestMemFrames(t *testing.T) {
 	defer killAndWait(t, b, "mem-yes")
 	g.applySessions(listSessionsWithError())
 	g.selected = "mem-yes"
-	g.termVisible = true
 	for k := 0; k < 50; k++ {
 		d.frame()
 		time.Sleep(5 * time.Millisecond)

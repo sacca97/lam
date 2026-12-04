@@ -26,17 +26,17 @@ type benchTerm struct {
 func newBenchTerm(b *testing.B, cols, rows int) *benchTerm {
 	e := testPane(b, cols, rows)
 	g := newTestApp(b, e)
-	g.mainView.setFontPx(14)
+	g.focusedPane().view.setFontPx(14)
 	bt := &benchTerm{e: e, g: g, cols: cols, rows: rows}
 	bt.gtx = layout.Context{Ops: &bt.ops, Now: time.Now(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
-	cw, ch := g.mainView.font.cellW, g.mainView.font.cellH
+	cw, ch := g.focusedPane().view.font.cellW, g.focusedPane().view.font.cellH
 	bt.gtx.Constraints = layout.Exact(image.Pt(cols*cw, rows*ch))
 	return bt
 }
 
 func (bt *benchTerm) frame() {
 	bt.ops.Reset()
-	bt.g.mainView.Layout(bt.gtx, true)
+	bt.g.focusedPane().view.Layout(bt.gtx, true)
 }
 
 // fill writes a screen of styled text: colors, bold, italic, underline,
@@ -121,7 +121,7 @@ func BenchmarkTermScrollback(b *testing.B) {
 		bt.fill(i)
 	}
 	bt.frame()
-	v := bt.g.mainView
+	v := bt.g.focusedPane().view
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

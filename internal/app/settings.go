@@ -21,21 +21,22 @@ const (
 
 // uiSettings are the interface preferences kept between runs.
 type uiSettings struct {
-	TerminalPlacement string   `json:"terminalPlacement"`
-	TerminalPercent   int      `json:"terminalPercent"`
-	SidebarWidth      int      `json:"sidebarWidth,omitempty"`      // 0 keeps the default
-	CollapsedProjects []string `json:"collapsedProjects,omitempty"` // folders folded in the sidebar
-	MuteNotifications bool     `json:"muteNotifications,omitempty"` // no desktop notification when an agent finishes
-	GUIFontSize       float32  `json:"guiFontSize,omitempty"`       // terminal text size in lam-gui, in sp
-	GUILastHost       string   `json:"guiLastHost,omitempty"`       // the host lam-gui last connected to
-	GUIGroup          string   `json:"guiGroup,omitempty"`          // the sidebar groups sessions by "state" (default) or "folder"
-	GUIHosts          []string `json:"guiHosts,omitempty"`          // hosts lam-gui connected to, latest first: shown in the sidebar to connect again
-	NoUpdateCheck     bool     `json:"noUpdateCheck,omitempty"`     // do not look for a newer release in the window
-	UI                string   `json:"ui,omitempty"`                // "tui" makes lam ssh use the terminal interface instead of the window
-	TailscaleAutoUp   bool     `json:"tailscaleAutoUp,omitempty"`   // turn Tailscale on without asking before reaching a tailnet host
-	TailnetHosts      []string `json:"tailnetHosts,omitempty"`      // hosts seen as machines of the tailnet
-	GUITheme          string   `json:"guiTheme,omitempty"`          // "dark" (default), "light", "catppuccin", "gruvbox", "nord" or "dracula"
-	GUISidebarWidth   float32  `json:"guiSidebarWidth,omitempty"`   // lam-gui sidebar width in dp; 0 keeps the default
+	TerminalPlacement string      `json:"terminalPlacement"`
+	TerminalPercent   int         `json:"terminalPercent"`
+	SidebarWidth      int         `json:"sidebarWidth,omitempty"`      // 0 keeps the default
+	CollapsedProjects []string    `json:"collapsedProjects,omitempty"` // folders folded in the sidebar
+	MuteNotifications bool        `json:"muteNotifications,omitempty"` // no desktop notification when an agent finishes
+	GUIFontSize       float32     `json:"guiFontSize,omitempty"`       // terminal text size in lam-gui, in sp
+	GUILastHost       string      `json:"guiLastHost,omitempty"`       // the host lam-gui last connected to
+	GUIGroup          string      `json:"guiGroup,omitempty"`          // the sidebar groups sessions by "state" (default) or "folder"
+	GUIHosts          []string    `json:"guiHosts,omitempty"`          // hosts lam-gui connected to, latest first: shown in the sidebar to connect again
+	NoUpdateCheck     bool        `json:"noUpdateCheck,omitempty"`     // do not look for a newer release in the window
+	UI                string      `json:"ui,omitempty"`                // "tui" makes lam ssh use the terminal interface instead of the window
+	TailscaleAutoUp   bool        `json:"tailscaleAutoUp,omitempty"`   // turn Tailscale on without asking before reaching a tailnet host
+	TailnetHosts      []string    `json:"tailnetHosts,omitempty"`      // hosts seen as machines of the tailnet
+	GUITheme          string      `json:"guiTheme,omitempty"`          // "dark" (default), "light", "catppuccin", "gruvbox", "nord" or "dracula"
+	GUISidebarWidth   float32     `json:"guiSidebarWidth,omitempty"`   // lam-gui sidebar width in dp; 0 keeps the default
+	GUILayouts        []*paneNode `json:"guiLayouts,omitempty"`        // lam-gui's split panes, by session name
 }
 
 // settingsCount is the number of rows in the settings box.

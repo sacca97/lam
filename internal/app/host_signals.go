@@ -35,7 +35,7 @@ func (h *hostSession) signalOptions() []gh.TerminalOption {
 		gh.WithBell(func(*gh.Terminal) {
 			// A shell rings for a failed completion; only an agent rings to
 			// say it is done or waiting.
-			if !isAgentCommand(h.metaSnapshot().Command) {
+			if h.agentNow() == "" {
 				return
 			}
 			now := time.Now().UnixNano()
@@ -102,4 +102,13 @@ func cleanSignalText(s string) string {
 		s = string(r[:159]) + "…"
 	}
 	return s
+}
+
+// agentNow is the agent in the session's foreground, as last read.
+func (h *hostSession) agentNow() string {
+	program := ""
+	if p := h.program.Load(); p != nil {
+		program = *p
+	}
+	return paneAgent(program, h.metaSnapshot().Command)
 }

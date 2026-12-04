@@ -99,8 +99,7 @@ func newTestApp(t testing.TB, e *embedded) *guiApp {
 	g.listed, g.selected = true, "claude-lam"
 	e.name = "claude-lam"
 	e.identity = sessionIdentity(g.sessions[2])
-	g.main = e
-	g.mainView.attach(e)
+	g.adoptPane("claude-lam", e)
 	return g
 }
 
@@ -141,7 +140,7 @@ func TestRenderScreenshot(t *testing.T) {
 	f, _ := os.Create(dir + "/gui.png")
 	png.Encode(f, img)
 	f.Close()
-	t.Logf("screenshot: %s/gui.png cell %v", dir, g.mainView.cellSize())
+	t.Logf("screenshot: %s/gui.png cell %v", dir, g.focusedPane().view.cellSize())
 	// The dialogs and the session menu, for a look.
 	for name, open := range map[string]func(){
 		"new":      g.openNewSession,
@@ -212,11 +211,11 @@ func TestEncodeKey(t *testing.T) {
 func TestScrollbackAndSelection(t *testing.T) {
 	e := testPane(t, 40, 5)
 	g := newTestApp(t, e)
-	g.mainView.setFontPx(14)
+	g.focusedPane().view.setFontPx(14)
 	for i := 0; i < 30; i++ {
 		e.em.Write([]byte(fmt.Sprintf("line-%02d alpha beta\r\n", i)))
 	}
-	v := g.mainView
+	v := g.focusedPane().view
 	v.update()
 	if v.scrollbar.Total <= v.scrollbar.Len {
 		t.Fatalf("no scrollback: %+v", v.scrollbar)
@@ -333,14 +332,14 @@ func TestRenderCost(t *testing.T) {
 	cols, rows := 200, 50
 	e := testPane(t, cols, rows)
 	g := newTestApp(t, e)
-	g.mainView.setFontPx(14)
+	g.focusedPane().view.setFontPx(14)
 	var ops op.Ops
 	gtx := layout.Context{Ops: &ops, Now: time.Now(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
-	cw, ch := g.mainView.font.cellW, g.mainView.font.cellH
+	cw, ch := g.focusedPane().view.font.cellW, g.focusedPane().view.font.cellH
 	gtx.Constraints = layout.Exact(image.Pt(cols*cw, rows*ch))
 	frame := func() {
 		ops.Reset()
-		g.mainView.Layout(gtx, true)
+		g.focusedPane().view.Layout(gtx, true)
 	}
 	fill := func(seed int) {
 		var sb strings.Builder
@@ -415,7 +414,7 @@ func TestGUITypingReachesTheSession(t *testing.T) {
 	defer g.shutdown()
 	d.frame()
 	d.frame()
-	if g.main == nil {
+	if g.focusedPane().p == nil {
 		t.Fatalf("session not attached: %q", g.message)
 	}
 	d.router.Queue(key.EditEvent{Text: "hello-gui"})
@@ -423,9 +422,9 @@ func TestGUITypingReachesTheSession(t *testing.T) {
 	d.frame()
 	screen := func() string {
 		var sb strings.Builder
-		for y := 0; y < g.main.em.Height(); y++ {
-			for x := 0; x < g.main.em.Width(); x++ {
-				if c := g.main.em.CellAt(x, y); c != nil {
+		for y := 0; y < g.focusedPane().p.em.Height(); y++ {
+			for x := 0; x < g.focusedPane().p.em.Width(); x++ {
+				if c := g.focusedPane().p.em.CellAt(x, y); c != nil {
 					sb.WriteString(c.Content)
 				}
 			}
@@ -442,10 +441,10 @@ func TestGUITypingReachesTheSession(t *testing.T) {
 	// Ctrl+C reaches the program: lam's shortcuts need Ctrl+Shift.
 	d.router.Queue(key.Event{Name: "C", Modifiers: key.ModCtrl, State: key.Press})
 	d.frame()
-	for i := 0; i < 50 && !g.main.done.Load(); i++ {
+	for i := 0; i < 50 && !g.focusedPane().p.done.Load(); i++ {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if !g.main.done.Load() {
+	if !g.focusedPane().p.done.Load() {
 		t.Error("Ctrl+C did not end cat")
 	}
 }
@@ -491,7 +490,7 @@ func TestGUIMouseReachesProgram(t *testing.T) {
 	d := &guiDriver{t: t, g: g}
 	d.frame()
 	d.frame()
-	cw, ch := g.mainView.font.cellW, g.mainView.font.cellH
+	cw, ch := g.focusedPane().view.font.cellW, g.focusedPane().view.font.cellH
 	// The terminal starts below the header; aim at cell (5, 3) of the pane.
 	origin := f32.Pt(float32(g.sidebarWidth(layout.Context{Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}, 1100)+1+gtx14()), float32(int(g.th.HeaderH)+int(g.th.TermPad)/2))
 	at := origin.Add(f32.Pt(float32(5*cw+cw/2), float32(3*ch+ch/2)))
@@ -525,7 +524,7 @@ func gtx14() int { return int(defaultGUITheme().TermPad) }
 func TestSmoothScrollMovesByPixels(t *testing.T) {
 	e := testPane(t, 40, 6)
 	g := newTestApp(t, e)
-	v := g.mainView
+	v := g.focusedPane().view
 	v.setFontPx(14)
 	for i := 0; i < 40; i++ {
 		e.em.Write([]byte(fmt.Sprintf("row %02d\r\n", i)))
@@ -675,5 +674,34 @@ func TestGUIDialogCardIgnoresInsideClicks(t *testing.T) {
 	click(700, 690) // below the card: the dimmed window
 	if g.dlg.kind != dlgNone {
 		t.Fatalf("a click outside left dialog %d open", g.dlg.kind)
+	}
+}
+
+// A split, for a look: the session, a shell below it and another beside.
+func TestRenderSplitScreenshot(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	e.em.Write([]byte(demoScreen))
+	for _, n := range []int{3, 4} {
+		p := testPane(t, 60, 20)
+		p.name, p.identity = g.sessions[n].Name, sessionIdentity(g.sessions[n])
+		p.em.Write([]byte("\x1b[38;5;108muser@host\x1b[0m:\x1b[34m~/src/lam\x1b[0m$ go test ./...\r\nok  \tlam\t3.1s\r\n$ "))
+		g.adoptPane(g.sessions[n].Name, p)
+	}
+	root := &paneNode{Name: "claude-lam"}
+	root.splitAt("claude-lam", "opencode-notes", splitRight)
+	root.splitAt("claude-lam", "shell-lam", splitDown)
+	g.layouts = []*paneNode{root}
+	g.windowFocused = true
+	img := renderGUI(t, g, 1240, 720, 1)
+	dir := os.Getenv("GUI_SHOT_DIR")
+	if dir == "" {
+		dir = t.TempDir()
+	}
+	f, _ := os.Create(dir + "/split.png")
+	png.Encode(f, img)
+	f.Close()
+	if g.panes["shell-lam"] == nil || g.panes["opencode-notes"] == nil {
+		t.Fatalf("panes = %v", g.panes)
 	}
 }

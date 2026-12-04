@@ -730,7 +730,7 @@ func cleanRemoteSessions(list []sessionInfo) []sessionInfo {
 			}
 			return r
 		}, s.CWD)
-		s.Title, s.Notice = cleanSignalText(s.Title), cleanSignalText(s.Notice)
+		s.Title, s.Notice, s.Command = cleanSignalText(s.Title), cleanSignalText(s.Notice), cleanSignalText(s.Command)
 		out = append(out, s)
 	}
 	return out

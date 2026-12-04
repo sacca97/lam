@@ -310,16 +310,9 @@ func (g *guiApp) switchBackend(b SessionBackend) {
 	_, oldHost := g.mb.Remote()
 	g.sideHost = "" // a host connected next sets it again
 	if oldHost != "" {
-		if g.main != nil && strings.HasPrefix(g.main.name, hostPrefix(oldHost)) {
-			g.closeMain()
-		}
-		for owner, p := range g.terminals {
-			if strings.HasPrefix(owner, hostPrefix(oldHost)) {
-				if g.termView.pane == p {
-					g.termView.attach(nil)
-				}
-				delete(g.terminals, owner)
-				go p.close()
+		for name := range g.panes {
+			if strings.HasPrefix(name, hostPrefix(oldHost)) {
+				g.dropPane(name)
 			}
 		}
 		for n := range g.attachFail {
@@ -329,7 +322,7 @@ func (g *guiApp) switchBackend(b SessionBackend) {
 		}
 		g.mu.Lock()
 		if strings.HasPrefix(g.selected, hostPrefix(oldHost)) {
-			g.selected, g.termVisible = "", false
+			g.selected = ""
 		}
 		g.mu.Unlock()
 	}

@@ -161,7 +161,7 @@ func TestNativeLifecycle(t *testing.T) {
 	if s.CWD != cwd {
 		t.Errorf("cwd = %q, want %q", s.CWD, cwd)
 	}
-	if s.Command != commandName("echo NATIVE-OK; sleep 60") {
+	if s.Command != "sleep" { // the program in front
 		t.Errorf("command = %q", s.Command)
 	}
 

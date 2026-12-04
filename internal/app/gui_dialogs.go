@@ -423,20 +423,11 @@ func (g *guiApp) confirmDialog() {
 				d.err = err.Error()
 				return
 			}
-			// The terminal's name follows its owner's.
-			if p, ok := g.terminals[old]; ok {
-				if g.termView.pane == p {
-					g.termView.attach(nil)
-				}
-				p.close()
-				delete(g.terminals, old)
+			for _, l := range g.layouts {
+				l.renamed(old, newName)
 			}
-			go func() {
-				if err := renameOwnedTerminals(old, newName); err != nil {
-					g.onUI(func() { g.say("Rename terminal of %s: %v", old, err) })
-				}
-			}()
-			g.closeMain()
+			g.saveLayouts()
+			g.dropPane(old)
 			g.refreshSessions()
 			g.filter = ""
 			g.selectSession(newName)
@@ -449,20 +440,7 @@ func (g *guiApp) confirmDialog() {
 			g.say("Stop %s: %v", t.Name, err)
 			return
 		}
-		if p, ok := g.terminals[t.Name]; ok {
-			if g.termView.pane == p {
-				g.termView.attach(nil)
-			}
-			delete(g.terminals, t.Name)
-			go disposeFallbackShell(p)
-		}
-		go killOwnedTerminals(t.Name)
-		if g.main != nil && g.main.name == t.Name {
-			g.closeMain()
-		}
-		if t.Name == g.selected {
-			g.termVisible = false
-		}
+		g.forgetPane(t.Name)
 		go clearUnread(t.Name)
 		g.refreshAsync()
 	case dlgQuitAll:
@@ -594,8 +572,6 @@ func (g *guiApp) advanceNewSession() {
 const (
 	settingTheme = iota
 	settingTextSize
-	settingPlacement
-	settingTermSize
 	settingNotify
 	settingTailscale
 	settingPasswords // the SSH passwords kept in the keychain
@@ -610,8 +586,6 @@ func settingSection(row int) string {
 	switch row {
 	case settingTheme:
 		return "Appearance"
-	case settingPlacement:
-		return "Terminal"
 	case settingNotify:
 		return "Notifications"
 	case settingTailscale:
@@ -642,14 +616,6 @@ func settingsHeight(gtx layout.Context) int {
 func (g *guiApp) changeSetting(row, step int) {
 	s := &g.settings
 	switch row {
-	case settingPlacement:
-		if s.TerminalPlacement == terminalRight {
-			s.TerminalPlacement = terminalBelow
-		} else {
-			s.TerminalPlacement = terminalRight
-		}
-	case settingTermSize:
-		s.TerminalPercent = cyclePercent(s.TerminalPercent, step)
 	case settingNotify:
 		s.MuteNotifications = !s.MuteNotifications
 		g.mu.Lock()
@@ -692,10 +658,6 @@ func (g *guiApp) changeSetting(row, step int) {
 
 func (g *guiApp) settingValues() [guiSettingsRows][2]string {
 	s := g.settings
-	placement := "Below"
-	if s.TerminalPlacement == terminalRight {
-		placement = "Right"
-	}
 	notify := "On"
 	if s.MuteNotifications {
 		notify = "Off"
@@ -708,8 +670,6 @@ func (g *guiApp) settingValues() [guiSettingsRows][2]string {
 	return [guiSettingsRows][2]string{
 		settingTheme:     {"Theme", theme},
 		settingTextSize:  {"Text size", textSizeLabel(g.fontSize(), s.GUIFontSize == 0)},
-		settingPlacement: {"Position", placement},
-		settingTermSize:  {"Size", fmt.Sprintf("%d%%", s.TerminalPercent)},
 		settingNotify:    {"Notify when an agent finishes", notify},
 		settingTailscale: {"Start Tailscale if it is off", tailscale},
 		settingPasswords: {"Saved SSH passwords", savedPasswordsLabel()},
@@ -725,9 +685,11 @@ func guiShortcuts() [][2]string {
 			{"Click a pane", "Type into it"},
 			{"⌘K", "Command palette: any session or action"},
 			{"⌘N", "New session"},
-			{"⌘T", "Toggle the session's terminal"},
+			{"⌘D, ⌘⇧D or ⌘T", "Split right, split down: a shell in the pane's folder"},
+			{"⌘⌥←/→/↑/↓", "Go to the pane on that side"},
+			{"⌘Z", "Zoom the pane; again to show the split"},
 			{"⌘R", "Rename session"},
-			{"⌘W", "Stop session"},
+			{"⌘W", "Stop the session in the pane"},
 			{"⌘↑/↓, ⌘⇧[ / ]", "Previous/next session"},
 			{"⌘F", "Filter sessions"},
 			{"⌘O", "Connect to a host over SSH"},
@@ -747,9 +709,11 @@ func guiShortcuts() [][2]string {
 		{"Click a pane", "Type into it"},
 		{"Ctrl+Shift+K", "Command palette: any session or action"},
 		{"Ctrl+Shift+N", "New session"},
-		{"Ctrl+Shift+T", "Toggle the session's terminal"},
+		{"Ctrl+Shift+D / T", "Split right / down: a shell in the pane's folder"},
+		{"Ctrl+Alt+←/→/↑/↓", "Go to the pane on that side"},
+		{"Ctrl+Shift+Z", "Zoom the pane; again to show the split"},
 		{"Ctrl+Shift+R", "Rename session"},
-		{"Ctrl+Shift+W", "Stop session"},
+		{"Ctrl+Shift+W", "Stop the session in the pane"},
 		{"Ctrl+Shift+↑/↓, Ctrl+PgUp/PgDn", "Previous/next session"},
 		{"Ctrl+Shift+F", "Filter sessions"},
 		{"Ctrl+Shift+O", "Connect to a host over SSH"},
@@ -1204,18 +1168,19 @@ func (g *guiApp) openRowMenu(s sessionInfo) {
 
 func (g *guiApp) layoutMenu(gtx layout.Context) {
 	m := g.menu
-	termLabel := "Open terminal"
-	if g.termVisible && m.s.Name == g.selected {
-		termLabel = "Close terminal"
-	}
 	items := []menuItem{
-		{termLabel, false, g.toggleTerminal},
 		{"Rename…", false, func() { g.openRename(m.s) }},
 		{"New session here…", false, func() { g.openNewSessionIn(m.s.CWD, m.s.Host) }},
 		{"Stop…", true, func() { g.openStop(m.s) }},
 	}
-	if m.front != "" && m.front != m.s.Name && !m.s.Shell {
-		items = slices.Insert(items, 1, menuItem{"Show beside", false, func() { g.selectSession(m.front); g.openBeside(m.s.Name) }})
+	if g.layoutOf(m.s.Name) >= 0 {
+		items = slices.Insert(items, 0, menuItem{"Take out of the split", false, func() { g.dropFromLayouts(m.s.Name) }})
+	}
+	if m.front != "" && m.front != m.s.Name {
+		front := m.front
+		items = slices.Insert(items, 0,
+			menuItem{"Split right with " + shortName(front), false, func() { g.selectSession(front); g.placeBeside(m.s.Name, splitRight) }},
+			menuItem{"Split down with " + shortName(front), false, func() { g.selectSession(front); g.placeBeside(m.s.Name, splitDown) }})
 	}
 	itemH, w, pad := gtx.Dp(36), gtx.Dp(230), gtx.Dp(5)
 	h := len(items)*itemH + 2*pad

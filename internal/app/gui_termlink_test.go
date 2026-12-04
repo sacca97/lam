@@ -58,10 +58,10 @@ func TestAgentPaneHighlightsLinks(t *testing.T) {
 			at += time.Millisecond
 			d.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(x, y), Time: at})
 			d.frame()
-			found = g.mainView.linkOn
+			found = g.focusedPane().view.linkOn
 		}
 	}
 	if !found {
-		t.Fatalf("no link was highlighted in the agent pane; rows: %v", len(g.mainView.lines))
+		t.Fatalf("no link was highlighted in the agent pane; rows: %v", len(g.focusedPane().view.lines))
 	}
 }
