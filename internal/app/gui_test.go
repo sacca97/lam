@@ -634,7 +634,7 @@ func TestGUIConnectLogsInInAPane(t *testing.T) {
 	}
 	select {
 	case s := <-backend.created:
-		if !strings.Contains(s.Command, "BatchMode=no") || !strings.Contains(s.Command, "'ssh'") {
+		if !strings.Contains(s.Command, "BatchMode=no") || !strings.Contains(s.Command, "/ssh' ") {
 			t.Fatalf("the login pane runs %q", s.Command)
 		}
 	case <-time.After(time.Second):
