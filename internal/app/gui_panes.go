@@ -26,6 +26,7 @@ type guiPane struct {
 	view     *termView
 	seen     bool      // drawn this frame
 	lastSeen time.Time // when it was last drawn
+	endedAt  time.Time // when its stream ended, for a session of this machine
 }
 
 // A pane that leaves the screen stays attached for a while, so going back
@@ -189,6 +190,20 @@ func (g *guiApp) paneFor(s sessionInfo, cols, rows int) *guiPane {
 	gp := g.panes[s.Name]
 	if gp != nil && gp.p != nil && gp.p.identity == sessionIdentity(s) {
 		p := gp.p
+		if p.done.Load() && s.Host == "" {
+			// The session ended (exit, or stopped elsewhere): its host closes
+			// the stream only after removing it, so the list is asked again
+			// now, and the pane goes with it. Attaching again would only find
+			// it gone. A stream that ended for another reason is attached
+			// again once the list still shows the session.
+			if gp.endedAt.IsZero() {
+				gp.endedAt = time.Now()
+				g.refreshAsync()
+			}
+			if time.Since(gp.endedAt) < 2*time.Second {
+				return gp
+			}
+		}
 		if !p.done.Load() || time.Since(p.started) < paneRestartHold || (hostOfName(p.name) != "" && !currentLinkStatus().Up) {
 			return gp
 		}
@@ -222,6 +237,10 @@ func (g *guiApp) paneFor(s sessionInfo, cols, rows int) *guiPane {
 func (g *guiApp) attached(s sessionInfo, p *embedded, err error) *guiPane {
 	if err != nil {
 		g.attachFail[s.Name] = time.Now()
+		if s.Host == "" && sockDead(err) {
+			g.refreshAsync() // it has just ended: nothing to say
+			return nil
+		}
 		name := s.Name
 		g.sayAction("Retry", func() { delete(g.attachFail, name) }, "Attach %s: %v", name, err)
 		return nil

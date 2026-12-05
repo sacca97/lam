@@ -39,7 +39,6 @@ const (
 	dlgSettings
 	dlgHelp
 	dlgConnect
-	dlgAsk
 	dlgUpdate
 	dlgPalette
 )
@@ -56,9 +55,8 @@ type dialog struct {
 	scroll  int  // pixels the content of a tall dialog is scrolled up
 	reveal  bool // bring the settings row into view
 	scrim   bool
-	cardTag bool    // the card takes presses, so only the scrim around it dismisses
-	busy    bool    // connecting
-	ask     *sshAsk // a yes/no question from a connection being made
+	cardTag bool // the card takes presses, so only the scrim around it dismisses
+	busy    bool // connecting
 }
 
 // textField is a one-line editor using the TUI's editing helpers.
@@ -218,9 +216,6 @@ func (g *guiApp) openQuitAll() {
 }
 
 func (g *guiApp) closeDialog() {
-	if g.dlg.kind == dlgAsk {
-		g.answerAsk(sshAnswer{cancel: true})
-	}
 	if g.dlg.kind == dlgConnect && g.dlg.busy {
 		g.connID++ // the attempt under way no longer counts
 	}
@@ -300,13 +295,6 @@ func (g *guiApp) dialogKey(gtx layout.Context, ev key.Event) {
 		case d.field.key(ev):
 			d.err = ""
 		}
-	case dlgAsk:
-		switch {
-		case esc:
-			g.closeDialog()
-		case enter:
-			g.confirmDialog()
-		}
 	case dlgNewSession:
 		switch {
 		case esc:
@@ -367,9 +355,6 @@ func (g *guiApp) confirmDialog() {
 		if !d.busy {
 			g.startConnect(d.field.String())
 		}
-	case dlgAsk:
-		g.answerAsk(sshAnswer{yes: true})
-		g.dlg = g.askPrev
 	case dlgNewSession:
 		g.advanceNewSession()
 	case dlgUpdate:
@@ -503,7 +488,6 @@ const (
 	settingTheme = iota
 	settingTextSize
 	settingNotify
-	settingTailscale
 	settingUpdates // look for a newer release
 	settingVersion // the version, and the update when there is one
 	guiSettingsRows
@@ -517,8 +501,6 @@ func settingSection(row int) string {
 		return "Appearance"
 	case settingNotify:
 		return "Notifications"
-	case settingTailscale:
-		return "Connections"
 	case settingUpdates:
 		return "Updates"
 	}
@@ -555,8 +537,6 @@ func (g *guiApp) changeSetting(row, step int) {
 	case settingTheme:
 		s.GUITheme = nextTheme(g.th.Name, step)
 		g.setTheme(s.GUITheme)
-	case settingTailscale:
-		s.TailscaleAutoUp = !s.TailscaleAutoUp
 	case settingUpdates:
 		s.NoUpdateCheck = !s.NoUpdateCheck
 		switch {
@@ -587,17 +567,12 @@ func (g *guiApp) settingValues() [guiSettingsRows][2]string {
 		notify = "Off"
 	}
 	theme := g.th.Title
-	tailscale := "Ask first"
-	if s.TailscaleAutoUp {
-		tailscale = "Turn on"
-	}
 	return [guiSettingsRows][2]string{
-		settingTheme:     {"Theme", theme},
-		settingTextSize:  {"Text size", textSizeLabel(g.fontSize(), s.GUIFontSize == 0)},
-		settingNotify:    {"Notify when an agent finishes", notify},
-		settingTailscale: {"Start Tailscale if it is off", tailscale},
-		settingUpdates:   {"Look for updates", map[bool]string{true: "On", false: "Off"}[updateChecksOn(s)]},
-		settingVersion:   {"lam " + shownVersion(), g.upd.versionStatus()},
+		settingTheme:    {"Theme", theme},
+		settingTextSize: {"Text size", textSizeLabel(g.fontSize(), s.GUIFontSize == 0)},
+		settingNotify:   {"Notify when an agent finishes", notify},
+		settingUpdates:  {"Look for updates", map[bool]string{true: "On", false: "Off"}[updateChecksOn(s)]},
+		settingVersion:  {"lam " + shownVersion(), g.upd.versionStatus()},
 	}
 }
 
@@ -716,9 +691,6 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 			_, host := g.mb.Remote()
 			body = []string{"Connected to " + host + ". Leave it empty to disconnect."}
 		}
-	case dlgAsk:
-		title, ok, cancel = d.ask.title, d.ask.yesLabel, "Cancel"
-		body = []string{d.ask.text}
 	case dlgUpdate:
 		title, ok, cancel, body = g.updateDialogText()
 	case dlgSettings:

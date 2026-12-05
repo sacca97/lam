@@ -147,14 +147,11 @@ func TestRenderScreenshot(t *testing.T) {
 		"stop":     func() { g.openStop(g.sessions[2]) },
 		"settings": func() { g.dlg = dialog{kind: dlgSettings} },
 		"connect":  func() { g.openConnect() },
-		"ask": func() {
-			g.dlg = dialog{kind: dlgAsk, ask: &sshAsk{title: "Tailscale is off", yesLabel: "Turn on", text: "build-box is on your tailnet, which needs Tailscale. Turn it on? lam will do this by itself next time."}}
-		},
-		"menu":    func() { g.dlg = dialog{}; g.menu = &rowMenu{s: g.sessions[2], at: image.Pt(120, 230)} },
-		"palette": g.openPalette,
-		"help":    func() { g.dlg = dialog{kind: dlgHelp} },
-		"rename":  func() { g.openRename(g.sessions[2]) },
-		"quit":    func() { g.dlg = dialog{kind: dlgQuitAll} },
+		"menu":     func() { g.dlg = dialog{}; g.menu = &rowMenu{s: g.sessions[2], at: image.Pt(120, 230)} },
+		"palette":  g.openPalette,
+		"help":     func() { g.dlg = dialog{kind: dlgHelp} },
+		"rename":   func() { g.openRename(g.sessions[2]) },
+		"quit":     func() { g.dlg = dialog{kind: dlgQuitAll} },
 	} {
 		g.dlg, g.menu = dialog{}, nil
 		open()

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"fmt"
 	"strings"
 )
 
@@ -17,29 +16,12 @@ import (
 // dialog shows the outcome. What ssh asks (a password, a new host key) is
 // asked in a login pane running ssh itself.
 
-// sshAsk is a yes/no question a connection being made has for the person.
-type sshAsk struct {
-	id       int // the connection attempt asking
-	title    string
-	text     string
-	yesLabel string
-	reply    chan sshAnswer
-	answer   bool // replied already
-}
-
-type sshAnswer struct {
-	yes    bool
-	cancel bool
-}
-
 // connectResult is a finished connection attempt, waiting for the UI goroutine.
 type connectResult struct {
-	id       int
-	host     string
-	b        *sshSessionBackend
-	err      error
-	tailnet  string // the host's name when it is a machine of the tailnet
-	autoTSUp bool   // the person said to turn Tailscale on without asking
+	id   int
+	host string
+	b    *sshSessionBackend
+	err  error
 }
 
 // wake redraws the window after something happened off the UI goroutine.
@@ -73,121 +55,26 @@ func (g *guiApp) startConnect(host string) {
 	g.connID++
 	id := g.connID
 	d.busy, d.err = true, ""
-	knownTailnet := append([]string(nil), g.settings.TailnetHosts...)
-	autoUp := g.settings.TailscaleAutoUp
 	go func() {
-		tailnet, enableAuto, err := g.prepareTailnet(id, host, knownTailnet, autoUp)
-		var b *sshSessionBackend
-		if err == nil {
-			b, err = newSSHSessionBackendKeysFirst(host)
-		}
+		b, err := newSSHSessionBackendKeysFirst(host)
 		g.mu.Lock()
-		g.connRes = &connectResult{id: id, host: host, b: b, err: err, tailnet: tailnet, autoTSUp: enableAuto}
+		g.connRes = &connectResult{id: id, host: host, b: b, err: err}
 		g.mu.Unlock()
 		g.wake()
 	}()
 }
 
-// prepareTailnet makes sure Tailscale can carry the connection when the host is
-// on a tailnet: an offline peer is reported at once, and a stopped Tailscale is
-// turned on, after asking unless the person allowed it before. It returns the
-// host's name when it is a tailnet machine, so later connects know it even
-// while Tailscale is off. Without Tailscale, or when its state cannot be read,
-// it does nothing and the connection is tried as it is.
-func (g *guiApp) prepareTailnet(id int, spec string, known []string, auto bool) (tailnet string, enableAuto bool, err error) {
-	if !tailscaleInstalled() {
-		return "", false, nil
-	}
-	name := hostnameOf(spec)
-	isTailnet := looksTailnet(name) || slices.Contains(known, name)
-	st, rerr := readTailscale()
-	if rerr != nil {
-		return "", false, nil
-	}
-	switch st.Backend {
-	case "Running":
-		if p, ok := st.peerFor(name); ok {
-			if !p.Online {
-				return name, false, fmt.Errorf("%s is offline in your tailnet", name)
-			}
-			return name, false, nil
-		}
-		return "", false, nil
-	case "NeedsLogin", "NeedsMachineAuth":
-		if isTailnet {
-			return "", false, fmt.Errorf("Tailscale needs you to log in: open the Tailscale app, then connect again")
-		}
-		return "", false, nil
-	}
-	if !isTailnet {
-		return "", false, nil
-	}
-	tailnet = name
-	if !auto {
-		a := g.ask(&sshAsk{
-			id:       id,
-			title:    "Tailscale is off",
-			yesLabel: "Turn on",
-			text:     name + " is on your tailnet, which needs Tailscale. Turn it on? lam will do this by itself next time.",
-		})
-		if a.cancel || !a.yes {
-			return "", false, fmt.Errorf("Tailscale is off")
-		}
-		enableAuto = true
-	}
-	if err := tailscaleUp(); err != nil {
-		return "", false, err
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if s, err := readTailscale(); err == nil && s.Backend == "Running" {
-			return tailnet, enableAuto, nil
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	return "", false, fmt.Errorf("Tailscale did not come up: open the Tailscale app to see why")
-}
-
-func (g *guiApp) ask(a *sshAsk) sshAnswer {
-	a.reply = make(chan sshAnswer, 1)
-	g.mu.Lock()
-	g.askReq = a
-	g.mu.Unlock()
-	g.wake()
-	return <-a.reply
-}
-
-// answerAsk replies to the open question, once.
-func (g *guiApp) answerAsk(a sshAnswer) {
-	q := g.dlg.ask
-	if q == nil || q.answer {
-		return
-	}
-	q.answer = true
-	q.reply <- a
-}
-
-// pollConnect brings questions and results from the connecting goroutine into
-// the interface. It runs at the start of each frame.
+// pollConnect brings the result of a connection attempt into the interface.
+// It runs at the start of each frame.
 func (g *guiApp) pollConnect() {
 	g.mu.Lock()
-	q, res := g.askReq, g.connRes
-	g.askReq, g.connRes = nil, nil
+	res := g.connRes
+	g.connRes = nil
 	g.mu.Unlock()
-	if q != nil {
-		if q.id != g.connID || g.dlg.kind != dlgConnect {
-			// An abandoned attempt, or something else is open: say no.
-			q.answer = true
-			q.reply <- sshAnswer{cancel: true}
-		} else {
-			g.askPrev = g.dlg
-			g.dlg = dialog{kind: dlgAsk, ask: q}
-		}
-	}
 	if res == nil {
 		return
 	}
-	if res.id != g.connID || res.err != nil && g.dlg.kind != dlgConnect && g.dlg.kind != dlgAsk {
+	if res.id != g.connID || res.err != nil && g.dlg.kind != dlgConnect {
 		// Cancelled, or failed with the dialog already closed.
 		if res.err == nil {
 			go res.b.Close()
@@ -205,9 +92,6 @@ func (g *guiApp) pollConnect() {
 	}
 	g.loginTried = ""
 	if res.err != nil {
-		if g.dlg.kind == dlgAsk {
-			g.dlg = g.askPrev
-		}
 		g.dlg.busy, g.dlg.err = false, res.err.Error()
 		return
 	}
@@ -216,12 +100,6 @@ func (g *guiApp) pollConnect() {
 	g.settings.GUIHosts = append([]string{res.host}, slices.DeleteFunc(slices.Clone(g.settings.GUIHosts), func(h string) bool { return h == res.host })...)
 	if len(g.settings.GUIHosts) > 8 {
 		g.settings.GUIHosts = g.settings.GUIHosts[:8]
-	}
-	if res.tailnet != "" && !slices.Contains(g.settings.TailnetHosts, res.tailnet) {
-		g.settings.TailnetHosts = append(g.settings.TailnetHosts, res.tailnet)
-	}
-	if res.autoTSUp {
-		g.settings.TailscaleAutoUp = true
 	}
 	saveSettings(g.settings)
 	g.switchBackend(res.b)

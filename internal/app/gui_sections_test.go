@@ -245,18 +245,18 @@ func TestGUISettingsScrollOnAShortWindow(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
 	g.dlg = dialog{kind: dlgSettings}
-	renderGUI(t, g, 900, 420, 1)
+	renderGUI(t, g, 900, 330, 1)
 	if g.dlg.scroll != 0 {
 		t.Fatalf("scrolled before anything moved: %d", g.dlg.scroll)
 	}
 	g.dlg.row, g.dlg.reveal = guiSettingsRows-1, true
 	for range 3 {
-		renderGUI(t, g, 900, 420, 1)
+		renderGUI(t, g, 900, 330, 1)
 	}
 	if g.dlg.scroll == 0 {
 		t.Fatal("the last row was not scrolled into view")
 	}
-	img := renderGUI(t, g, 900, 420, 1)
+	img := renderGUI(t, g, 900, 330, 1)
 	dir := os.Getenv("GUI_SHOT_DIR")
 	if dir == "" {
 		dir = t.TempDir()

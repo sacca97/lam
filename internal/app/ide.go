@@ -51,6 +51,7 @@ const (
 )
 
 type embedded struct {
+	endedAt        time.Time // when its stream ended, seen by the interface
 	name           string
 	identity       string
 	shell          bool
@@ -965,6 +966,16 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 			if remoteMode && p.done.Load() && p.identity == sessionIdentity(s) && !currentLinkStatus().Up {
 				return p // the screen stays as it was until the connection returns
 			}
+			if p.done.Load() && !remoteMode && p.identity == sessionIdentity(s) && (p.endedAt.IsZero() || time.Since(p.endedAt) < 2*time.Second) {
+				// The session ended (exit, or stopped elsewhere): its host closes
+				// the stream after removing it, so the list is read again and
+				// the pane goes with it, with nothing to report.
+				if p.endedAt.IsZero() {
+					p.endedAt = time.Now()
+					refreshSessions()
+				}
+				return p
+			}
 			if p.done.Load() && time.Since(p.started) < paneRestartHold {
 				// It ended right after attaching: the session is most likely gone.
 				// Attaching again at once would loop for as long as the list
@@ -983,6 +994,10 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 		}
 		p, err := startEmbedded(name, max(1, w), max(1, h), dirty)
 		if err != nil {
+			if !remoteMode && sockDead(err) {
+				refreshSessions() // it has just ended
+				return nil
+			}
 			message = fmt.Sprintf("Attach %s: %v", name, err)
 			return nil
 		}

@@ -91,7 +91,6 @@ type guiApp struct {
 	nsView        uintptr              // the macOS window's view, to style its title bar
 	statusSince   map[string]time.Time // when each session's status last changed
 	lastStatus    map[string]string
-	askReq        *sshAsk        // a question from the SSH client, to show
 	connRes       *connectResult // a finished connection attempt
 	login         *sshLogin      // a pane where ssh asks to log in
 	loginTried    string         // the host just logged in to: if ssh still asks, say so
@@ -99,7 +98,6 @@ type guiApp struct {
 	// Everything below belongs to the UI goroutine.
 	connID    int          // the connection attempt that counts
 	gen       atomic.Int64 // counts backend switches
-	askPrev   dialog       // the connect dialog, while a question covers it
 	selected  string
 	filter    string
 	title     string // the window title now set
@@ -1715,6 +1713,11 @@ func (g *guiApp) pruneGone() {
 		}
 	}
 	g.pruneLayouts(live)
+	for n := range g.panes {
+		if _, starting := g.pending[n]; !live[n] && !starting && hostOfName(n) == "" {
+			g.dropPane(n) // a session of this machine that ended: nothing to go back to
+		}
+	}
 }
 
 // sourceFor is where folders are browsed for the machine a session is on.

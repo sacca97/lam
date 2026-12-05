@@ -17,8 +17,6 @@ type uiSettings struct {
 	GUIHosts          []string    `json:"guiHosts,omitempty"`          // hosts lam-gui connected to, latest first: shown in the sidebar to connect again
 	NoUpdateCheck     bool        `json:"noUpdateCheck,omitempty"`     // do not look for a newer release in the window
 	UI                string      `json:"ui,omitempty"`                // "tui" makes lam ssh use the terminal interface instead of the window
-	TailscaleAutoUp   bool        `json:"tailscaleAutoUp,omitempty"`   // turn Tailscale on without asking before reaching a tailnet host
-	TailnetHosts      []string    `json:"tailnetHosts,omitempty"`      // hosts seen as machines of the tailnet
 	GUITheme          string      `json:"guiTheme,omitempty"`          // "dark" (default), "light", "catppuccin", "gruvbox", "nord" or "dracula"
 	GUISidebarWidth   float32     `json:"guiSidebarWidth,omitempty"`   // lam-gui sidebar width in dp; 0 keeps the default
 	Layouts           []*paneNode `json:"layouts,omitempty"`           // the split panes, by session name, in the window and the terminal interface
