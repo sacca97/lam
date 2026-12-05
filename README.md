@@ -121,7 +121,7 @@ In the Sessions view:
 - Sessions survive closing LAM. If their hosts were ended by a reboot, crash or logout, LAM offers to restore them on the next start (`y` restore, `n` discard), reopening each agent in its directory and resuming its last conversation (`claude --continue`, `codex resume --last`, `pi`/`omp`/`opencode`/`agy --continue`). This also works over `lam ssh`: the remote host keeps the list and restores on its own side. `lam restore` does the same locally from the command line and `lam restore --list` shows what it would do. Sessions you stop yourself or whose command exits are not offered.
 - `F2` collapses or expands the sidebar. Drag across a pane to select and copy text; hold `Shift` when the program in it uses the mouse.
 - `Ctrl+↑` / `Ctrl+↓` switch to the previous or next session from anywhere. `Ctrl+D` or `q` detaches: LAM closes and every session keeps running. `Ctrl+Q` quits from anywhere and, after confirmation, stops all sessions. Both are intercepted before the focused program sees them.
-- In the window, the sidebar has one tab per machine (this one, the host connected, and hosts connected to before, which stay as tabs to connect again). As in herdr, sessions are listed by project: each folder is a numbered heading with a dot for its most pressing state, and under it each session has a dot and its name, with the state in a word when it calls for you: red *needs you* when the agent waits for an answer, green *working*, warm *done* (it finished and you have not looked at it yet); idle sessions have a ring and no word. The button with the filter icon at the bottom of the sidebar (or *group by state* in the palette) lists them under their state instead: needs you, done, working, idle, with each session's project beside it. Hovering a row shows its program and folder. For Claude Code, Codex, OpenCode, Pi and Antigravity the state is read from the agent's screen with [herdr](https://github.com/ogulcancelik/herdr)'s detection rules, with no hooks to install: the spinner means working, the prompt means idle, an approval or a question means it needs you. Any other agent becomes done when it rings the terminal bell or sends a terminal notification (OSC 9 or 777); the notification's text is shown on the desktop. Restoring after a reboot resumes the agent that was in each pane. Panes have no headings: with panes split, an outline marks the pane the keys go to, and the buttons at the top (split, rename, zoom, close) act on it.
+- In the window, the sidebar is one list. With a host connected, each machine's sessions come under a heading with its name (this machine first); a click folds it, and hovering it offers a new session there or, for the host, to disconnect. The server button at the top connects to a host; hosts connected to before are offered there. On macOS the window's close, minimize and zoom buttons sit at the left of the sidebar's top row, as in herdr. As in herdr, sessions are listed by project: each folder is a numbered heading with a dot for its most pressing state, and under it each session has a dot and its name, with the state in a word when it calls for you: red *needs you* when the agent waits for an answer, green *working*, warm *done* (it finished and you have not looked at it yet); idle sessions have a ring and no word. The button with the filter icon at the bottom of the sidebar (or *group by state* in the palette) lists them under their state instead: needs you, done, working, idle, with each session's project beside it. Hovering a row shows its program and folder. For Claude Code, Codex, OpenCode, Pi and Antigravity the state is read from the agent's screen with [herdr](https://github.com/ogulcancelik/herdr)'s detection rules, with no hooks to install: the spinner means working, the prompt means idle, an approval or a question means it needs you. Any other agent becomes done when it rings the terminal bell or sends a terminal notification (OSC 9 or 777); the notification's text is shown on the desktop. Restoring after a reboot resumes the agent that was in each pane. Panes have no headings: with panes split, an outline marks the pane the keys go to, and the buttons at the top (split, rename, zoom, close) act on it.
 - Settings → Theme goes round Dark, Light, Catppuccin, Gruvbox, Nord and Dracula (or set `LAM_GUI_THEME`); the terminal colours follow the theme.
 - Dragging the edge of the sidebar or a divider between panes resizes it, and double-clicking the sidebar edge restores its default width; project headings in the sidebar fold with `←` or `Space`.
 - `?` opens the shortcut help.
@@ -193,12 +193,13 @@ compiled in CI. Development builds (not an exact tag) are never compared by vers
 
 ## Uninstall
 
-If the system service is installed, remove it first, then remove the binary:
-
 ```sh
-lam uninstall-service
 make uninstall
 ```
+
+An older lam could install a `lam daemon` login service (systemd, or a launchd agent that macOS lists
+under background items). The lam server does its work now: updating takes the service away, and so does
+`lam uninstall-service`.
 
 ## License
 

@@ -460,7 +460,9 @@ func (g *guiApp) setTheme(name string) {
 func (g *guiApp) run() error {
 	g.win = new(app.Window)
 	g.win.Option(app.Title("lam"), app.Size(1240, 780), app.MinSize(560, 340))
-	if guiOwnTitleBar {
+	if guiOwnTitleBar || guiMac {
+		// On macOS this keeps the native buttons, moved into the sidebar's top
+		// row (see gui_style_darwin.go), and drops the bar they sat in.
 		g.win.Option(app.Decorated(false))
 	}
 	go func() {
@@ -564,6 +566,7 @@ func (g *guiApp) updateTitle() {
 		g.title = title
 		if g.win != nil {
 			g.win.Option(app.Title(title))
+			g.placeWindowButtons() // setting an option hides them again
 		}
 	}
 }
@@ -1048,9 +1051,14 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 	moveArea(gtx, image.Rect(0, 0, width, h))
 	paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect{Min: image.Pt(0, h-max(1, gtx.Dp(1))), Max: image.Pt(width, h)}.Op())
 	if g.hideSide {
-		// With the sidebar away, the button that brings it back is at the left.
+		// With the sidebar away, the button that brings it back is at the left,
+		// after the window's own buttons on macOS.
 		b := gtx.Dp(30)
-		r := image.Rect(gtx.Dp(8), cy-b/2, gtx.Dp(8)+b, cy+b/2)
+		x0 := gtx.Dp(8)
+		if guiMac {
+			x0 = gtx.Dp(macButtonsW)
+		}
+		r := image.Rect(x0, cy-b/2, x0+b, cy+b/2)
 		if g.ghostButton(gtx, "side-show", r, "Show sidebar  "+g.sideToggleKey(), false, icon(icSidebar)) {
 			g.hideSide = false
 		}
@@ -1434,17 +1442,19 @@ func (g *guiApp) filterInsert(text string) {
 	g.filter = g.filterEd.String()
 }
 
-// guiRow is one line of the session list: a project heading or a session.
+// guiRow is one line of the session list: a machine heading, a project or
+// state heading, or a session.
 type guiRow struct {
+	machine   bool // the heading over one machine's sessions, when there are two
 	stateHead bool // the heading over the sessions in one state, when grouped by state
 	header    bool
 	num       int          // a project's place in the list, from 1
 	state     sessionPhase // a project's most pressing state
-	host      string       // the machine, for a project heading
+	host      string       // the machine, for a machine or project heading
 	first     bool         // a project heading right under its section heading
 	cwd       string
 	label     string
-	count     int
+	count     int // a machine's unread sessions
 	folded    bool
 	s         sessionInfo
 }
@@ -1484,8 +1494,9 @@ func (g *guiApp) cachedRows() []guiRow {
 	return c.rows
 }
 
-// tabHost is the machine the sidebar shows: "" for this one. A host that is
-// no longer connected falls back to this machine.
+// tabHost is the machine of the session last selected: "" for this one. A
+// new session opens there. A host that is no longer connected falls back to
+// this machine.
 func (g *guiApp) tabHost() string {
 	if g.sideHost != "" {
 		if r, h := g.mb.Remote(); r != nil && h == g.sideHost {
@@ -1496,7 +1507,7 @@ func (g *guiApp) tabHost() string {
 }
 
 // isSession is whether the row is a session, not a heading.
-func (r guiRow) isSession() bool { return !r.header && !r.stateHead }
+func (r guiRow) isSession() bool { return !r.header && !r.stateHead && !r.machine }
 
 // groupByState is whether the sidebar lists the sessions by state rather
 // than by project.
@@ -1509,21 +1520,52 @@ func (g *guiApp) setGroupByState(on bool) {
 	g.rowsVer.Add(1)
 }
 
-// sidebarRows lists the sessions of the machine in front, by project as
-// herdr lists its workspaces, or by state.
+// sidebarRows lists the sessions in one list: by project as herdr lists its
+// workspaces, or by state. With a host connected, each machine's sessions
+// come under its own heading, this machine's first.
 func (g *guiApp) sidebarRows(list []sessionInfo) []guiRow {
-	host := g.tabHost()
-	var here []sessionInfo
-	for _, s := range list {
-		if s.Host == host {
-			here = append(here, s)
+	group := g.folderRows
+	if g.groupByState() {
+		group = g.stateRows
+	}
+	_, remote := g.mb.Remote()
+	if remote == "" {
+		return group(list)
+	}
+	var rows []guiRow
+	for _, host := range []string{"", remote} {
+		var here []sessionInfo
+		unread := 0
+		for _, s := range list {
+			if s.Host == host {
+				here = append(here, s)
+				if s.Unread {
+					unread++
+				}
+			}
+		}
+		label := host
+		if host == "" {
+			label = g.hostLabel()
+		}
+		folded := g.collapsed[machineKey(host)]
+		rows = append(rows, guiRow{machine: true, host: host, label: label, count: unread, folded: folded, first: len(rows) == 0})
+		if !folded {
+			rows = append(rows, group(here)...)
 		}
 	}
-	if g.groupByState() {
-		return g.stateRows(here)
+	n := 0
+	for i := range rows {
+		if rows[i].header {
+			n++
+			rows[i].num = n
+		}
 	}
-	return g.folderRows(here)
+	return rows
 }
+
+// machineKey is a machine's entry in the folded set, apart from any folder.
+func machineKey(host string) string { return "\x01machine\x00" + host }
 
 // stateRows lists the sessions under their state, the most pressing first,
 // and the ones that changed last first within each.

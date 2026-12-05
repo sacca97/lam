@@ -14,52 +14,49 @@ import (
 	"gioui.org/io/pointer"
 )
 
-// The sidebar lists one machine's sessions at a time, the one whose tab is in
-// front, even when the same folder is open on both.
-func TestGUISidebarShowsOneMachineAtATime(t *testing.T) {
+// The sidebar is one list: with a host connected each machine's sessions
+// come under its heading, this machine's first, even when the same folder
+// is open on both. A folded machine keeps only its heading.
+func TestGUISidebarListsEveryMachine(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
+	local := len(g.sidebarRows(g.sessions))
+	for _, r := range g.sidebarRows(g.sessions) {
+		if r.machine {
+			t.Fatal("a machine heading with no host connected")
+		}
+	}
 	g.mb.SetRemote(&fakeBackend{name: "ssh:build-box"})
 	g.remote.Store(true)
 	g.sessions = append(g.sessions,
-		sessionInfo{Name: "build-box/claude-api", Host: "build-box", CWD: "/home/user/src/api", Command: "claude", Activity: "active"},
+		sessionInfo{Name: "build-box/claude-api", Host: "build-box", CWD: "/home/user/src/api", Command: "claude", Activity: "active", Unread: true},
 		sessionInfo{Name: "build-box/shell-data", Host: "build-box", CWD: "/srv/data", Shell: true, Activity: "quiet"},
 	)
 	g.sessions = sortedCopy(g.sessions)
-	sessionsIn := func(rows []guiRow) (names []string) {
-		for _, r := range rows {
-			if !r.header {
-				names = append(names, r.s.Name)
-			}
+	rows := g.sidebarRows(g.sessions)
+	var machines []guiRow
+	host := "?"
+	for _, r := range rows {
+		if r.machine {
+			machines, host = append(machines, r), r.host
+			continue
 		}
-		return
-	}
-	g.sideHost = ""
-	if got := sessionsIn(g.sidebarRows(g.sessions)); len(got) != 5 {
-		t.Fatalf("this machine's sessions = %v", got)
-	}
-	g.sideHost = "build-box"
-	if got := sessionsIn(g.sidebarRows(g.sessions)); len(got) != 2 || got[0] != "build-box/claude-api" && got[1] != "build-box/claude-api" {
-		t.Fatalf("the host's sessions = %v", got)
-	}
-	// By folder there are headings for the folders on that machine only.
-	headers := 0
-	for _, r := range g.sidebarRows(g.sessions) {
-		if r.header {
-			headers++
+		if r.isSession() && r.s.Host != host {
+			t.Fatalf("%s listed under machine %q", r.s.Name, host)
 		}
 	}
-	if headers != 2 { // api, data
-		t.Fatalf("project headings = %d", headers)
+	if len(machines) != 2 || machines[0].host != "" || machines[1].host != "build-box" || machines[1].count != 1 {
+		t.Fatalf("machine headings = %+v", machines)
 	}
-	// A host that is no longer connected falls back to this machine.
-	g.mb.SetRemote(nil)
-	if g.tabHost() != "" {
-		t.Fatalf("tab host = %q after disconnecting", g.tabHost())
+	if len(rows) != local+2+4 { // two machine headings, the host's two projects and two sessions
+		t.Fatalf("rows = %d, want %d", len(rows), local+6)
 	}
+	g.toggleProject(machineKey("build-box"))
+	if got := len(g.sidebarRows(g.sessions)); got != local+2 {
+		t.Fatalf("rows with the host folded = %d, want %d", got, local+2)
+	}
+	g.toggleProject(machineKey("build-box"))
 
-	g.mb.SetRemote(&fakeBackend{name: "ssh:build-box"})
-	g.sideHost = "build-box"
 	img := renderGUI(t, g, 1240, 720, 1)
 	dir := os.Getenv("GUI_SHOT_DIR")
 	if dir == "" {
@@ -191,30 +188,19 @@ func TestGUIProjectPlusStaysUnderThePointer(t *testing.T) {
 	}
 }
 
-// Hosts connected to before stay as tabs, not connected, until they are
+// A host connected to before is kept for the connect dialog until it is
 // forgotten.
-func TestSidebarKeepsSavedHosts(t *testing.T) {
+func TestForgetHost(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
 	g.settings.GUIHosts = []string{"fedora", "lab-box"}
-	saved := func() (names []string) {
-		for _, tab := range g.sideTabs() {
-			if !tab.connected {
-				names = append(names, tab.label)
-			}
-		}
-		return
-	}
-	if got := saved(); len(got) != 2 || got[0] != "fedora" || got[1] != "lab-box" {
-		t.Fatalf("saved hosts shown: %v", got)
-	}
 	g.forgetHost("fedora")
-	if got := saved(); len(got) != 1 || got[0] != "lab-box" {
+	if got := g.settings.GUIHosts; len(got) != 1 || got[0] != "lab-box" {
 		t.Fatalf("after forgetting: %v", got)
 	}
 }
 
-func TestGUINewSessionFollowsTheTabInFront(t *testing.T) {
+func TestGUINewSessionFollowsTheSelectedMachine(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
 	g.mb.SetRemote(&fakeBackend{name: "ssh:build-box"})
@@ -222,17 +208,17 @@ func TestGUINewSessionFollowsTheTabInFront(t *testing.T) {
 	g.mu.Lock()
 	g.sessions = append(g.sessions, sessionInfo{Name: "build-box/claude", Host: "build-box", CWD: "/srv/api", Command: "claude"})
 	g.mu.Unlock()
-	g.selectSession("build-box/claude") // brings the host's tab to the front
+	g.selectSession("build-box/claude")
 	if g.tabHost() != "build-box" {
 		t.Fatalf("tab host = %q", g.tabHost())
 	}
-	g.sideHost = "" // the person clicks this machine's tab
+	g.selectSession(g.sessions[0].Name) // a session of this machine
 	g.openNewSession()
 	if g.dlg.kind != dlgNewSession || g.dlg.wizard.host != "" {
 		t.Fatalf("the dialog is for host %q, want this machine", g.dlg.wizard.host)
 	}
 	g.closeDialog()
-	g.sideHost = "build-box"
+	g.selectSession("build-box/claude")
 	g.openNewSession()
 	if g.dlg.wizard.host != "build-box" {
 		t.Fatalf("the dialog is for host %q, want build-box", g.dlg.wizard.host)

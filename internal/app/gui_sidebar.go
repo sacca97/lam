@@ -26,8 +26,10 @@ import (
 	"gioui.org/widget"
 )
 
-// The sidebar: where the sessions run, a search field with the new session
-// button, the sessions grouped by project, and settings at the bottom. A
+// The sidebar: a top row with the window's buttons on macOS and the connect
+// and new session buttons, a search field, the sessions in one list (under a
+// heading per machine when a host is connected, then by project or by
+// state), and settings at the bottom. A
 // session row says what it is, what it is doing and since when; color is
 // spent only on an agent at work and one that waits for you.
 
@@ -135,23 +137,24 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 	listErr := g.listErr
 	g.mu.Unlock()
 
-	// No heading: the strip above the tabs drags the window where lam draws its
-	// own title bar.
-	top := gtx.Dp(10)
+	// The top row, as tall as the header beside it, drags the window. On
+	// macOS the window's own three buttons sit at its left, as in herdr.
+	top := gtx.Dp(g.th.HeaderH)
 	moveArea(gtx, image.Rect(0, 0, size.X, top))
-
-	// The machines, as tabs.
-	tabH := gtx.Dp(34)
-	g.layoutHostTabs(gtx, image.Rect(0, top, size.X, top+tabH), pad)
-
-	// Search, and the new session button.
-	fh := gtx.Dp(34)
-	fy := top + tabH + gtx.Dp(8)
-	nb := image.Rect(size.X-pad-fh, fy, size.X-pad, fy+fh)
-	g.layoutSearch(gtx, image.Rect(pad, fy, nb.Min.X-gtx.Dp(6), fy+fh))
-	if g.ghostButton(gtx, "new", nb, "New session", true, icon(icPlus)) {
+	b := gtx.Dp(30)
+	nb := image.Rect(size.X-pad-b, top/2-b/2, size.X-pad, top/2-b/2+b)
+	if g.ghostButton(gtx, "new", nb, "New session", false, icon(icPlus)) {
 		g.openNewSessionOn(g.tabHost())
 	}
+	cb := nb.Sub(image.Pt(b+gtx.Dp(2), 0))
+	if g.ghostButton(gtx, "connect", cb, "Connect to a host  "+map[bool]string{true: "⌘O", false: "Ctrl+Shift+O"}[guiMac], false, icon(icServer)) {
+		g.openConnect()
+	}
+
+	// Search.
+	fh := gtx.Dp(34)
+	fy := top + gtx.Dp(2)
+	g.layoutSearch(gtx, image.Rect(pad, fy, size.X-pad, fy+fh))
 
 	// The list.
 	footer := gtx.Dp(40)
@@ -200,7 +203,6 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 
 	// Footer: how many sessions are at work on every machine, settings and shortcuts.
 	paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect{Min: image.Pt(0, size.Y-footer), Max: image.Pt(size.X, size.Y-footer+max(1, gtx.Dp(1)))}.Op())
-	b := gtx.Dp(30)
 	fcy := size.Y - footer/2
 	hr := image.Rect(size.X-pad-b, fcy-b/2, size.X-pad, fcy-b/2+b)
 	sr := hr.Sub(image.Pt(b+gtx.Dp(2), 0))
@@ -238,153 +240,6 @@ func (g *guiApp) sideToggleKey() string {
 		return "⌘B"
 	}
 	return "Ctrl+Shift+B"
-}
-
-// sideTab is one machine in the tab strip.
-type sideTab struct {
-	host, label string
-	connected   bool // this machine, or the host connected now
-	unread      int
-}
-
-// sideTabs are this machine, the host connected now, and the hosts connected
-// to before.
-func (g *guiApp) sideTabs() []sideTab {
-	_, remote := g.mb.Remote()
-	unread := map[string]int{}
-	for _, s := range g.allSessions() {
-		if s.Unread {
-			unread[s.Host]++
-		}
-	}
-	tabs := []sideTab{{label: g.hostLabel(), connected: true, unread: unread[""]}}
-	if remote != "" {
-		tabs = append(tabs, sideTab{host: remote, label: remote, connected: true, unread: unread[remote]})
-	}
-	for _, h := range g.settings.GUIHosts {
-		if h != remote {
-			tabs = append(tabs, sideTab{host: h, label: h})
-		}
-	}
-	return tabs
-}
-
-// layoutHostTabs draws the machines as tabs: click one to list its sessions,
-// a host not connected connects. The × disconnects, or forgets a host not
-// connected; the + connects to another.
-func (g *guiApp) layoutHostTabs(gtx layout.Context, r image.Rectangle, pad int) {
-	front := g.tabHost()
-	x := pad
-	room := r.Max.X - pad - gtx.Dp(28)
-	circle := func(c image.Point, rad int, col color.NRGBA) {
-		paint.FillShape(gtx.Ops, col, clip.Ellipse{Min: c.Sub(image.Pt(rad, rad)), Max: c.Add(image.Pt(rad, rad))}.Op(gtx.Ops))
-	}
-	// Tabs take the width their names need; one that does not fit shrinks a
-	// little, and those after it are left out (the + still connects anywhere).
-	// The connected machines come first, so they are the ones that stay.
-	var tabs []sideTab
-	var labelW []int
-	budget, used := room-pad, 0
-	for _, t := range g.sideTabs() {
-		chrome := gtx.Dp(20) + gtx.Dp(8) + gtx.Dp(1)
-		if t.unread > 0 {
-			chrome += gtx.Dp(22)
-		}
-		if t.host != "" {
-			chrome += gtx.Dp(16)
-		}
-		_, nat, _ := g.shape(gtx, g.th.SmallSize, font.Medium, t.label, gtx.Dp(96))
-		if left := budget - used - chrome; nat > left {
-			if left < gtx.Dp(48) {
-				break
-			}
-			nat = left
-		}
-		tabs, labelW = append(tabs, t), append(labelW, nat)
-		used += chrome + nat
-	}
-	for i, t := range tabs {
-		gl, tw, _ := g.shape(gtx, g.th.SmallSize, font.Medium, t.label, labelW[i]+1)
-		w := gtx.Dp(20) + tw + gtx.Dp(8)
-		if t.unread > 0 {
-			w += gtx.Dp(22)
-		}
-		if t.host != "" {
-			w += gtx.Dp(16)
-		}
-		tr := image.Rect(x, r.Min.Y, x+w, r.Max.Y)
-		x += w + gtx.Dp(1)
-		id := "tab-" + t.host
-		c := g.clickable(id)
-		if c.Clicked(gtx) {
-			if t.connected {
-				g.sideHost = t.host
-			} else if g.dlg.kind == dlgNone {
-				g.openConnect()
-				g.dlg.field.set(t.host)
-				g.startConnect(t.host)
-			}
-		}
-		active := t.connected && t.host == front
-		clickArea(gtx, c, tr, func(gtx layout.Context) {
-			rr := clip.UniformRRect(image.Rectangle{Max: tr.Size()}, gtx.Dp(8))
-			switch {
-			case active:
-				paint.FillShape(gtx.Ops, g.th.Surface, rr.Op(gtx.Ops))
-				paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
-			case c.Hovered():
-				paint.FillShape(gtx.Ops, g.th.Hover, rr.Op(gtx.Ops))
-			}
-			pointer.CursorPointer.Add(gtx.Ops)
-		})
-		cy := (tr.Min.Y + tr.Max.Y) / 2
-		dotCol := g.th.TextFaint
-		if t.connected {
-			dotCol = g.th.Accent
-		}
-		circle(image.Pt(tr.Min.X+gtx.Dp(9), cy), gtx.Dp(3), dotCol)
-		col := g.th.TextFaint
-		switch {
-		case active:
-			col = g.th.Text
-		case t.connected:
-			col = g.th.TextDim
-		}
-		if len(gl) > 0 {
-			asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
-			g.paintGlyphs(gtx, gl, image.Pt(tr.Min.X+gtx.Dp(18), cy+(asc-desc)/2), col)
-		}
-		bx := tr.Min.X + gtx.Dp(18) + tw + gtx.Dp(5)
-		if t.unread > 0 {
-			br := image.Rect(bx, cy-gtx.Dp(8), bx+gtx.Dp(17), cy+gtx.Dp(8))
-			paint.FillShape(gtx.Ops, g.th.Unread, clip.UniformRRect(br, gtx.Dp(8)).Op(gtx.Ops))
-			g.drawTextCentered(gtx, br, g.th.TinySize, font.Bold, color.NRGBA{R: 0x1c, G: 0x0f, B: 0x0b, A: 0xff}, fmt.Sprint(t.unread))
-		}
-		if !t.connected {
-			if c.Hovered() {
-				g.tooltip(gtx, tr, "Connect to "+t.label)
-			}
-		}
-		if t.host != "" {
-			xr := image.Rect(tr.Max.X-gtx.Dp(17), cy-gtx.Dp(9), tr.Max.X-gtx.Dp(1), cy+gtx.Dp(9))
-			tip := "Disconnect from " + t.label + " (its sessions keep running)"
-			if !t.connected {
-				tip = "Forget " + t.label
-			}
-			if g.ghostButton(gtx, "tabx-"+t.host, xr, tip, false, iconTiny(icX)) {
-				if t.connected {
-					g.connID++
-					g.switchBackend(nil)
-				} else {
-					g.forgetHost(t.host)
-				}
-			}
-		}
-	}
-	plus := image.Rect(r.Max.X-pad-gtx.Dp(28), r.Min.Y+gtx.Dp(3), r.Max.X-pad, r.Max.Y-gtx.Dp(3))
-	if g.ghostButton(gtx, "tab-add", plus, "Connect to a host  "+map[bool]string{true: "⌘O", false: "Ctrl+Shift+O"}[guiMac], false, iconSmall(icPlus)) {
-		g.openConnect()
-	}
 }
 
 func (g *guiApp) layoutEmptyList(gtx layout.Context, listErr string, pad int) {
@@ -524,6 +379,9 @@ func (g *guiApp) tooltip(gtx layout.Context, r image.Rectangle, text string) {
 
 func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time) layout.Dimensions {
 	w := gtx.Constraints.Max.X
+	if r.machine {
+		return g.layoutMachineHead(gtx, r, pad)
+	}
 	if r.stateHead {
 		return g.layoutStateHead(gtx, r, pad)
 	}
@@ -659,7 +517,73 @@ func (g *guiApp) statusDot(gtx layout.Context, c image.Point, s sessionInfo, now
 	}
 }
 
-// forgetHost drops a saved host from the sidebar.
+// layoutMachineHead is the heading over one machine's sessions: its name, and
+// how many of them wait unread. A click folds the machine; over it, + starts
+// a session there and, for a host, × disconnects (its sessions keep running).
+func (g *guiApp) layoutMachineHead(gtx layout.Context, r guiRow, pad int) layout.Dimensions {
+	w := gtx.Constraints.Max.X
+	gap := 0
+	if !r.first {
+		gap = gtx.Dp(14)
+	}
+	h := gtx.Dp(30)
+	defer op.Offset(image.Pt(0, gap)).Push(gtx.Ops).Pop()
+	key := machineKey(r.host)
+	c := g.headers[key]
+	if c == nil {
+		c = new(widget.Clickable)
+		g.headers[key] = c
+	}
+	if c.Clicked(gtx) {
+		g.toggleProject(key)
+	}
+	// As on a project heading, the buttons stay while they were shown last frame.
+	hovered := c.Hovered() || g.plusShown == key
+	dims := c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		pointer.CursorPointer.Add(gtx.Ops)
+		return layout.Dimensions{Size: image.Pt(w, h)}
+	})
+	dims.Size.Y += gap
+	cy := h / 2
+	right := w - pad - gtx.Dp(4)
+	if hovered {
+		br := image.Rect(right-gtx.Dp(24), cy-gtx.Dp(12), right, cy+gtx.Dp(12))
+		over := false
+		if r.host != "" {
+			if g.ghostButton(gtx, "machine-x-"+r.host, br, "Disconnect from "+r.label+" (its sessions keep running)", false, iconSmall(icX)) {
+				g.connID++
+				g.switchBackend(nil)
+			}
+			over = g.clickable("machine-x-" + r.host).Hovered()
+			br = br.Sub(image.Pt(br.Dx()+gtx.Dp(2), 0))
+		}
+		if g.ghostButton(gtx, "machine-new-"+r.host, br, "New session on "+r.label, false, iconSmall(icPlus)) {
+			g.openNewSessionOn(r.host)
+		}
+		if c.Hovered() || over || g.clickable("machine-new-"+r.host).Hovered() {
+			g.plusNext = key
+		}
+		right = br.Min.X - gtx.Dp(6)
+	}
+	x := pad + gtx.Dp(4)
+	is := iconSizeSmall(gtx)
+	col := g.th.TextDim
+	if r.folded {
+		col = g.th.TextFaint
+	}
+	drawIcon(gtx, icServer, image.Pt(x+is/2, cy), is, col)
+	x += is + gtx.Dp(8)
+	lw := g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.SemiBold, col, r.label, right-x-gtx.Dp(30))
+	if r.count > 0 {
+		bx := x + lw + gtx.Dp(8)
+		br := image.Rect(bx, cy-gtx.Dp(8), bx+gtx.Dp(17), cy+gtx.Dp(8))
+		paint.FillShape(gtx.Ops, g.th.Unread, clip.UniformRRect(br, gtx.Dp(8)).Op(gtx.Ops))
+		g.drawTextCentered(gtx, br, g.th.TinySize, font.Bold, color.NRGBA{R: 0x1c, G: 0x0f, B: 0x0b, A: 0xff}, fmt.Sprint(r.count))
+	}
+	return dims
+}
+
+// forgetHost drops a saved host.
 func (g *guiApp) forgetHost(host string) {
 	g.settings.GUIHosts = slices.DeleteFunc(slices.Clone(g.settings.GUIHosts), func(h string) bool { return h == host })
 	saveSettings(g.settings)
