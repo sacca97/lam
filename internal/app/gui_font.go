@@ -183,6 +183,10 @@ const fontToolTimeout = 5 * time.Second
 var fontLookups = make(chan struct{}, 3)
 
 func fontTool(name string, args ...string) ([]byte, error) {
+	return cachedFontTool(name, args...)
+}
+
+func runFontTool(name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), fontToolTimeout)
 	defer cancel()
 	return exec.CommandContext(ctx, name, args...).Output()
@@ -339,9 +343,14 @@ var termFontFiles struct {
 	files [4]*fontFile
 }
 
-func newTermFont(px float64, fallback *fallbackFonts) *termFont {
+// termFonts are the terminal font's files, found once.
+func termFonts() [4]*fontFile {
 	termFontFiles.once.Do(func() { termFontFiles.files = monoFiles() })
-	files := termFontFiles.files
+	return termFontFiles.files
+}
+
+func newTermFont(px float64, fallback *fallbackFonts) *termFont {
+	files := termFonts()
 	t := &termFont{px: px, glyphs: map[glyphKey]*glyphMask{}, fallback: fallback}
 	for s := range files {
 		f := files[s]

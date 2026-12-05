@@ -175,6 +175,7 @@ func guiCmd(args []string) {
 	// agents installed in ~/.local/bin or ~/.bun/bin would not be found.
 	go useLoginShellPATH()
 	go upgradeServerIfOlder() // a newer lam takes the session server over
+	go refreshFontCache(10 * time.Second)
 	g := newGUIApp(nil)
 	if len(args) >= 2 && args[0] == "ssh" {
 		// Connected from inside the window, so a host key, a password or a
@@ -231,6 +232,10 @@ func newGUIState() *guiApp {
 		g.collapsed[cwd] = true
 	}
 	g.shaper = newUIShaper()
+	go func() {
+		termFonts() // the terminal font too, before the answers are saved
+		saveFontCache()
+	}()
 	g.fb = newFallbackFonts(func() {
 		if g.win != nil {
 			g.win.Invalidate()
@@ -484,6 +489,7 @@ func (g *guiApp) run() error {
 
 // shutdown leaves every session running, as detaching from the TUI does.
 func (g *guiApp) shutdown() {
+	saveFontCache() // fallback fonts found while it ran
 	for name := range g.panes {
 		g.dropPane(name)
 	}

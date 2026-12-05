@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -44,13 +45,61 @@ func enterLoginEnvironment() {
 	if shell == "" {
 		shell = "/bin/zsh"
 	}
+	// A profile that loads nvm or conda takes a second or two. The last
+	// answer is used at once, and the shell is asked again in the background
+	// for anything new; a stale or missing one is waited for.
+	if env, ok := cachedLoginEnv(shell); ok {
+		applyLoginEnv(env)
+		go func() {
+			if env, err := readLoginEnv(shell); err == nil {
+				applyLoginEnv(env)
+			}
+		}()
+		return
+	}
+	if env, err := readLoginEnv(shell); err == nil {
+		applyLoginEnv(env)
+	}
+}
+
+// loginEnvMaxAge is how old a remembered login environment may be and still
+// be used without waiting for the shell.
+const loginEnvMaxAge = 7 * 24 * time.Hour
+
+func loginEnvCacheFile() string { return filepath.Join(stateDir(), "login-env") }
+
+// cachedLoginEnv is the environment the shell gave last time. The file is
+// readable by you only: a profile may export tokens.
+func cachedLoginEnv(shell string) (string, bool) {
+	st, err := os.Stat(loginEnvCacheFile())
+	if err != nil || time.Since(st.ModTime()) > loginEnvMaxAge {
+		return "", false
+	}
+	data, err := os.ReadFile(loginEnvCacheFile())
+	if err != nil {
+		return "", false
+	}
+	first, env, ok := strings.Cut(string(data), "\n")
+	return env, ok && first == shell
+}
+
+// readLoginEnv runs the login shell for its environment, and remembers it.
+func readLoginEnv(shell string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, shell, "-l", "-c", "/usr/bin/env").Output()
 	if err != nil {
-		return
+		return "", err
 	}
-	for _, line := range strings.Split(string(out), "\n") {
+	if os.MkdirAll(stateDir(), 0o755) == nil {
+		_ = writeFileAtomic(loginEnvCacheFile(), []byte(shell+"\n"+string(out)), 0o600)
+	}
+	return string(out), nil
+}
+
+// applyLoginEnv sets what env has that this process lacks; PATH is merged.
+func applyLoginEnv(env string) {
+	for _, line := range strings.Split(env, "\n") {
 		m := envLine.FindStringSubmatch(line)
 		if m == nil {
 			continue
