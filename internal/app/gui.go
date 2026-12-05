@@ -59,7 +59,7 @@ const (
 )
 
 type guiApp struct {
-	watch *sessionWatch // this machine's server, telling when its sessions change
+	watch               *sessionWatch // this machine's server, telling when its sessions change
 	copyMu              sync.Mutex
 	copyQueue           []string // text programs copied with OSC 52, for the next frame
 	copyHooked          bool

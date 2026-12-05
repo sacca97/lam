@@ -76,6 +76,9 @@ type muxOpen struct {
 	Name string `json:"name"`
 	Cols int    `json:"cols"`
 	Rows int    `json:"rows"`
+	// History asks for the scrollback with the first screen, for a pane
+	// whose emulator starts empty. An older remote ignores it.
+	History bool `json:"history,omitempty"`
 }
 
 func encodeMuxFrame(channel uint32, kind byte, payload []byte) []byte {
@@ -343,7 +346,20 @@ func (s *muxServer) open(channel uint32, open muxOpen) {
 
 func (st *muxServerStream) run(open muxOpen) {
 	defer st.close()
-	conn, err := st.srv.dial(open.Name, muxOpenTimeout)
+	var conn net.Conn
+	var err error
+	if open.History {
+		conn, err = attachWithHistory(open.Name, open.Cols, open.Rows, st.srv.dial)
+	} else {
+		conn, err = st.srv.dial(open.Name, muxOpenTimeout)
+		if err == nil {
+			// The host takes the first frame of a connection as the attach
+			// request, and answers it with a snapshot of the screen.
+			if err = writeFrame(conn, frameResize, resizePayload(max(1, open.Cols), max(1, open.Rows))); err != nil {
+				conn.Close()
+			}
+		}
+	}
 	if err != nil {
 		_ = st.srv.send(st.channel, muxFrameClose, []byte(fmt.Sprintf("no such session %q", open.Name)))
 		return
@@ -356,12 +372,6 @@ func (st *muxServerStream) run(open muxOpen) {
 		conn.Close()
 		return
 	default:
-	}
-	// The host takes the first frame of a connection as the attach request, and
-	// answers it with a snapshot of the screen.
-	if err := writeFrame(conn, frameResize, resizePayload(max(1, open.Cols), max(1, open.Rows))); err != nil {
-		_ = st.srv.send(st.channel, muxFrameClose, []byte(err.Error()))
-		return
 	}
 	go func() { // session -> client
 		defer st.close()
@@ -667,6 +677,16 @@ func (c *muxClient) close() {
 // OpenStream attaches a new channel to a session. The host sends a snapshot of
 // the screen right away, then its output.
 func (c *muxClient) OpenStream(name string, cols, rows int) (*muxStream, error) {
+	return c.openStream(muxOpen{Name: name, Cols: cols, Rows: rows})
+}
+
+// OpenPaneStream is OpenStream for a pane that starts empty: the first frame
+// brings the scrollback too.
+func (c *muxClient) OpenPaneStream(name string, cols, rows int) (*muxStream, error) {
+	return c.openStream(muxOpen{Name: name, Cols: cols, Rows: rows, History: true})
+}
+
+func (c *muxClient) openStream(open muxOpen) (*muxStream, error) {
 	c.mu.Lock()
 	if c.err != nil {
 		err := c.err
@@ -678,7 +698,7 @@ func (c *muxClient) OpenStream(name string, cols, rows int) (*muxStream, error) 
 	c.streams[st.channel] = st
 	c.mu.Unlock()
 
-	data, _ := json.Marshal(muxOpen{Name: name, Cols: cols, Rows: rows})
+	data, _ := json.Marshal(open)
 	if err := c.w.send(st.channel, muxFrameOpen, data); err != nil {
 		c.fail(fmt.Errorf("open session channel: %w", err))
 		return nil, err

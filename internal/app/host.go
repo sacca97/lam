@@ -652,8 +652,8 @@ func (h *hostSession) handleConn(conn net.Conn) {
 		return
 	}
 	switch typ {
-	case frameResize:
-		if h.attach(conn, payload) {
+	case frameResize, frameAttachHistory:
+		if h.attach(conn, payload, typ == frameAttachHistory) {
 			return // handed over with the session, still open
 		}
 	case frameInput:
@@ -750,25 +750,29 @@ func moveSessionMarkers(oldName, newName string) {
 // attach registers a client and streams the screen to it. It returns when the
 // client disconnects or the session ends, or reports true when the session is
 // handed to another server with the client still connected.
-func (h *hostSession) attach(conn net.Conn, resize []byte) bool {
+func (h *hostSession) attach(conn net.Conn, resize []byte, history bool) bool {
 	conn.SetDeadline(time.Time{})
 	cl := newHostClient(conn)
 	h.mu.Lock()
 	if cols, rows, ok := parseResize(resize); ok {
 		h.resizeLocked(cols, rows)
 	}
-	return h.serveClient(cl, &frameReader{r: conn})
+	return h.serveClient(cl, &frameReader{r: conn}, history)
 }
 
 // serveClient sends the client the screen, then everything after it, and
 // reads its input. h.mu is held on entry and released.
-func (h *hostSession) serveClient(cl *hostClient, fr *frameReader) bool {
+func (h *hostSession) serveClient(cl *hostClient, fr *frameReader, history bool) bool {
 	if h.frozen.Load() { // too late: the client reconnects to the next server
 		h.mu.Unlock()
 		cl.close()
 		return false
 	}
-	cl.send(hostFrame{typ: frameSnapshot, payload: []byte(h.snapshotLocked())})
+	first := h.snapshotLocked()
+	if history {
+		first = h.historySnapshotLocked()
+	}
+	cl.send(hostFrame{typ: frameSnapshot, payload: []byte(first)})
 	h.clients[cl] = struct{}{}
 	cl.reader = fr
 	h.readers.Add(1)

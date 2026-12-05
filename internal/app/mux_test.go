@@ -600,3 +600,25 @@ func TestMuxStalledPaneIsDetachedAndRPCsResume(t *testing.T) {
 		t.Fatalf("RPC after the stall: %v", err)
 	}
 }
+
+// A remote pane asks its host for the scrollback with the first screen.
+func TestMuxPaneStreamAsksForHistory(t *testing.T) {
+	host := newFakeHost("pane")
+	client := muxPair(t, host)
+	stream, err := client.OpenPaneStream("pane", 90, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostConn := host.accepted(t, "pane")
+	typ, payload, err := readFrame(hostConn)
+	if err != nil || typ != frameAttachHistory {
+		t.Fatalf("first frame to the host = (%d, %v), want an attach with history", typ, err)
+	}
+	if cols, rows, ok := parseResize(payload); !ok || cols != 90 || rows != 20 {
+		t.Fatalf("size %dx%d", cols, rows)
+	}
+	go writeFrame(hostConn, frameSnapshot, []byte("history and screen"))
+	if typ, got, err := readFrame(stream); err != nil || typ != frameSnapshot || string(got) != "history and screen" {
+		t.Fatalf("pane got (%d, %q, %v)", typ, got, err)
+	}
+}

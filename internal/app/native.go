@@ -41,6 +41,11 @@ const (
 	frameActivityResp byte = 10 // host -> client: JSON sessionActivity
 	frameRename       byte = 11 // client -> host: replace the session name
 	frameRenameResp   byte = 12 // host -> client: empty on success, error text on failure
+	// client -> host: attach as with frameResize, but the first frame holds
+	// the scrollback too, for a client whose emulator starts empty. Hosts
+	// from before it close the connection, and the client attaches again
+	// the old way.
+	frameAttachHistory byte = 13
 )
 
 // maxFramePayload bounds what a peer may make us allocate.
@@ -247,16 +252,53 @@ func createHostProcess(name, cwd, command string) error {
 // a remote attach does over its connection: no `lam attach` process and no
 // extra pty in between, so every pane costs one socket instead of a process.
 func (nativeBackend) OpenAttachStream(name string, cols, rows int) (io.ReadWriteCloser, error) {
-	conn, err := connectSession(name, 2*time.Second)
+	return attachWithHistory(name, cols, rows, connectSession)
+}
+
+// attachWithHistory attaches to a session for an emulator that starts empty:
+// the host's first frame is the scrollback and the screen, so a pane shows
+// the session's history however long it was away. A host from before that
+// closes the connection, and the pane attaches the old way, with the screen.
+func attachWithHistory(name string, cols, rows int, dial func(string, time.Duration) (net.Conn, error)) (net.Conn, error) {
+	size := resizePayload(max(1, cols), max(1, rows))
+	conn, err := dial(name, 2*time.Second)
 	if err != nil {
 		return nil, err
 	}
-	// The first frame is the attach request; the host answers with a snapshot.
-	if err := writeFrame(conn, frameResize, resizePayload(max(1, cols), max(1, rows))); err != nil {
+	if err := writeFrame(conn, frameAttachHistory, size); err == nil {
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		typ, payload, err := readFrame(conn)
+		_ = conn.SetReadDeadline(time.Time{})
+		if err == nil {
+			var first bytes.Buffer
+			_ = writeFrame(&first, typ, payload)
+			return &prefixedConn{Conn: conn, prefix: first.Bytes()}, nil
+		}
+	}
+	conn.Close()
+	if conn, err = dial(name, 2*time.Second); err != nil {
+		return nil, err
+	}
+	if err := writeFrame(conn, frameResize, size); err != nil {
 		conn.Close()
 		return nil, err
 	}
 	return conn, nil
+}
+
+// prefixedConn reads prefix before what is left on the connection.
+type prefixedConn struct {
+	net.Conn
+	prefix []byte
+}
+
+func (c *prefixedConn) Read(p []byte) (int, error) {
+	if len(c.prefix) > 0 {
+		n := copy(p, c.prefix)
+		c.prefix = c.prefix[n:]
+		return n, nil
+	}
+	return c.Conn.Read(p)
 }
 
 // AttachCmd runs `lam attach <name>`, which needs a terminal on stdio.

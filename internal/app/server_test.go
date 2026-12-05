@@ -423,3 +423,69 @@ func TestServerMarksClaudeUnreadWhenItFinishes(t *testing.T) {
 	}
 	waitFor(t, "the unread mark to clear", 3*time.Second, func() bool { return !hasUnread(name) })
 }
+
+// A pane attached again gets the session's scrollback, not only its screen.
+func TestAttachBringsTheScrollback(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	b := nativeBackend{}
+	if err := b.Create("long", t.TempDir(), "seq 1 500 | sed 's/^/row-/'; sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, b, "long")
+	waitFor(t, "the output", 5*time.Second, func() bool {
+		hist, _ := b.History("long")
+		return strings.Contains(hist, "row-500\n")
+	})
+	stream, err := b.OpenAttachStream("long", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	typ, payload, err := readFrame(stream)
+	if err != nil || typ != frameSnapshot {
+		t.Fatalf("first frame %d: %v", typ, err)
+	}
+	if !strings.Contains(string(payload), "row-1\r\n") && !strings.Contains(string(payload), "row-1\n") {
+		t.Errorf("the scrollback did not come with the attach (%d bytes)", len(payload))
+	}
+	if !strings.Contains(string(payload), "row-500") {
+		t.Error("the screen did not come with the attach")
+	}
+}
+
+// A host from before frameAttachHistory closes the connection on it; the
+// pane attaches again the old way and still gets the screen.
+func TestAttachFallsBackForAnOlderHost(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	if err := ensurePrivateDir(socketDir()); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", sessionSocket("old"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			typ, _, err := readFrame(conn)
+			if err == nil && typ == frameResize {
+				_ = writeFrame(conn, frameSnapshot, []byte("old screen"))
+				continue // kept open, as an attach
+			}
+			conn.Close() // an unknown first frame, as an older host
+		}
+	}()
+	stream, err := nativeBackend{}.OpenAttachStream("old", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	typ, payload, err := readFrame(stream)
+	if err != nil || typ != frameSnapshot || string(payload) != "old screen" {
+		t.Fatalf("got %d %q %v", typ, payload, err)
+	}
+}

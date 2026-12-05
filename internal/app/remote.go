@@ -344,7 +344,7 @@ type streamAttacher interface {
 }
 
 func (b *remoteSessionBackend) OpenAttachStream(name string, cols, rows int) (io.ReadWriteCloser, error) {
-	return b.cur().OpenStream(name, cols, rows)
+	return b.cur().OpenPaneStream(name, cols, rows)
 }
 
 // newSSHSessionBackend connects with ssh free to ask on this terminal.

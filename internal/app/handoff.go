@@ -373,6 +373,16 @@ func (h *hostSession) dumpLocked() string {
 	return b.String()
 }
 
+// historySnapshotLocked is the first frame for a client whose emulator
+// starts empty: what a snapshot resets, then the scrollback and the screen.
+func (h *hostSession) historySnapshotLocked() string {
+	dump := h.dumpLocked()
+	if dump == "" {
+		return h.snapshotLocked()
+	}
+	return "\x1b[0m\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[H\x1b[2J" + dump
+}
+
 // --- The new server ---
 
 var errServerCurrent = errors.New("the running server is as new as this one")
@@ -543,7 +553,7 @@ func (a *adoption) start() {
 		fr := &frameReader{r: cl.conn, buf: a.unread[i]}
 		go func() {
 			h.mu.Lock()
-			h.serveClient(cl, fr)
+			h.serveClient(cl, fr, false) // it has its screen and history already
 		}()
 	}
 	if len(a.input) > 0 {

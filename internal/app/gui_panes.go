@@ -31,10 +31,12 @@ type guiPane struct {
 
 // A pane that leaves the screen stays attached for a while, so going back
 // to it is instant: no new connection, no snapshot to wait for. The ones not
-// shown for longest go first once there are too many.
+// shown for longest go first once there are too many. A pane attached again
+// gets its scrollback from the server (frameAttachHistory), so letting one go
+// loses nothing, and each kept costs up to about 4.5 MB of history.
 const (
-	hiddenPaneKeep = 5 * time.Minute
-	maxHiddenPanes = 12
+	hiddenPaneKeep = 2 * time.Minute
+	maxHiddenPanes = 4
 )
 
 // currentLayout is what the main area shows: the selected session's layout,
