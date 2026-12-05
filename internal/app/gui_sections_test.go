@@ -48,8 +48,8 @@ func TestGUISidebarListsEveryMachine(t *testing.T) {
 	if len(machines) != 2 || machines[0].host != "" || machines[1].host != "build-box" || machines[1].count != 1 {
 		t.Fatalf("machine headings = %+v", machines)
 	}
-	if len(rows) != local+2+4 { // two machine headings, the host's two projects and two sessions
-		t.Fatalf("rows = %d, want %d", len(rows), local+6)
+	if len(rows) != local+2+2 { // two machine headings and the host's two sessions, each alone in its folder
+		t.Fatalf("rows = %d, want %d", len(rows), local+4)
 	}
 	g.toggleProject(machineKey("build-box"))
 	if got := len(g.sidebarRows(g.sessions)); got != local+2 {
@@ -68,7 +68,8 @@ func TestGUISidebarListsEveryMachine(t *testing.T) {
 }
 
 // The sessions are listed by project, as herdr lists its workspaces: each
-// heading numbered, with the most pressing state of its sessions.
+// heading numbered, with the most pressing state of its sessions; a folder
+// with one session is that session's line alone.
 func TestGUISidebarListsProjects(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
@@ -80,16 +81,18 @@ func TestGUISidebarListsProjects(t *testing.T) {
 	}
 	g.mu.Unlock()
 	var heads []guiRow
-	for _, r := range g.sidebarRows(g.sessions) {
+	rows := g.sidebarRows(g.sessions)
+	for _, r := range rows {
 		if r.header {
 			heads = append(heads, r)
 		}
 	}
-	if len(heads) != 2 || heads[0].num != 1 || heads[1].num != 2 {
+	if len(heads) != 1 || heads[0].num != 1 || heads[0].state != stateBlocked {
 		t.Fatalf("headings = %+v", heads)
 	}
-	if heads[0].state != stateBlocked || heads[1].state != stateIdle {
-		t.Fatalf("project states = %v, %v; want blocked, idle", heads[0].state, heads[1].state)
+	// A folder with one session is one line, with no heading over it.
+	if last := rows[len(rows)-1]; len(rows) != 4 || !last.lone || last.s.Name != "shell-b" {
+		t.Fatalf("rows = %+v", rows)
 	}
 }
 

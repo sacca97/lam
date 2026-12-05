@@ -8,7 +8,6 @@ import (
 	"image/color"
 	"math"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -377,7 +376,7 @@ func (g *guiApp) tooltip(gtx layout.Context, r image.Rectangle, text string) {
 	op.Defer(gtx.Ops, m.Stop())
 }
 
-func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time) layout.Dimensions {
+func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time) (dims layout.Dimensions) {
 	w := gtx.Constraints.Max.X
 	if r.machine {
 		return g.layoutMachineHead(gtx, r, pad)
@@ -387,6 +386,12 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time)
 	}
 	if r.header {
 		return g.layoutGroupHeader(gtx, r, pad)
+	}
+	// A session alone in its folder is set off like a project heading.
+	if r.lone && !r.first {
+		gap := gtx.Dp(10)
+		defer op.Offset(image.Pt(0, gap)).Push(gtx.Ops).Pop()
+		defer func() { dims.Size.Y += gap }()
 	}
 	s := r.s
 	click := g.rowClicks[s.Name]
@@ -429,7 +434,7 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time)
 	// lets them take the pointer and see it enter and leave; they go once they
 	// are neither over a hovered row nor hovered themselves.
 	showMore := hovered || menuOpen || g.moreShown == s.Name
-	dims := click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	dims = click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		rr := clip.UniformRRect(inner, gtx.Dp(g.th.ItemRadius))
 		switch {
 		case selected:
@@ -653,10 +658,7 @@ func (g *guiApp) layoutGroupHeader(gtx layout.Context, r guiRow, pad int) layout
 	x += max(nw, gtx.Dp(10)) + gtx.Dp(8)
 	label := r.label
 	if r.cwd != "" {
-		label = filepath.Base(filepath.Clean(r.cwd))
-		if home, err := os.UserHomeDir(); r.host == "" && err == nil && filepath.Clean(r.cwd) == home {
-			label = "~"
-		}
+		label = folderName(r.cwd)
 	}
 	nameCol := g.th.Text
 	if r.folded {

@@ -1452,7 +1452,8 @@ type guiRow struct {
 	num       int          // a project's place in the list, from 1
 	state     sessionPhase // a project's most pressing state
 	host      string       // the machine, for a machine or project heading
-	first     bool         // a project heading right under its section heading
+	first     bool         // a project heading (or lone session) right under its section heading
+	lone      bool         // a session alone in its folder: one line, with no heading over it
 	cwd       string
 	label     string
 	count     int // a machine's unread sessions
@@ -1604,7 +1605,14 @@ func (g *guiApp) folderRows(list []sessionInfo) []guiRow {
 	var rows []guiRow
 	afterTop := true
 	head := -1
+	lone := false
 	for _, r := range buildSidebarRows(list, false, g.collapsed, selected) {
+		if r.header && r.count == 1 {
+			// A folder with one session is that session's line alone: its name
+			// already says the folder.
+			lone, head = true, -1
+			continue
+		}
 		if r.header {
 			head = len(rows)
 			rows = append(rows, guiRow{header: true, first: afterTop, num: head + 1, state: stateIdle, cwd: r.cwd, host: r.host, label: r.label, count: r.count, folded: r.collapsed})
@@ -1612,7 +1620,10 @@ func (g *guiApp) folderRows(list []sessionInfo) []guiRow {
 			continue
 		}
 		s := list[r.session]
-		rows = append(rows, guiRow{s: s})
+		rows = append(rows, guiRow{s: s, lone: lone, first: lone && afterTop})
+		if lone {
+			lone, afterTop = false, false
+		}
 		if head >= 0 {
 			rows[head].state = min(rows[head].state, s.Phase())
 		}

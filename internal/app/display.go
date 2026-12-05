@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -180,10 +181,37 @@ func sessionProject(s sessionInfo) string {
 	if s.CWD == "" {
 		return "other"
 	}
-	if base := filepath.Base(s.CWD); base != "." && base != string(filepath.Separator) {
+	return folderName(s.CWD)
+}
+
+// folderName is a folder as the sidebar names it: its last part, or ~ for a
+// home folder (on this machine, or one that looks like a home elsewhere).
+func folderName(dir string) string {
+	dir = filepath.Clean(dir)
+	if isHomeDir(dir) {
+		return "~"
+	}
+	if base := filepath.Base(dir); base != "." && base != string(filepath.Separator) {
 		return base
 	}
-	return s.CWD
+	return dir
+}
+
+// isHomeDir says whether dir is a home folder: this machine's, or on a host
+// one of the usual /home/NAME, /Users/NAME or /root.
+func isHomeDir(dir string) bool {
+	if home, err := os.UserHomeDir(); err == nil && home != "" && dir == filepath.Clean(home) {
+		return true
+	}
+	if dir == "/root" {
+		return true
+	}
+	for _, parent := range []string{"/home", "/Users"} {
+		if filepath.Dir(dir) == parent {
+			return true
+		}
+	}
+	return false
 }
 
 // What a session is called on screen, as herdr names its panes: a terminal
@@ -238,10 +266,7 @@ func autoName(s sessionInfo) string {
 	if s.Named || s.CWD == "" || !generatedName(shortName(s.Name), s.CWD) {
 		return ""
 	}
-	folder := filepath.Base(filepath.Clean(s.CWD))
-	if folder == "." || folder == string(filepath.Separator) {
-		folder = s.CWD
-	}
+	folder := folderName(s.CWD)
 	if !s.Shell && isAgentProgram(s.Command) {
 		return s.Command + "-" + folder
 	}
