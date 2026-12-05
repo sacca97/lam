@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sync"
@@ -525,18 +524,17 @@ func askServerHello(timeout time.Duration) (serverHello, error) {
 }
 
 // startServerProcess starts `lam server` detached, so it outlives lam.
-func startServerProcess(args ...string) (*exec.Cmd, error) {
+func startServerProcess(args ...string) (*os.Process, error) {
 	self, err := selfBinary()
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(self, append([]string{"server"}, args...)...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
+	p, err := spawnDetached(self, append([]string{self, "server"}, args...))
+	if err != nil {
 		return nil, err
 	}
-	go cmd.Wait() // reap it if it exits while we run; it does not depend on us
-	return cmd, nil
+	go p.Wait() // reap it if it exits while we run; it does not depend on us
+	return p, nil
 }
 
 // ensureServer makes sure a server runs, and that it is not older than this

@@ -225,13 +225,12 @@ func createHostProcess(name, cwd, command string) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(self, "host", name, cwd, command)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
+	proc, err := spawnDetached(self, []string{self, "host", name, cwd, command})
+	if err != nil {
 		return err
 	}
 	exited := make(chan struct{})
-	go func() { cmd.Wait(); close(exited) }() // reap the host when it exits; it does not depend on us
+	go func() { proc.Wait(); close(exited) }() // reap the host when it exits; it does not depend on us
 	deadline := time.Now().Add(5 * time.Second)
 	wait := 2 * time.Millisecond
 	for time.Now().Before(deadline) {
@@ -246,7 +245,7 @@ func createHostProcess(name, cwd, command string) error {
 		}
 		wait = min(wait*2, 50*time.Millisecond) // a host is up within milliseconds; a slow one is not polled hard
 	}
-	_ = cmd.Process.Kill() // reported as failed, so it must not come up later
+	_ = proc.Kill() // reported as failed, so it must not come up later
 	return fmt.Errorf("session %q did not start", name)
 }
 
