@@ -13,7 +13,7 @@ import (
 const loginPathMarker = "__LAM_PATH__"
 
 // useLoginShellPATH widens PATH for processes started without a login shell
-// (`ssh host lam remote`, the systemd/launchd daemon). Provider CLIs usually
+// (`ssh host lam remote`). Provider CLIs usually
 // live in directories the user's shell profile adds, so without this the
 // remote provider list is empty and spawned sessions cannot find them.
 // Entries are only appended; the inherited PATH keeps precedence.

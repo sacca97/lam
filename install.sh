@@ -100,5 +100,5 @@ mv "$prefix/bin/lam.new" "$prefix/bin/lam"
 echo "  Installed $prefix/bin/lam ($tag)"
 case ":$PATH:" in *":$prefix/bin:"*) ;; *) echo "  Add $prefix/bin to your PATH to run lam." ;; esac
 if [ -f "$HOME/.config/systemd/user/lam-daemon.service" ] || [ -f "$HOME/Library/LaunchAgents/com.lam.daemon.plist" ]; then
-    "$prefix/bin/lam" install-service || true
+    "$prefix/bin/lam" uninstall-service || true # the lam server does the old daemon's work
 fi

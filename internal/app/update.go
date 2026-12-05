@@ -332,28 +332,20 @@ func updateCmd(args []string) error {
 		return err
 	}
 	fmt.Printf("Updated to %s.\n", r.Tag)
-	if msg := restartDaemonAfterUpdate(); msg != "" {
+	if msg := afterUpdate(); msg != "" {
 		fmt.Println(msg)
 	}
 	fmt.Println("Sessions keep running, now under the new version; restart open lam windows to use it there too.")
 	return nil
 }
 
-// restartDaemonAfterUpdate points the background daemon at the new executable,
-// and has the new lam take the session server over (nothing in the sessions
-// restarts). It returns what to tell the person, or "" when there is no daemon
-// service.
-func restartDaemonAfterUpdate() string {
+// afterUpdate has the new lam take the session server over (nothing in the
+// sessions restarts) and takes away the daemon service of an older lam. It
+// returns what to tell the person, or "".
+func afterUpdate() string {
 	upgradeServerIfOlder()
-	if !daemonServiceInstalled() {
-		return ""
+	if removeOldDaemonService() {
+		return "Removed the old lam daemon service; the lam server does its work now."
 	}
-	err := installService()
-	if err == nil {
-		err = restartDaemonService()
-	}
-	if err != nil {
-		return fmt.Sprintf("Could not restart the background daemon: %v", err)
-	}
-	return "Restarted the background daemon."
+	return ""
 }

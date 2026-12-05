@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -135,22 +134,6 @@ func TestGeneratedSessionNameAvoidsCollisions(t *testing.T) {
 	sessions := []sessionInfo{{Name: "session"}, {Name: "session-1"}}
 	if got, want := generatedSessionName("session", sessions), "session-2"; got != want {
 		t.Fatalf("generatedSessionName() = %q, want %q", got, want)
-	}
-}
-
-// Session hosts started for remote clients live in the daemon's process group.
-// If the service manager is allowed to kill that whole group, reinstalling or
-// restarting the daemon ends running sessions.
-func TestDaemonServiceDefinitionsLeaveSessionsAlone(t *testing.T) {
-	if unit := systemdUnitText("/usr/bin/lam"); !strings.Contains(unit, "\nKillMode=process\n") {
-		t.Errorf("systemd unit does not set KillMode=process:\n%s", unit)
-	}
-	plist := launchdPlistText("/usr/bin/lam")
-	if !strings.Contains(plist, "<key>AbandonProcessGroup</key>\n    <true/>") {
-		t.Errorf("launchd plist does not abandon the process group:\n%s", plist)
-	}
-	if !strings.Contains(plist, "/usr/bin/lam") || !strings.Contains(systemdUnitText("/usr/bin/lam"), "ExecStart=/usr/bin/lam daemon") {
-		t.Error("the executable path is missing from the service definitions")
 	}
 }
 

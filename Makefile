@@ -63,10 +63,9 @@ install: ## Install lam: lam.app and a lam command pointing into it on macOS; la
 	fi; \
 	rm -f "$(BINDIR)/$(GUI_BINARY)"; \
 	ln -sf "$(BINARY)" "$(BINDIR)/lam-tui"
-	@# Only refresh the service that runs this install: an install elsewhere
-	@# (another PREFIX) must not repoint it.
-	@if grep -qF "$(BINDIR)/$(BINARY) daemon" $(HOME)/.config/systemd/user/lam-daemon.service 2>/dev/null; then \
-		$(BINDIR)/$(BINARY) install-service && systemctl --user restart lam-daemon.service; \
+	@# The lam server does what the old daemon service did: take it away.
+	@if [ -f $(HOME)/.config/systemd/user/lam-daemon.service ] || [ -f $(HOME)/Library/LaunchAgents/com.lam.daemon.plist ]; then \
+		$(BINDIR)/$(BINARY) uninstall-service; \
 	fi
 	@case ":$$PATH:" in *":$(BINDIR):"*) ;; *) echo "warning: $(BINDIR) is not in PATH";; esac
 

@@ -28,20 +28,9 @@ func Run() {
 	// Subcommands
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "daemon":
-			runDaemon()
-			return
-		case "install-service":
-			if err := installService(); err != nil {
-				fmt.Fprintf(os.Stderr, "  Error: %v\n", err)
-				os.Exit(1)
-			}
-			return
-		case "uninstall-service":
-			if err := uninstallService(); err != nil {
-				fmt.Fprintf(os.Stderr, "  Error: %v\n", err)
-				os.Exit(1)
-			}
+		case "daemon", "uninstall-service":
+			// Left from older lams: both take the old daemon service away.
+			oldDaemonCmd()
 			return
 		case "update":
 			if err := updateCmd(os.Args[2:]); err != nil {
@@ -190,9 +179,6 @@ func printHelp() {
 	fmt.Println("  dir                 Folder new sessions open in (default: current directory)")
 	fmt.Println()
 	fmt.Println("Commands:")
-	fmt.Println("  daemon              Mark finished Claude sessions unread (the lam server does this now; only sessions from an older lam need it)")
-	fmt.Println("  install-service     Install and start as system service")
-	fmt.Println("  uninstall-service   Stop and remove system service")
 	fmt.Println("  update [--check] [VERSION]  Install the latest GitHub release (checksum verified)")
 	fmt.Println("  attach [SESSION]    Attach to a session (Ctrl+Space or Ctrl+\\ detaches); with no argument, the only or last-selected session; '.' means the session in this directory")
 	fmt.Println("  start [PROVIDER] [PATH] [--name NAME] [--cmd ARG...]")

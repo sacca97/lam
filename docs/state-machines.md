@@ -40,7 +40,7 @@ Other programs: output, CPU and whether the shell is at its prompt
 
 What marks a session Done (`Unread`, the `/tmp/claude-unread-<name>` marker):
 a detected agent going from working to idle, claude's status hook going from
-working to waiting (the daemon), and, for any
+working to waiting (the session server), and, for any
 program, a desktop notification it sends through its terminal (OSC 9 or 777)
 or, for an agent, the bell (`host_signals.go`; bursts count once per two
 seconds, and a shell's bell, a failed completion, does not count). Selecting

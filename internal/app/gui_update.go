@@ -17,7 +17,7 @@ type guiUpdate struct {
 	checking   bool
 	installing bool
 	done       string // set when the install finished
-	note       string // something to tell after it, such as a daemon that did not restart
+	note       string // something to tell after it, such as an old daemon service taken away
 	failed     string
 }
 
@@ -146,7 +146,7 @@ func (g *guiApp) startInstall() {
 		}
 		note := ""
 		if err == nil {
-			note = restartDaemonAfterUpdate()
+			note = afterUpdate()
 		}
 		g.upd.mu.Lock()
 		g.upd.note = note
