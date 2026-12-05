@@ -60,6 +60,12 @@ var errSessionEnding = errors.New("session is ending")
 // handOff gives every session to the server on conn, or keeps them all.
 func (s *lamServer) handOff(conn *net.UnixConn) {
 	s.mu.Lock()
+	if !handoffSupported {
+		s.mu.Unlock()
+		data, _ := json.Marshal(handoffState{Version: handoffVersion, Error: "this server cannot hand its sessions over"})
+		_ = writeFrame(conn, frameServerState, data)
+		return
+	}
 	if s.handing || s.stopping {
 		s.mu.Unlock()
 		data, _ := json.Marshal(handoffState{Version: handoffVersion, Error: errServerBusy})
@@ -377,6 +383,9 @@ func (s *lamServer) takeOver() (bool, error) {
 	hello, err := askServerHello(300 * time.Millisecond)
 	if err != nil {
 		return false, nil
+	}
+	if !handoffSupported {
+		return false, errServerCurrent // the running one serves on
 	}
 	if hello.Built >= s.built {
 		return false, errServerCurrent

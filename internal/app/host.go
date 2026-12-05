@@ -1047,24 +1047,6 @@ func (h *hostSession) drainInput() {
 	}
 }
 
-// pollablePTY replaces the pty creack/pty returns, which its size call has
-// put in blocking mode, with a non-blocking one Go's poller serves: a read
-// on it waits without holding a thread, and a deadline stops it, which a
-// handoff needs.
-func pollablePTY(f *os.File) (*os.File, error) {
-	fd, err := dupFD(f)
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	f.Close()
-	if err := unix.SetNonblock(fd, true); err != nil {
-		unix.Close(fd)
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), "/dev/ptmx"), nil
-}
-
 // setPTYSize sets the pty's window size without making it blocking.
 func setPTYSize(f *os.File, cols, rows int) {
 	raw, err := f.SyscallConn()

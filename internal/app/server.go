@@ -210,7 +210,7 @@ func (s *lamServer) handle(conn *net.UnixConn) {
 	}
 	switch typ {
 	case frameServerHello:
-		data, _ := json.Marshal(serverHello{PID: os.Getpid(), Built: s.built, Version: handoffVersion})
+		data, _ := json.Marshal(serverHello{PID: os.Getpid(), Built: s.built, Version: servedHandoffVersion()})
 		_ = writeFrame(conn, frameServerHelloResp, data)
 	case frameServerCreate:
 		var req serverCreateRequest
@@ -404,7 +404,7 @@ func serverOutdated(hello serverHello) bool {
 		return false
 	}
 	built := binaryBuilt(self)
-	return built != 0 && hello.Built != 0 && built > hello.Built
+	return handoffSupported && hello.Version == handoffVersion && built != 0 && hello.Built != 0 && built > hello.Built
 }
 
 // upgradeServer has this lam take the running server over, and waits until
@@ -479,61 +479,4 @@ func dupFD(c syscall.Conn) (int, error) {
 		return -1, err
 	}
 	return nfd, derr
-}
-
-// watchExit calls done once process pid has exited. The server that started
-// a session reaps it; one that took the session over is not its parent, so it
-// watches through a pidfd.
-func watchExit(pid int, done func()) {
-	if fd, err := unix.PidfdOpen(pid, unix.PIDFD_NONBLOCK); err == nil {
-		f := os.NewFile(uintptr(fd), "pidfd")
-		if raw, err := f.SyscallConn(); err == nil {
-			go func() {
-				defer f.Close()
-				exited := func(fd uintptr) bool {
-					n, _ := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 0)
-					return n > 0
-				}
-				if raw.Read(exited) == nil {
-					done()
-					return
-				}
-				// Not pollable here: look now and then.
-				for {
-					stop := false
-					_ = raw.Control(func(fd uintptr) { stop = exited(fd) })
-					if stop {
-						done()
-						return
-					}
-					time.Sleep(250 * time.Millisecond)
-				}
-			}()
-			return
-		}
-		f.Close()
-	}
-	go func() {
-		for processAlive(pid) {
-			time.Sleep(250 * time.Millisecond)
-		}
-		done()
-	}()
-}
-
-// processAlive is false for a process that is gone or a zombie.
-func processAlive(pid int) bool {
-	if syscall.Kill(pid, 0) == syscall.ESRCH {
-		return false
-	}
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return !os.IsNotExist(err)
-	}
-	for i := len(data) - 1; i > 0; i-- { // the state follows the last ')'
-		if data[i] == ')' && i+2 < len(data) {
-			return data[i+2] != 'Z' && data[i+2] != 'X'
-		}
-	}
-	return true
 }
