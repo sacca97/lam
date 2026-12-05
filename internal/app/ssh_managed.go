@@ -18,6 +18,48 @@ import (
 
 const sshControlPersist = "600" // seconds a master stays after its last use
 
+var (
+	sshBinaryOnce sync.Once
+	sshBinaryPath string
+)
+
+// sshBinary is the ssh your shell runs: the first one on the PATH your login
+// shell builds, as `which ssh` in a terminal finds it. A window opened from
+// the desktop has a shorter PATH than your terminal, and with two ssh
+// programs (Apple's and Homebrew's, say) it would find the other one. lam's
+// own PATH is the fallback when the shell cannot be asked.
+func sshBinary() (string, error) {
+	sshBinaryOnce.Do(func() {
+		for _, dir := range filepath.SplitList(loginShellPATH()) {
+			if dir == "" {
+				continue
+			}
+			p := filepath.Join(dir, "ssh")
+			if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+				sshBinaryPath = p
+				return
+			}
+		}
+		sshBinaryPath, _ = exec.LookPath("ssh")
+	})
+	if sshBinaryPath == "" {
+		return "", fmt.Errorf("ssh not found: install OpenSSH")
+	}
+	return sshBinaryPath, nil
+}
+
+// sshCommand runs command on host with your ssh, on lam's shared connection.
+func sshCommand(host string, extra []string, command string) (*exec.Cmd, error) {
+	ssh, err := sshBinary()
+	if err != nil {
+		return nil, err
+	}
+	port, dest := sshDestination(host)
+	args := append(managedSSHArgs(), port...)
+	args = append(args, extra...)
+	return exec.Command(ssh, append(args, "--", dest, command)...), nil
+}
+
 var managedSSHMu sync.Mutex
 
 // managedSSHArgs are the options that put an ssh command on lam's shared
@@ -83,7 +125,7 @@ func sshDestination(host string) (args []string, dest string) {
 // finds first: two ssh programs (Apple's and Homebrew's, say) read the same
 // config differently.
 func sshLoginCommand(host string) string {
-	ssh, err := exec.LookPath("ssh")
+	ssh, err := sshBinary()
 	if err != nil {
 		ssh = "ssh"
 	}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -174,7 +175,7 @@ func TestBuiltinSSHRemoteOperations(t *testing.T) {
 		}
 		return true, nil
 	}}
-	client, err := startBuiltinRemoteRPC(host, false, opts)
+	client, err := dialBuiltinRPC(host, false, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +204,7 @@ func TestBuiltinSSHRemoteOperations(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), "ssh-ed25519") {
 		t.Fatalf("known_hosts = %q, %v", data, err)
 	}
-	client, err = startBuiltinRemoteRPC(host, true, SSHOptions{DisableAgent: true})
+	client, err = dialBuiltinRPC(host, true, SSHOptions{DisableAgent: true})
 	if err != nil {
 		t.Fatalf("second connect: %v", err)
 	}
@@ -476,7 +477,7 @@ func TestBuiltinSSHKeepaliveDetectsDeadLink(t *testing.T) {
 			return bh, err
 		},
 	}
-	client, err := startBuiltinRemoteRPC("u@"+srv.addr, false, opts)
+	client, err := dialBuiltinRPC("u@"+srv.addr, false, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -614,4 +615,15 @@ func TestPermanentSSHFailureIsNotRetried(t *testing.T) {
 			t.Errorf("permanentSSHFailure(%q) = %v, want %v", msg, got, want)
 		}
 	}
+}
+
+// dialBuiltinRPC speaks lam's protocol over the built-in client, as the
+// Android app does.
+func dialBuiltinRPC(host string, _ bool, opts SSHOptions) (*muxClient, error) {
+	stream, err := DialSSH(host, opts)
+	if err != nil {
+		return nil, err
+	}
+	reader := bufio.NewReader(stream)
+	return muxHandshake(pipeRWC{Reader: reader, WriteCloser: stream}, reader, nil)
 }

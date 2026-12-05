@@ -69,6 +69,10 @@ keys, agent, certificates and `ProxyJump` work as in a terminal. All connections
 login (an OpenSSH master of lam's own, kept for ten minutes after its last use), so reconnecting is
 instant. When ssh needs to ask something (a password, a passphrase, whether to trust a new host), the
 window opens a pane running ssh where you answer it, and connects once you are logged in.
+The `ssh` used is the one your shell runs (the first on the `PATH` your login shell builds, as
+`which ssh` finds it in a terminal), even in a window opened from the desktop. To use another, put
+its folder first on your `PATH`. lam has no SSH client of its own on the desktop; OpenSSH is
+required. The Android app, which has no `ssh`, keeps a built-in client.
 
 `lam-tui` (installed next to `lam`) is the same command with the terminal interface as its default.
 

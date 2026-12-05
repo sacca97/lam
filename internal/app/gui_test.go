@@ -148,7 +148,7 @@ func TestRenderScreenshot(t *testing.T) {
 		"settings": func() { g.dlg = dialog{kind: dlgSettings} },
 		"connect":  func() { g.openConnect() },
 		"ask": func() {
-			g.dlg = dialog{kind: dlgAsk, ask: &sshAsk{title: "Password", text: "Password for me@build-box", canRemember: true}}
+			g.dlg = dialog{kind: dlgAsk, ask: &sshAsk{title: "Tailscale is off", yesLabel: "Turn on", text: "build-box is on your tailnet, which needs Tailscale. Turn it on? lam will do this by itself next time."}}
 		},
 		"menu":    func() { g.dlg = dialog{}; g.menu = &rowMenu{s: g.sessions[2], at: image.Pt(120, 230)} },
 		"palette": g.openPalette,
@@ -614,7 +614,6 @@ func TestGUIConnectLogsInInAPane(t *testing.T) {
 	env := newSSHTestEnv(t)
 	hostKey, _ := newTestSigner(t)
 	srv := startTestSSHServer(t, hostKey, env.signer.PublicKey())
-	t.Cleanup(func() { guiSSHOptions = nil })
 
 	g := newGUIState()
 	g.settings = defaultSettings()

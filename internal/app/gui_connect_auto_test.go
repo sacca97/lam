@@ -19,7 +19,6 @@ func TestGUIAutoConnectLogsInInAPane(t *testing.T) {
 	env := newSSHTestEnv(t)
 	hostKey, _ := newTestSigner(t)
 	srv := startTestSSHServer(t, hostKey, env.signer.PublicKey())
-	t.Cleanup(func() { guiSSHOptions = nil })
 
 	g := newGUIState()
 	g.settings = defaultSettings()

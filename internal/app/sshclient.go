@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -21,7 +20,6 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
-	"golang.org/x/term"
 )
 
 // The built-in SSH client: an in-process alternative to the system ssh binary
@@ -609,37 +607,6 @@ func GenerateSSHKey(path, comment string) (string, error) {
 		return "", err
 	}
 	return line, nil
-}
-
-// ConsoleSSHOptions asks on the terminal about unknown hosts and passphrases.
-// Without a terminal it asks nothing, so unknown hosts fail.
-func ConsoleSSHOptions() SSHOptions {
-	var opts SSHOptions
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return opts
-	}
-	opts.ConfirmHost = func(host string, key ssh.PublicKey) (bool, error) {
-		fmt.Fprintf(os.Stderr, "The authenticity of host %q cannot be established.\n%s key fingerprint is %s.\nContinue connecting (yes/no)? ",
-			host, key.Type(), ssh.FingerprintSHA256(key))
-		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-		if err != nil && line == "" {
-			return false, err
-		}
-		return strings.EqualFold(strings.TrimSpace(line), "yes"), nil
-	}
-	opts.Passphrase = func(path string) ([]byte, error) {
-		fmt.Fprintf(os.Stderr, "Enter passphrase for key %s: ", path)
-		pass, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Fprintln(os.Stderr)
-		return pass, err
-	}
-	opts.Password = func(user, host string) (string, error) {
-		fmt.Fprintf(os.Stderr, "%s@%s's password: ", user, host)
-		pass, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Fprintln(os.Stderr)
-		return string(pass), err
-	}
-	return opts
 }
 
 // deadlineGate lets the handshake deadline stand aside while a person answers

@@ -81,33 +81,10 @@ func validateSSHHost(host string) error {
 	return nil
 }
 
-// builtinSSH selects the in-process SSH client instead of the ssh binary
-// (`lam ssh --builtin`, or LAM_SSH=builtin).
-var builtinSSH = os.Getenv("LAM_SSH") == "builtin"
-
-// guiSSHOptions, when set, supplies the client's options in place of the
-// terminal's: its questions for a connection a person is waiting on, and for
-// a reconnect only what needs no one (a remembered password).
-var guiSSHOptions func(unattended bool) SSHOptions
-
-// sshGlobalsMu guards the two settings above: the GUI changes them while
-// connections of earlier hosts may still reconnect.
-var sshGlobalsMu sync.RWMutex
-
-// startRemoteRPCVia connects with the ssh binary or lam's own client.
-func startRemoteRPCVia(host string, unattended, builtin bool) (*muxClient, error) {
+// startRemoteRPC connects to host's lam with your ssh.
+func startRemoteRPC(host string, unattended bool) (*muxClient, error) {
 	if err := validateSSHHost(host); err != nil {
 		return nil, err
-	}
-	sshGlobalsMu.RLock()
-	hook := guiSSHOptions
-	sshGlobalsMu.RUnlock()
-	if builtin {
-		opts := SSHOptionsForCLI(unattended)
-		if hook != nil {
-			opts = hook(unattended)
-		}
-		return startBuiltinRemoteRPC(host, unattended, opts)
 	}
 	cmd, tail, err := newSSHCommand(unattended, host, remoteToolCommand("remote"))
 	if err != nil {
@@ -166,9 +143,9 @@ func sshArgs(unattended bool, host, command string) []string {
 // ssh's messages; an unattended one keeps them in the returned tail so a failure
 // can say why.
 func newSSHCommand(unattended bool, host, command string) (*exec.Cmd, *stderrTail, error) {
-	ssh, err := exec.LookPath("ssh")
+	ssh, err := sshBinary()
 	if err != nil {
-		return nil, nil, fmt.Errorf("find ssh: %w", err)
+		return nil, nil, err
 	}
 	cmd := exec.Command(ssh, sshArgs(unattended, host, command)...)
 	tail := &stderrTail{}
@@ -370,20 +347,14 @@ func (b *remoteSessionBackend) OpenAttachStream(name string, cols, rows int) (io
 	return b.cur().OpenStream(name, cols, rows)
 }
 
+// newSSHSessionBackend connects with ssh free to ask on this terminal.
 func newSSHSessionBackend(host string) (*sshSessionBackend, error) {
-	sshGlobalsMu.RLock()
-	builtin := builtinSSH
-	sshGlobalsMu.RUnlock()
-	return newSSHSessionBackendVia(host, builtin)
-}
-
-func newSSHSessionBackendVia(host string, builtin bool) (*sshSessionBackend, error) {
-	client, err := startRemoteRPCVia(host, false, builtin)
+	client, err := startRemoteRPC(host, false)
 	if err != nil {
 		return nil, err
 	}
-	b := &sshSessionBackend{host: host, builtin: builtin, remoteSessionBackend: remoteSessionBackend{name: "ssh:" + host, client: client}}
-	b.supervise(func() (*muxClient, error) { return startRemoteRPCVia(host, true, builtin) })
+	b := &sshSessionBackend{host: host, remoteSessionBackend: remoteSessionBackend{name: "ssh:" + host, client: client}}
+	b.supervise(func() (*muxClient, error) { return startRemoteRPC(host, true) })
 	return b, nil
 }
 
@@ -391,16 +362,12 @@ func newSSHSessionBackendVia(host string, builtin bool) (*sshSessionBackend, err
 // ssh, asking nothing, on lam's shared connection (ssh_managed.go). When ssh
 // would have to ask (a password, a passphrase, a host it does not know yet)
 // it returns errSSHNeedsLogin, and the window opens a pane where you log in
-// with ssh itself; the connection after that goes through the login. Only a
-// machine without ssh uses lam's own client.
+// with ssh itself; the connection after that goes through the login.
 func newSSHSessionBackendKeysFirst(host string) (*sshSessionBackend, error) {
-	if _, err := exec.LookPath("ssh"); err != nil {
-		return newSSHSessionBackendVia(host, true)
-	}
-	client, err := startRemoteRPCVia(host, true, false) // BatchMode: never asks
+	client, err := startRemoteRPC(host, true) // BatchMode: never asks
 	if err == nil {
 		b := &sshSessionBackend{host: host, remoteSessionBackend: remoteSessionBackend{name: "ssh:" + host, client: client}}
-		b.supervise(func() (*muxClient, error) { return startRemoteRPCVia(host, true, false) })
+		b.supervise(func() (*muxClient, error) { return startRemoteRPC(host, true) })
 		return b, nil
 	}
 	if sshNeedsAnAnswer(err) {
@@ -434,8 +401,7 @@ func remoteToolCommand(args ...string) string {
 }
 
 type sshSessionBackend struct {
-	host    string
-	builtin bool // connected with lam's own client, not the ssh binary
+	host string
 	remoteSessionBackend
 }
 
@@ -940,32 +906,4 @@ func (e *protocolMismatchError) Error() string {
 		return fmt.Sprintf("the remote lam (protocol %d) is older than this one (%d): update lam on the remote host with `lam update`", e.remote, remoteProtocolVersion)
 	}
 	return fmt.Sprintf("the remote lam (protocol %d) is newer than this one (%d): run `lam update` here", e.remote, remoteProtocolVersion)
-}
-
-// startBuiltinRemoteRPC is startRemoteRPCVia over the in-process SSH client. An
-// unattended connection never asks anything, so options must not carry
-// prompts then.
-func startBuiltinRemoteRPC(host string, unattended bool, opts SSHOptions) (*muxClient, error) {
-	if unattended && opts.ConnectTimeout <= 0 {
-		opts.ConnectTimeout = 10 * time.Second
-	}
-	stream, err := DialSSH(host, opts)
-	if err != nil {
-		return nil, err
-	}
-	reader := bufio.NewReader(stream)
-	client, err := muxHandshake(pipeRWC{Reader: reader, WriteCloser: stream}, reader, nil)
-	if err != nil {
-		return nil, fmt.Errorf("%w%s", err, stream.Stderr.suffix())
-	}
-	return client, nil
-}
-
-// SSHOptionsForCLI is what `lam ssh --builtin` uses: questions on the terminal
-// when attended, none otherwise.
-func SSHOptionsForCLI(unattended bool) SSHOptions {
-	if unattended {
-		return SSHOptions{}
-	}
-	return ConsoleSSHOptions()
 }

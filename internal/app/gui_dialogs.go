@@ -41,26 +41,24 @@ const (
 	dlgConnect
 	dlgAsk
 	dlgUpdate
-	dlgForget
 	dlgPalette
 )
 
 type dialog struct {
-	kind     dialogKind
-	opened   time.Time // when it first drew, for the fade-in
-	field    textField
-	err      string
-	target   sessionInfo
-	restore  []manifestEntry
-	wizard   sessionWizard
-	row      int  // settings row
-	scroll   int  // pixels the content of a tall dialog is scrolled up
-	reveal   bool // bring the settings row into view
-	scrim    bool
-	cardTag  bool    // the card takes presses, so only the scrim around it dismisses
-	busy     bool    // connecting
-	remember bool    // keep the password in the keychain
-	ask      *sshAsk // the SSH client's question
+	kind    dialogKind
+	opened  time.Time // when it first drew, for the fade-in
+	field   textField
+	err     string
+	target  sessionInfo
+	restore []manifestEntry
+	wizard  sessionWizard
+	row     int  // settings row
+	scroll  int  // pixels the content of a tall dialog is scrolled up
+	reveal  bool // bring the settings row into view
+	scrim   bool
+	cardTag bool    // the card takes presses, so only the scrim around it dismisses
+	busy    bool    // connecting
+	ask     *sshAsk // a yes/no question from a connection being made
 }
 
 // textField is a one-line editor using the TUI's editing helpers.
@@ -240,10 +238,6 @@ func (g *guiApp) dialogText(s string) {
 	case dlgPalette:
 		g.dlg.field.insert(s)
 		g.dlg.row, g.dlg.scroll = 0, 0
-	case dlgAsk:
-		if !g.dlg.ask.yesNo {
-			g.dlg.field.insert(s)
-		}
 	case dlgNewSession:
 		g.dlg.field.insert(s)
 		g.resetCompletion()
@@ -275,7 +269,7 @@ func (g *guiApp) dialogKey(gtx layout.Context, ev key.Event) {
 		case ev.Name == key.NameRightArrow, enter, ev.Name == key.NameSpace:
 			g.changeSetting(d.row, 1)
 		}
-	case dlgStop, dlgQuitAll, dlgForget:
+	case dlgStop, dlgQuitAll:
 		switch {
 		case esc:
 			g.closeDialog()
@@ -312,10 +306,6 @@ func (g *guiApp) dialogKey(gtx layout.Context, ev key.Event) {
 			g.closeDialog()
 		case enter:
 			g.confirmDialog()
-		case ev.Name == key.NameTab && d.ask.canRemember:
-			d.remember = !d.remember
-		case !d.ask.yesNo:
-			d.field.key(ev)
 		}
 	case dlgNewSession:
 		switch {
@@ -378,16 +368,12 @@ func (g *guiApp) confirmDialog() {
 			g.startConnect(d.field.String())
 		}
 	case dlgAsk:
-		a := sshAnswer{yes: true, text: d.field.String(), remember: d.remember}
-		g.answerAsk(a)
+		g.answerAsk(sshAnswer{yes: true})
 		g.dlg = g.askPrev
 	case dlgNewSession:
 		g.advanceNewSession()
 	case dlgUpdate:
 		g.startInstall()
-	case dlgForget:
-		vaultForgetAll()
-		g.closeDialog()
 	case dlgRename:
 		newName := strings.TrimSpace(d.field.String())
 		if err := validSessionName(newName); err != nil {
@@ -518,9 +504,8 @@ const (
 	settingTextSize
 	settingNotify
 	settingTailscale
-	settingPasswords // the SSH passwords kept in the keychain
-	settingUpdates   // look for a newer release
-	settingVersion   // the version, and the update when there is one
+	settingUpdates // look for a newer release
+	settingVersion // the version, and the update when there is one
 	guiSettingsRows
 )
 
@@ -582,11 +567,6 @@ func (g *guiApp) changeSetting(row, step int) {
 		default:
 			g.upd.restore(readUpdateRecord().Tag)
 		}
-	case settingPasswords:
-		if step > 0 && len(vaultAccounts()) > 0 {
-			g.dlg = dialog{kind: dlgForget}
-		}
-		return
 	case settingVersion:
 		if step < 0 {
 			break
@@ -616,7 +596,6 @@ func (g *guiApp) settingValues() [guiSettingsRows][2]string {
 		settingTextSize:  {"Text size", textSizeLabel(g.fontSize(), s.GUIFontSize == 0)},
 		settingNotify:    {"Notify when an agent finishes", notify},
 		settingTailscale: {"Start Tailscale if it is off", tailscale},
-		settingPasswords: {"Saved SSH passwords", savedPasswordsLabel()},
 		settingUpdates:   {"Look for updates", map[bool]string{true: "On", false: "Off"}[updateChecksOn(s)]},
 		settingVersion:   {"lam " + shownVersion(), g.upd.versionStatus()},
 	}
@@ -738,17 +717,8 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 			body = []string{"Connected to " + host + ". Leave it empty to disconnect."}
 		}
 	case dlgAsk:
-		title, ok, cancel = d.ask.title, "OK", "Cancel"
+		title, ok, cancel = d.ask.title, d.ask.yesLabel, "Cancel"
 		body = []string{d.ask.text}
-		if d.ask.yesNo {
-			ok = "Trust"
-			if d.ask.yesLabel != "" {
-				ok = d.ask.yesLabel
-			}
-		}
-	case dlgForget:
-		title, ok, cancel, danger = "Forget passwords", "Forget", "Cancel", true
-		body = []string{fmt.Sprintf("Forget %s?", savedPasswordsNoun()), "You will be asked for them again, the next time a key is refused."}
 	case dlgUpdate:
 		title, ok, cancel, body = g.updateDialogText()
 	case dlgSettings:
@@ -764,13 +734,6 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 		contentH += gtx.Dp(44)
 	case dlgConnect:
 		contentH += gtx.Dp(44) + g.savedHostsHeight(gtx, d.busy)
-	case dlgAsk:
-		if !d.ask.yesNo {
-			contentH += gtx.Dp(44)
-		}
-		if d.ask.canRemember {
-			contentH += gtx.Dp(34)
-		}
 	case dlgNewSession:
 		contentH += gtx.Dp(70)
 		if d.wizard.showCompletions {
@@ -845,35 +808,6 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 		g.drawField(gtx, image.Rect(pad, y, pad+inner, y+gtx.Dp(36)), &d.field, hint)
 		y += gtx.Dp(44)
 		y += g.layoutSavedHosts(gtx, pad, y, inner)
-	case dlgAsk:
-		if !d.ask.yesNo {
-			d.field.secret = true
-			g.drawField(gtx, image.Rect(pad, y, pad+inner, y+gtx.Dp(36)), &d.field, "")
-			y += gtx.Dp(44)
-		}
-		if d.ask.canRemember {
-			c := g.clickable("remember")
-			if c.Clicked(gtx) {
-				d.remember = !d.remember
-			}
-			r := image.Rect(pad, y, pad+inner, y+gtx.Dp(28))
-			func() {
-				defer clickAt(gtx, c, r, func(gtx layout.Context) {
-					pointer.CursorPointer.Add(gtx.Ops)
-				}).Pop()
-				bx := image.Rect(gtx.Dp(2), r.Dy()/2-gtx.Dp(8), gtx.Dp(18), r.Dy()/2+gtx.Dp(8))
-				rr := clip.UniformRRect(bx, gtx.Dp(4))
-				if d.remember {
-					paint.FillShape(gtx.Ops, g.th.Accent, rr.Op(gtx.Ops))
-					drawIcon(gtx, icCheck, bx.Min.Add(bx.Size().Div(2)), gtx.Dp(14), g.th.AccentText)
-				} else {
-					paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
-				}
-				lw := g.drawTextMid(gtx, image.Pt(gtx.Dp(28), r.Dy()/2), g.th.SmallSize, font.Normal, g.th.TextDim, "Remember in the keychain", inner-gtx.Dp(80))
-				g.keyChips(gtx, gtx.Dp(28)+lw+gtx.Dp(8), r.Dy()/2, "Tab", false)
-			}()
-			y += gtx.Dp(34)
-		}
 	case dlgNewSession:
 		wz := &d.wizard
 		g.drawTextMid(gtx, image.Pt(pad, y+gtx.Dp(10)), g.th.UISize, font.Normal, g.th.TextDim, "A shell in this folder", inner/2)
@@ -922,7 +856,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 				case settingNotify, settingUpdates:
 					// On or off: a switch.
 					g.toggleSwitch(gtx, right, cy, row[1] == "On")
-				case settingVersion, settingPasswords:
+				case settingVersion:
 					// An action: its word, in the accent.
 					g.drawTextRightMid(gtx, image.Pt(right, cy), g.th.UISize, g.th.Accent, row[1])
 				default:
@@ -1107,25 +1041,6 @@ func textSizeLabel(size float32, desktop bool) string {
 		label += " (default)"
 	}
 	return label
-}
-
-// savedPasswordsLabel is the settings row: how many passwords the keychain holds for lam.
-func savedPasswordsLabel() string {
-	switch n := len(vaultAccounts()); {
-	case !vaultAvailable():
-		return "No keychain"
-	case n == 0:
-		return "None"
-	default:
-		return fmt.Sprintf("Forget %d…", n)
-	}
-}
-
-func savedPasswordsNoun() string {
-	if n := len(vaultAccounts()); n != 1 {
-		return fmt.Sprintf("all %d saved passwords", n)
-	}
-	return "the saved password"
 }
 
 const maxSavedHostRows = 6

@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -33,7 +35,7 @@ func TestManagedSSHSharesOneConnection(t *testing.T) {
 	})
 	for i := range 2 {
 		start := time.Now()
-		client, err := startRemoteRPCVia("lamtest", true, false)
+		client, err := startRemoteRPC("lamtest", true)
 		if err != nil {
 			t.Fatalf("connection %d: %v", i+1, err)
 		}
@@ -63,4 +65,33 @@ func splitHostPortForTest(t *testing.T, addr string) (string, string) {
 	}
 	t.Fatalf("no port in %q", addr)
 	return "", ""
+}
+
+// The ssh used is the one the login shell finds first, not the first on
+// lam's own PATH: a window started from the desktop has a shorter PATH.
+func TestSSHBinaryComesFromTheLoginShell(t *testing.T) {
+	dir := t.TempDir()
+	mine := filepath.Join(dir, "mine")
+	if err := os.MkdirAll(mine, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mine, "ssh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shell := filepath.Join(dir, "shell")
+	script := "#!/bin/sh\nPATH=" + mine + ":/usr/bin:/bin\neval \"$2\"\n"
+	if err := os.WriteFile(shell, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", shell)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	sshBinaryOnce, sshBinaryPath = sync.Once{}, ""
+	t.Cleanup(func() { sshBinaryOnce, sshBinaryPath = sync.Once{}, "" })
+	got, err := sshBinary()
+	if err != nil || got != filepath.Join(mine, "ssh") {
+		t.Fatalf("sshBinary() = %q, %v; want the login shell's", got, err)
+	}
+	if !strings.Contains(sshLoginCommand("box"), "'"+filepath.Join(mine, "ssh")+"'") {
+		t.Errorf("the login pane runs another ssh: %s", sshLoginCommand("box"))
+	}
 }

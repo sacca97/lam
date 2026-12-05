@@ -6,37 +6,30 @@ import (
 	"errors"
 	"os"
 	"slices"
-	"sync/atomic"
 	"time"
 
 	"fmt"
 	"strings"
-
-	"golang.org/x/crypto/ssh"
 )
 
-// Connecting to another machine: the host is reached over SSH with lam's own
-// client, so what ssh would ask on a terminal (an unknown host key, a key's
-// passphrase, a password) is asked in a dialog. The connection is made in the
-// background; the window stays usable and the dialog shows the outcome.
+// Connecting to another machine: the host is reached with your ssh
+// (ssh_managed.go), in the background; the window stays usable and the
+// dialog shows the outcome. What ssh asks (a password, a new host key) is
+// asked in a login pane running ssh itself.
 
-// sshAsk is a question the SSH client has for the person.
+// sshAsk is a yes/no question a connection being made has for the person.
 type sshAsk struct {
-	id          int // the connection attempt asking
-	title       string
-	text        string
-	yesNo       bool   // a yes/no question; otherwise a secret to type
-	yesLabel    string // the yes button's text; "Trust" when empty
-	canRemember bool   // offer to keep the answer in the keychain
-	reply       chan sshAnswer
-	answer      bool // replied already
+	id       int // the connection attempt asking
+	title    string
+	text     string
+	yesLabel string
+	reply    chan sshAnswer
+	answer   bool // replied already
 }
 
 type sshAnswer struct {
-	remember bool
-	text     string
-	yes      bool
-	cancel   bool
+	yes    bool
+	cancel bool
 }
 
 // connectResult is a finished connection attempt, waiting for the UI goroutine.
@@ -80,10 +73,6 @@ func (g *guiApp) startConnect(host string) {
 	g.connID++
 	id := g.connID
 	d.busy, d.err = true, ""
-	usedStored := new(atomic.Value) // the keychain account tried
-	sshGlobalsMu.Lock()
-	guiSSHOptions = func(unattended bool) SSHOptions { return g.sshOptions(id, unattended, usedStored) }
-	sshGlobalsMu.Unlock()
 	knownTailnet := append([]string(nil), g.settings.TailnetHosts...)
 	autoUp := g.settings.TailscaleAutoUp
 	go func() {
@@ -91,9 +80,6 @@ func (g *guiApp) startConnect(host string) {
 		var b *sshSessionBackend
 		if err == nil {
 			b, err = newSSHSessionBackendKeysFirst(host)
-		}
-		if account, _ := usedStored.Load().(string); err != nil && account != "" && strings.Contains(err.Error(), "unable to authenticate") {
-			vaultDelete(account) // the remembered password was refused: forget it
 		}
 		g.mu.Lock()
 		g.connRes = &connectResult{id: id, host: host, b: b, err: err, tailnet: tailnet, autoTSUp: enableAuto}
@@ -143,7 +129,6 @@ func (g *guiApp) prepareTailnet(id int, spec string, known []string, auto bool) 
 			title:    "Tailscale is off",
 			yesLabel: "Turn on",
 			text:     name + " is on your tailnet, which needs Tailscale. Turn it on? lam will do this by itself next time.",
-			yesNo:    true,
 		})
 		if a.cancel || !a.yes {
 			return "", false, fmt.Errorf("Tailscale is off")
@@ -161,65 +146,6 @@ func (g *guiApp) prepareTailnet(id int, spec string, known []string, auto bool) 
 		time.Sleep(500 * time.Millisecond)
 	}
 	return "", false, fmt.Errorf("Tailscale did not come up: open the Tailscale app to see why")
-}
-
-// sshOptions are the client's questions, asked in the window. They are called
-// from the connecting goroutine and block until answered.
-func (g *guiApp) sshOptions(id int, unattended bool, usedStored *atomic.Value) SSHOptions {
-	// A remembered password, when there is one; public keys come first anyway.
-	stored := func(user, host string) (string, bool) {
-		if !vaultAvailable() {
-			return "", false
-		}
-		account := vaultAccount(user, host)
-		pw, ok := vaultLookup(account)
-		if ok {
-			usedStored.Store(account)
-		}
-		return pw, ok
-	}
-	if unattended {
-		return SSHOptions{Password: func(user, host string) (string, error) {
-			if pw, ok := stored(user, host); ok {
-				return pw, nil
-			}
-			return "", fmt.Errorf("no remembered password")
-		}}
-	}
-	return SSHOptions{
-		ConfirmHost: func(host string, key ssh.PublicKey) (bool, error) {
-			a := g.ask(&sshAsk{
-				id:    id,
-				title: "Unknown host",
-				text:  fmt.Sprintf("%s has not been seen before. Its %s key fingerprint is %s. Trust it?", host, key.Type(), ssh.FingerprintSHA256(key)),
-				yesNo: true,
-			})
-			if a.cancel {
-				return false, fmt.Errorf("host key not confirmed")
-			}
-			return a.yes, nil
-		},
-		Passphrase: func(path string) ([]byte, error) {
-			a := g.ask(&sshAsk{id: id, title: "Key passphrase", text: "Passphrase for " + path})
-			if a.cancel {
-				return nil, fmt.Errorf("no passphrase given")
-			}
-			return []byte(a.text), nil
-		},
-		Password: func(user, host string) (string, error) {
-			if pw, ok := stored(user, host); ok {
-				return pw, nil
-			}
-			a := g.ask(&sshAsk{id: id, title: "Password", text: fmt.Sprintf("Password for %s@%s. Your keys were not accepted, or none was found.", user, host), canRemember: vaultAvailable()})
-			if a.cancel {
-				return "", fmt.Errorf("no password given")
-			}
-			if a.remember {
-				_ = vaultStore(vaultAccount(user, host), a.text)
-			}
-			return a.text, nil
-		},
-	}
 }
 
 func (g *guiApp) ask(a *sshAsk) sshAnswer {
@@ -395,11 +321,7 @@ func (g *guiApp) switchBackend(b SessionBackend) {
 		if src, ok := b.(sessionDirectorySource); ok {
 			go src.HomeDirectory()
 		}
-		if sb, ok := b.(*sshSessionBackend); ok && sb.builtin {
-			g.say("Connected to %s with lam's own SSH client (ssh needed a password or to trust the host)", strings.TrimPrefix(b.Name(), "ssh:"))
-		} else {
-			g.say("Connected to %s", strings.TrimPrefix(b.Name(), "ssh:"))
-		}
+		g.say("Connected to %s", strings.TrimPrefix(b.Name(), "ssh:"))
 	} else {
 		g.say("Disconnected from %s", oldHost)
 	}

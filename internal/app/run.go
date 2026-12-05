@@ -89,12 +89,6 @@ func Run() {
 				os.Exit(1)
 			}
 			return
-		case "forget-password":
-			if err := forgetPasswordCmd(os.Args[2:]); err != nil {
-				fmt.Fprintf(os.Stderr, "lam forget-password: %v\n", err)
-				os.Exit(2)
-			}
-			return
 		case "restore":
 			if err := restoreCmd(os.Args[2:]); err != nil {
 				fmt.Fprintf(os.Stderr, "lam restore: %v\n", err)
@@ -111,13 +105,10 @@ func Run() {
 			newSessionCmd(os.Args[2:])
 			return
 		case "ssh":
-			usage := "usage: lam ssh <host> [--tui] [--builtin]"
+			usage := "usage: lam ssh <host> [--tui]"
 			tui, host := false, ""
 			for _, arg := range os.Args[2:] { // options may come before or after the host
-				if arg == "--builtin" {
-					builtinSSH = true
-					os.Setenv("LAM_SSH", "builtin") // the window is a new process
-				} else if arg == "--tui" {
+				if arg == "--tui" {
 					tui = true
 				} else if host == "" && !strings.HasPrefix(arg, "-") {
 					host = arg
@@ -211,12 +202,10 @@ func printHelp() {
 	fmt.Println("  ps [--json]         List sessions with state, PID, age and directory (list is an alias)")
 	fmt.Println("  tail <session> [-f] Print session scrollback and screen as plain text")
 	fmt.Println("  send <session> <text>  Type text into a session and press Enter")
-	fmt.Println("  forget-password [user@host | --all]  List or forget the SSH passwords lam saved in the keychain")
 	fmt.Println("  restore [--list]    Reopen sessions that ended with a reboot or crash, resuming their agents")
 	fmt.Println("  gui                 Open the window and stay attached to this terminal")
 	fmt.Println("  ssh <host>          Open the window for sessions on an SSH host")
 	fmt.Println("                      --tui uses the terminal interface instead")
-	fmt.Println("                      --builtin uses the built-in SSH client (or LAM_SSH=builtin)")
 	fmt.Println()
 	fmt.Println("Flags:")
 	fmt.Println("  --tui               Use the terminal interface instead of the window")
