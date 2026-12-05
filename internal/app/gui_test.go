@@ -85,6 +85,8 @@ func newTestApp(t testing.TB, e *embedded) *guiApp {
 	g := newGUIState()
 	g.settings = defaultSettings()
 	g.settings.GUIFontSize = defaultGUIFontSize
+	// Folds other tests saved to the shared settings file do not carry over.
+	g.collapsed = map[string]bool{}
 	g.sessions = []sessionInfo{
 		{Name: "claude-api", CWD: "/home/user/src/api", Command: "claude", Activity: "active"},
 		{Name: "codex-api", CWD: "/home/user/src/api", Command: "codex", Activity: "quiet", Unread: true},

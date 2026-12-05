@@ -151,10 +151,7 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 		g.layoutRunBar(gtx, sr)
 	}
 
-	footer := 0
-	if _, ok := g.upd.available(); ok {
-		footer = gtx.Dp(34)
-	}
+	footer := gtx.Dp(44)
 	listArea := image.Rect(0, sr.Max.Y+gtx.Dp(8), size.X, size.Y-footer)
 	rows := g.cachedRows()
 	now := time.Now()
@@ -192,13 +189,56 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 		}
 	}()
 
-	// A newer release: a quiet button at the bottom.
+	g.layoutSideFooter(gtx, image.Rect(0, size.Y-footer, size.X, size.Y), pad)
+}
+
+// layoutSideFooter is herdr's footer: over a divider, the machine being
+// worked on (its icon, its name and a chevron: a click picks or connects to
+// another) and, at the right, the settings wheel.
+func (g *guiApp) layoutSideFooter(gtx layout.Context, r image.Rectangle, pad int) {
+	paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect{Min: r.Min, Max: image.Pt(r.Max.X, r.Min.Y+max(1, gtx.Dp(1)))}.Op())
+	cy := (r.Min.Y + r.Max.Y) / 2
+	b := gtx.Dp(30)
+	gr := image.Rect(r.Max.X-pad/2-b, cy-b/2, r.Max.X-pad/2, cy-b/2+b)
+	if g.ghostButton(gtx, "settings", gr, "Settings  "+map[bool]string{true: "⌘,", false: "Ctrl+Shift+,"}[guiMac], false, icon(icSettings)) {
+		g.dlg = dialog{kind: dlgSettings}
+	}
+	right := gr.Min.X - gtx.Dp(6)
+	// A newer release: a quiet button before the wheel.
 	if tag, ok := g.upd.available(); ok {
-		g.buttonStyled(gtx, "update-chip", "↑ "+tag, image.Pt(pad/2, size.Y-footer/2), true, false, false)
+		w := g.buttonStyled(gtx, "update-chip", "↑ "+tag, image.Pt(right, cy), true, false, false)
 		if g.clicked(gtx, "update-chip") {
 			g.openUpdate()
 		}
+		right -= w + gtx.Dp(6)
 	}
+	// The machine: this computer or the host connected.
+	host := g.tabHost()
+	label, ic := g.hostLabel(), icMonitor
+	if host != "" {
+		label, ic = host, icServer
+	}
+	is := iconSizeSmall(gtx)
+	_, lw, _ := g.shape(gtx, g.th.SmallSize, font.Normal, label, max(1, right-pad-is*3))
+	mr := image.Rect(pad/2, cy-b/2, min(right, pad/2+gtx.Dp(8)+is+gtx.Dp(10)+lw+gtx.Dp(8)+is+gtx.Dp(8)), cy-b/2+b)
+	c := g.clickable("machine-pick")
+	if c.Clicked(gtx) {
+		g.openConnect()
+	}
+	clickArea(gtx, c, mr, func(gtx layout.Context) {
+		if c.Hovered() {
+			paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(image.Rectangle{Max: mr.Size()}, gtx.Dp(7)).Op(gtx.Ops))
+		}
+		pointer.CursorPointer.Add(gtx.Ops)
+	})
+	if c.Hovered() {
+		g.tooltip(gtx, mr, "Machines: connect, switch or disconnect  "+map[bool]string{true: "⌘O", false: "Ctrl+Shift+O"}[guiMac])
+	}
+	x := mr.Min.X + gtx.Dp(8)
+	drawIcon(gtx, ic, image.Pt(x+is/2, cy), is, g.th.TextDim)
+	x += is + gtx.Dp(10)
+	g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Normal, g.th.TextDim, label, lw+1)
+	drawIcon(gtx, icChevronDown, image.Pt(x+lw+gtx.Dp(8)+is/2, cy), is, g.th.TextFaint)
 }
 
 // layoutRunBar is herdr's "Search or run": a bar that opens the command
