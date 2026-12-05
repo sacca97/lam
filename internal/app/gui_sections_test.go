@@ -45,10 +45,10 @@ func TestGUISidebarListsEveryMachine(t *testing.T) {
 			t.Fatalf("%s listed under machine %q", r.s.Name, host)
 		}
 	}
-	if len(machines) != 2 || machines[0].host != "" || machines[1].host != "build-box" || machines[1].count != 1 {
-		t.Fatalf("machine headings = %+v", machines)
+	if len(machines) != 2 || machines[0].host != "" || machines[1].host != "build-box" {
+		t.Fatalf("machine rows = %+v", machines)
 	}
-	if len(rows) != local+2+2 { // two machine headings and the host's two sessions, each alone in its folder
+	if rows[0].label != "machines" || len(rows) != local+2+2 { // two machine rows and the host's two sessions, each alone in its folder
 		t.Fatalf("rows = %d, want %d", len(rows), local+4)
 	}
 	g.toggleProject(machineKey("build-box"))
@@ -67,10 +67,11 @@ func TestGUISidebarListsEveryMachine(t *testing.T) {
 	f.Close()
 }
 
-// The sessions are listed by project, as herdr lists its workspaces: each
-// heading numbered, with the most pressing state of its sessions; a folder
-// with one session is that session's line alone.
-func TestGUISidebarListsProjects(t *testing.T) {
+// As herdr's sidebar: under the "sessions" label, a folder with several
+// sessions is a row with the dot of its most pressing state and its sessions
+// hanging under it, the last ending the tree; a folder with one session is
+// that session's row alone.
+func TestGUISidebarListsFoldersAsATree(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
 	g.mu.Lock()
@@ -80,19 +81,22 @@ func TestGUISidebarListsProjects(t *testing.T) {
 		{Name: "shell-b", CWD: "/x/b", Shell: true, Activity: activityQuiet},
 	}
 	g.mu.Unlock()
-	var heads []guiRow
 	rows := g.sidebarRows(g.sessions)
-	for _, r := range rows {
-		if r.header {
-			heads = append(heads, r)
-		}
-	}
-	if len(heads) != 1 || heads[0].num != 1 || heads[0].state != stateBlocked {
-		t.Fatalf("headings = %+v", heads)
-	}
-	// A folder with one session is one line, with no heading over it.
-	if last := rows[len(rows)-1]; len(rows) != 4 || !last.lone || last.s.Name != "shell-b" {
+	if len(rows) != 5 || !rows[0].section || rows[0].label != "sessions" {
 		t.Fatalf("rows = %+v", rows)
+	}
+	if h := rows[1]; !h.header || h.label != "a" || h.state != stateBlocked {
+		t.Fatalf("folder row = %+v", h)
+	}
+	if !rows[2].child || rows[2].last || !rows[3].child || !rows[3].last {
+		t.Fatalf("the folder's sessions = %+v, %+v", rows[2], rows[3])
+	}
+	if r := rows[4]; !r.isSession() || r.child || r.s.Name != "shell-b" {
+		t.Fatalf("a session alone in its folder = %+v", r)
+	}
+	g.toggleProject("/x/a")
+	if got := len(g.sidebarRows(g.sessions)); got != 3 { // folded: only the folder row, none selected in it
+		t.Fatalf("rows with the folder folded = %d", got)
 	}
 }
 
@@ -104,91 +108,6 @@ func sortedCopy(list []sessionInfo) []sessionInfo {
 		}
 	}
 	return out
-}
-
-// The three dots on a session row show while the pointer is over the row and
-// must stay when the pointer moves onto them, where they take the hover from the
-// row: a click on them opens the session's menu.
-func TestGUIRowMenuButtonStaysUnderThePointer(t *testing.T) {
-	e := testPane(t, 80, 24)
-	g := newTestApp(t, e)
-	d := &guiDriver{t: t, g: g}
-	d.frame()
-	d.frame()
-	at := time.Duration(0)
-	// A pointer arriving: the first move places it, the second enters what is there.
-	move := func(x, y float32) {
-		for i := 0; i < 2; i++ {
-			at += time.Millisecond
-			d.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(x, y), Time: at})
-			d.frame()
-		}
-		d.frame()
-	}
-	// By state: the selected session leads the working ones.
-	move(100, 235) // over the selected row: the dots appear
-	move(236, 235) // onto the dots
-	move(237, 236) // and a little more, as a hand does
-	dots := g.clickable("more-claude-lam")
-	if !dots.Hovered() {
-		t.Fatal("the dots did not get the pointer")
-	}
-	p := f32.Pt(237, 236)
-	d.router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: p, Time: at + time.Millisecond},
-		pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: p, Time: at + 2*time.Millisecond})
-	d.frame()
-	d.frame()
-	if g.menu == nil {
-		t.Fatal("clicking the three dots did not open the menu")
-	}
-}
-
-// The + on a project heading shows while the pointer is over the heading and
-// must stay when the pointer moves onto it: a click on it asks for a new
-// session in that folder instead of folding the project.
-func TestGUIProjectPlusStaysUnderThePointer(t *testing.T) {
-	e := testPane(t, 80, 24)
-	g := newTestApp(t, e)
-	d := &guiDriver{t: t, g: g}
-	d.frame()
-	d.frame()
-	at := time.Duration(0)
-	move := func(x, y float32) {
-		for i := 0; i < 2; i++ {
-			at += time.Millisecond
-			d.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(x, y), Time: at})
-			d.frame()
-		}
-		d.frame()
-	}
-	// Over the heading of a project its + appears: find the heading.
-	var id string
-	var y float32
-	for y = 130; y < 420 && id == ""; y += 2 {
-		move(100, y)
-		for k := range g.buttons {
-			if strings.HasPrefix(k, "new-in-") {
-				id = k
-			}
-		}
-	}
-	if id == "" {
-		t.Fatal("the + did not appear on the heading")
-	}
-	y -= 2
-	move(238, y+10) // onto the +
-	move(239, y+11) // and a little more
-	if !g.clickable(id).Hovered() {
-		t.Fatal("the + did not get the pointer")
-	}
-	p := f32.Pt(239, y+11)
-	d.router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: p, Time: at + time.Millisecond},
-		pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: p, Time: at + 2*time.Millisecond})
-	d.frame()
-	d.frame()
-	if g.dlg.kind != dlgNewSession {
-		t.Fatalf("clicking the + opened dialog %v, not a new session", g.dlg.kind)
-	}
 }
 
 // A host connected to before is kept for the connect dialog until it is

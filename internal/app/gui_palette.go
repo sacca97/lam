@@ -7,7 +7,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"gioui.org/font"
 	"gioui.org/io/event"
@@ -242,7 +241,7 @@ func (g *guiApp) layoutPalette(gtx layout.Context) {
 			cy, is := r.Dy()/2, iconSizeSmall(gtx)
 			mark := image.Pt(gtx.Dp(rowInset)+is/2, cy)
 			if it.s != nil {
-				g.statusDot(gtx, mark, *it.s, time.Now())
+				g.stateDot(gtx, mark, g.rowPhase(*it.s))
 			} else {
 				drawIcon(gtx, it.icon, mark, is, g.th.TextDim)
 			}

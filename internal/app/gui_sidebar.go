@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"math"
 	"os"
 	"slices"
 	"strings"
@@ -25,12 +24,10 @@ import (
 	"gioui.org/widget"
 )
 
-// The sidebar: a top row with the window's buttons on macOS and the connect
-// and new session buttons, a search field, the sessions in one list (under a
-// heading per machine when a host is connected, then by project or by
-// state), and settings at the bottom. A
-// session row says what it is, what it is doing and since when; color is
-// spent only on an agent at work and one that waits for you.
+// The sidebar, drawn as herdr draws its own: one list of one-line rows under
+// a small label (sessions, or machines with a host connected), each session
+// a state dot and its name; "new", "menu" and « at the bottom. On macOS its
+// top row holds the window's three buttons.
 
 // providerName is what a session runs, as people call it.
 func providerName(s sessionInfo) string {
@@ -72,13 +69,13 @@ func (g *guiApp) statusOf(s sessionInfo, now time.Time) (status string, col colo
 			g.nextAge = next // when this label changes, to redraw then and not before
 		}
 	}
-	switch {
-	case s.Activity == activityBlocked:
-		return "needs you", g.th.Danger, age
-	case s.Unread:
-		return "done", g.th.Unread, age
-	case s.Working():
-		return "working", g.th.Accent, age
+	switch st := s.Phase(); st {
+	case stateBlocked:
+		return "needs you", g.phaseColor(st), age
+	case stateUnread:
+		return "done", g.phaseColor(st), age
+	case stateWorking:
+		return "working", g.phaseColor(st), age
 	}
 	return "", g.th.TextFaint, age
 }
@@ -127,8 +124,6 @@ func moveArea(gtx layout.Context, r image.Rectangle) {
 }
 
 func (g *guiApp) layoutSidebar(gtx layout.Context) {
-	g.moreShown, g.moreNext = g.moreNext, "" // the row whose dots were shown last frame
-	g.plusShown, g.plusNext = g.plusNext, "" // likewise the project heading whose + was shown
 	size := gtx.Constraints.Max
 	paint.FillShape(gtx.Ops, g.th.Sidebar, clip.Rect{Max: size}.Op())
 	pad := gtx.Dp(g.th.Pad)
@@ -136,28 +131,24 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 	listErr := g.listErr
 	g.mu.Unlock()
 
-	// The top row, as tall as the header beside it, drags the window. On
-	// macOS the window's own three buttons sit at its left, as in herdr.
-	top := gtx.Dp(g.th.HeaderH)
-	moveArea(gtx, image.Rect(0, 0, size.X, top))
-	b := gtx.Dp(30)
-	nb := image.Rect(size.X-pad-b, top/2-b/2, size.X-pad, top/2-b/2+b)
-	if g.ghostButton(gtx, "new", nb, "New session", false, icon(icPlus)) {
-		g.openNewSessionOn(g.tabHost())
+	// On macOS the top row, as tall as the header beside it, holds the window's
+	// buttons and drags the window. Elsewhere the list starts at the top.
+	top := 0
+	if guiMac {
+		top = gtx.Dp(g.th.HeaderH)
+		moveArea(gtx, image.Rect(0, 0, size.X, top))
+	} else {
+		top = gtx.Dp(6)
 	}
-	cb := nb.Sub(image.Pt(b+gtx.Dp(2), 0))
-	if g.ghostButton(gtx, "connect", cb, "Connect to a host  "+map[bool]string{true: "⌘O", false: "Ctrl+Shift+O"}[guiMac], false, icon(icServer)) {
-		g.openConnect()
+	// The search field shows only while searching (⌘F / Ctrl+Shift+F).
+	if g.focus == focusFilter || g.filter != "" {
+		fh := gtx.Dp(30)
+		g.layoutSearch(gtx, image.Rect(pad/2, top, size.X-pad/2, top+fh))
+		top += fh + gtx.Dp(6)
 	}
 
-	// Search.
-	fh := gtx.Dp(34)
-	fy := top + gtx.Dp(2)
-	g.layoutSearch(gtx, image.Rect(pad, fy, size.X-pad, fy+fh))
-
-	// The list.
-	footer := gtx.Dp(40)
-	listArea := image.Rect(0, fy+fh+gtx.Dp(10), size.X, size.Y-footer)
+	footer := gtx.Dp(30)
+	listArea := image.Rect(0, top, size.X, size.Y-footer)
 	rows := g.cachedRows()
 	now := time.Now()
 	func() {
@@ -165,7 +156,7 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 		lg := gtx
 		lg.Constraints = layout.Exact(listArea.Size())
 		defer clip.Rect{Max: listArea.Size()}.Push(gtx.Ops).Pop()
-		if len(rows) == 0 {
+		if !slices.ContainsFunc(rows, guiRow.isSession) && !slices.ContainsFunc(rows, func(r guiRow) bool { return r.machine }) {
 			g.layoutEmptyList(lg, listErr, pad)
 			return
 		}
@@ -182,55 +173,63 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 				}
 			}
 		}
-		animate := false
 		g.nextAge = time.Time{}
 		g.list.Layout(lg, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
-			if rows[i].isSession() && rows[i].s.Working() {
-				animate = true
-			}
 			return g.layoutRow(gtx, rows[i], pad, now)
 		})
-		g.mu.Lock()
-		looked := g.windowFocused
-		g.mu.Unlock()
-		if animate && looked { // an unfocused window does not redraw for the halo
-			gtx.Execute(op.InvalidateCmd{At: now.Add(60 * time.Millisecond)})
-		} else if !g.nextAge.IsZero() {
+		if !g.nextAge.IsZero() {
 			gtx.Execute(op.InvalidateCmd{At: g.nextAge})
 		}
 	}()
 
-	// Footer: how many sessions are at work on every machine, settings and shortcuts.
-	paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect{Min: image.Pt(0, size.Y-footer), Max: image.Pt(size.X, size.Y-footer+max(1, gtx.Dp(1)))}.Op())
-	fcy := size.Y - footer/2
-	hr := image.Rect(size.X-pad-b, fcy-b/2, size.X-pad, fcy-b/2+b)
-	sr := hr.Sub(image.Pt(b+gtx.Dp(2), 0))
-	if g.ghostButton(gtx, "settings", sr, "Settings", false, icon(icSettings)) {
-		g.dlg = dialog{kind: dlgSettings}
+	// The footer, as herdr's: "new" at the left, "menu" and « at the right.
+	fy := size.Y - footer/2
+	x := pad / 2
+	if g.textButton(gtx, "side-new", "new", image.Pt(x, fy), "New session  "+map[bool]string{true: "⌘N", false: "Ctrl+Shift+N"}[guiMac]) {
+		g.openNewSessionOn(g.tabHost())
 	}
-	if g.ghostButton(gtx, "help", hr, "Keyboard shortcuts", false, icon(icKeyboard)) {
-		g.dlg = dialog{kind: dlgHelp}
-	}
-	gr := sr.Sub(image.Pt(b+gtx.Dp(2), 0))
-	groupTip, groupIcon := "Group by state", icByState
-	if g.groupByState() {
-		groupTip, groupIcon = "Group by project", icByProject
-	}
-	if g.ghostButton(gtx, "group", gr, groupTip, false, icon(groupIcon)) {
-		g.setGroupByState(!g.groupByState())
-	}
-	tr := gr.Sub(image.Pt(b+gtx.Dp(2), 0))
-	if g.ghostButton(gtx, "side-toggle", tr, "Hide sidebar  "+g.sideToggleKey(), false, icon(icSidebar)) {
+	rx := size.X - pad/2
+	rx -= g.textWidth(gtx, "«")
+	if g.textButton(gtx, "side-toggle", "«", image.Pt(rx, fy), "Hide sidebar  "+g.sideToggleKey()) {
 		g.hideSide = true
 	}
-	// A newer release: a quiet button before the icons.
+	rx -= gtx.Dp(12) + g.textWidth(gtx, "menu")
+	if g.textButton(gtx, "side-menu", "menu", image.Pt(rx, fy), "Everything lam does  "+map[bool]string{true: "⌘K", false: "Ctrl+Shift+P"}[guiMac]) {
+		g.openPalette()
+	}
+	// A newer release: a quiet word before them.
 	if tag, ok := g.upd.available(); ok {
-		chip := image.Pt(tr.Min.X-gtx.Dp(8), fcy)
-		g.buttonStyled(gtx, "update-chip", "↑ "+tag, chip, true, false, false)
-		if g.clicked(gtx, "update-chip") {
+		label := "↑ " + tag
+		rx -= gtx.Dp(12) + g.textWidth(gtx, label)
+		if g.textButton(gtx, "update-chip", label, image.Pt(rx, fy), "Install "+tag) {
 			g.openUpdate()
 		}
 	}
+}
+
+// textWidth is how wide a footer word is.
+func (g *guiApp) textWidth(gtx layout.Context, s string) int {
+	_, w, _ := g.shape(gtx, g.th.TinySize, font.Medium, s, 1<<20)
+	return w
+}
+
+// textButton is a word in the footer, faint until the pointer is over it,
+// with x its left edge and cy its middle; it reports whether it was clicked.
+func (g *guiApp) textButton(gtx layout.Context, id, label string, at image.Point, tip string) bool {
+	c := g.clickable(id)
+	clicked := c.Clicked(gtx)
+	w := g.textWidth(gtx, label)
+	r := image.Rect(at.X-gtx.Dp(4), at.Y-gtx.Dp(11), at.X+w+gtx.Dp(4), at.Y+gtx.Dp(11))
+	clickArea(gtx, c, r, func(gtx layout.Context) { pointer.CursorPointer.Add(gtx.Ops) })
+	col := g.th.TextFaint
+	if c.Hovered() {
+		col = g.th.Text
+		if tip != "" {
+			g.tooltip(gtx, r, tip)
+		}
+	}
+	g.drawTextMid(gtx, at, g.th.TinySize, font.Medium, col, label, w+1)
+	return clicked
 }
 
 // sideToggleKey is the shortcut that shows or hides the sidebar, for tooltips.
@@ -376,23 +375,27 @@ func (g *guiApp) tooltip(gtx layout.Context, r image.Rectangle, text string) {
 	op.Defer(gtx.Ops, m.Stop())
 }
 
-func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time) (dims layout.Dimensions) {
+// sidebarRowH is the height of one row of the list: one line, as in herdr.
+const sidebarRowH = 26
+
+// rowX is where a row's content starts: a step in for each level.
+func (g *guiApp) rowX(gtx layout.Context, r guiRow, pad int) int {
+	return pad/2 + gtx.Dp(6) + r.indent*gtx.Dp(14)
+}
+
+func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time) layout.Dimensions {
+	switch {
+	case r.section:
+		return g.layoutLabelRow(gtx, r, pad, false)
+	case r.stateHead:
+		return g.layoutLabelRow(gtx, r, pad, !r.first)
+	case r.machine:
+		return g.layoutMachineRow(gtx, r, pad)
+	case r.header:
+		return g.layoutFolderRow(gtx, r, pad)
+	}
 	w := gtx.Constraints.Max.X
-	if r.machine {
-		return g.layoutMachineHead(gtx, r, pad)
-	}
-	if r.stateHead {
-		return g.layoutStateHead(gtx, r, pad)
-	}
-	if r.header {
-		return g.layoutGroupHeader(gtx, r, pad)
-	}
-	// A session alone in its folder is set off like a project heading.
-	if r.lone && !r.first {
-		gap := gtx.Dp(10)
-		defer op.Offset(image.Pt(0, gap)).Push(gtx.Ops).Pop()
-		defer func() { dims.Size.Y += gap }()
-	}
+	h := gtx.Dp(sidebarRowH)
 	s := r.s
 	click := g.rowClicks[s.Name]
 	if click == nil {
@@ -424,63 +427,49 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time)
 			g.openRowMenu(s)
 		}
 	}
-	itemH := gtx.Dp(g.th.ItemH)
-	inner := image.Rect(pad-gtx.Dp(2), gtx.Dp(1), w-pad+gtx.Dp(2), itemH-gtx.Dp(1))
 	selected := s.Name == g.selected
 	hovered := click.Hovered()
 	menuOpen := g.menu != nil && g.menu.s.Name == s.Name
-	// The dots sit on top of the row, so the pointer over them is no longer over
-	// the row. They stay shown while they were shown last frame, which is what
-	// lets them take the pointer and see it enter and leave; they go once they
-	// are neither over a hovered row nor hovered themselves.
-	showMore := hovered || menuOpen || g.moreShown == s.Name
-	dims = click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		rr := clip.UniformRRect(inner, gtx.Dp(g.th.ItemRadius))
+	dims := click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		switch {
 		case selected:
-			paint.FillShape(gtx.Ops, g.th.Selected, rr.Op(gtx.Ops))
+			paint.FillShape(gtx.Ops, g.th.Selected, clip.Rect{Max: image.Pt(w, h)}.Op())
 		case hovered || menuOpen:
-			paint.FillShape(gtx.Ops, g.th.Hover, rr.Op(gtx.Ops))
+			paint.FillShape(gtx.Ops, g.th.Hover, clip.Rect{Max: image.Pt(w, h)}.Op())
 		}
 		pointer.CursorPointer.Add(gtx.Ops)
-		return layout.Dimensions{Size: image.Pt(w, itemH)}
+		return layout.Dimensions{Size: image.Pt(w, h)}
 	})
-
-	// As herdr lists its agents: the dot, the name, and the state in a word
-	// when it is not idle. The program and folder are in the tooltip.
-	cy := itemH / 2
-	g.statusDot(gtx, image.Pt(pad+gtx.Dp(10), cy), s, now)
-	x := pad + gtx.Dp(24)
-	right := inner.Max.X - gtx.Dp(10)
-	if showMore {
-		mr := image.Rect(right-gtx.Dp(26), cy-gtx.Dp(12), right+gtx.Dp(2), cy+gtx.Dp(12))
-		if g.ghostButton(gtx, "more-"+s.Name, mr, "", false, icon(icMore)) {
-			g.openRowMenu(s)
+	cy := h / 2
+	x := g.rowX(gtx, r, pad)
+	if r.child {
+		// The branch of the tree from the folder above: ├─ or └─.
+		line := max(1, gtx.Dp(1))
+		bx := x + gtx.Dp(4)
+		bottom := h
+		if r.last {
+			bottom = cy
 		}
-		if hovered || menuOpen || g.clickable("more-"+s.Name).Hovered() {
-			g.moreNext = s.Name
-		}
-		right = mr.Min.X - gtx.Dp(4)
-	} else if g.groupByState() {
-		// The heading says the state; the project tells the sessions apart.
-		if p := sessionProject(s); p != "" {
-			right -= gtx.Dp(2)
-			_, pw, _ := g.shape(gtx, g.th.TinySize, font.Normal, p, right-x-gtx.Dp(60))
+		paint.FillShape(gtx.Ops, g.th.TextFaint, clip.Rect{Min: image.Pt(bx, 0), Max: image.Pt(bx+line, bottom)}.Op())
+		paint.FillShape(gtx.Ops, g.th.TextFaint, clip.Rect{Min: image.Pt(bx, cy), Max: image.Pt(bx+gtx.Dp(8), cy+line)}.Op())
+		x += gtx.Dp(16)
+	}
+	g.stateDot(gtx, image.Pt(x+gtx.Dp(4), cy), g.rowPhase(s))
+	x += gtx.Dp(14)
+	right := w - pad/2 - gtx.Dp(4)
+	if g.groupByState() {
+		// The label says the state; the folder tells the sessions apart.
+		if p := sessionProject(s); p != "" && !strings.Contains(displayName(s), p) {
+			_, pw, _ := g.shape(gtx, g.th.TinySize, font.Normal, p, max(1, (right-x)/2))
 			g.drawTextRightMid(gtx, image.Pt(right, cy), g.th.TinySize, g.th.TextFaint, p)
 			right -= pw + gtx.Dp(8)
 		}
-	} else if word, col, _ := g.statusOf(s, now); word != "" {
-		right -= gtx.Dp(2)
-		_, ww, _ := g.shape(gtx, g.th.TinySize, font.Normal, word, 1<<20)
-		g.drawTextRightMid(gtx, image.Pt(right, cy), g.th.TinySize, col, word)
-		right -= ww + gtx.Dp(8)
 	}
-	label := displayName(s)
-	nameCol := g.th.TextDim
-	if selected || s.Unread || s.Working() || s.Activity == activityBlocked {
-		nameCol = g.th.Text
+	nameCol, weight := g.th.TextDim, font.Normal
+	if selected {
+		nameCol, weight = g.th.Text, font.SemiBold
 	}
-	g.drawTextMid(gtx, image.Pt(x, cy), g.th.UISize, font.Medium, nameCol, label, right-x)
+	g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, weight, nameCol, displayName(s), right-x)
 
 	pt := pointer.PassOp{}.Push(gtx.Ops)
 	area := clip.Rect{Max: dims.Size}.Push(gtx.Ops)
@@ -489,47 +478,72 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time)
 	pt.Pop()
 	if hovered && !menuOpen {
 		// What the row cannot show on one line: its program, state and folder.
-		state := s.Phase().Label()
-		head := providerName(s) + " · " + state + " · "
+		head := providerName(s) + " · " + s.Phase().Label() + " · "
 		_, hw, _ := g.shape(gtx, g.th.TinySize, font.Medium, head, 1<<20)
-		g.tooltip(gtx, image.Rect(inner.Min.X, inner.Min.Y, inner.Max.X, inner.Max.Y), head+g.fitPath(gtx, s.CWD, s.Host, w-hw-gtx.Dp(40)))
+		g.tooltip(gtx, image.Rect(0, 0, w, h), head+g.fitPath(gtx, s.CWD, s.Host, w-hw-gtx.Dp(40)))
 	}
 	return dims
 }
 
-// statusDot marks a session: green with a soft breathing halo while the
-// agent works, warm when it finished and waits, a hollow ring when idle.
-func (g *guiApp) statusDot(gtx layout.Context, c image.Point, s sessionInfo, now time.Time) {
-	r := float32(gtx.Dp(3.5))
-	at := f32.Pt(float32(c.X)+0.5, float32(c.Y)+0.5)
-	switch {
-	case s.Activity == activityBlocked:
-		fillCircle(gtx, at, r, g.th.Danger)
-	case s.Unread:
-		fillCircle(gtx, at, r, g.th.Unread)
-	case s.Working():
-		phase := 0.5 + 0.5*math.Sin(float64(now.UnixMilli()%1600)/1600*2*math.Pi)
-		halo := g.th.Accent
-		halo.A = uint8(25 + 35*phase)
-		fillCircle(gtx, at, r+float32(gtx.Dp(1.5))+float32(phase)*float32(gtx.Dp(1.5)), halo)
-		fillCircle(gtx, at, r, g.th.Accent)
-	default:
-		w := float32(max(1, gtx.Dp(1.3)))
-		strokeCircle(gtx, at, r-w/2, w, g.th.Idle)
+// rowPhase is the state a session's dot shows: one just read stays done
+// until another is selected, so the list does not move under the pointer.
+func (g *guiApp) rowPhase(s sessionInfo) sessionPhase {
+	st := s.Phase()
+	g.mu.Lock()
+	hold := g.holdName
+	g.mu.Unlock()
+	if s.Name == hold && st == stateIdle {
+		return stateUnread
 	}
+	return st
 }
 
-// layoutMachineHead is the heading over one machine's sessions: its name, and
-// how many of them wait unread. A click folds the machine; over it, + starts
-// a session there and, for a host, × disconnects (its sessions keep running).
-func (g *guiApp) layoutMachineHead(gtx layout.Context, r guiRow, pad int) layout.Dimensions {
-	w := gtx.Constraints.Max.X
-	gap := 0
-	if !r.first {
-		gap = gtx.Dp(14)
+// phaseColor is a state's colour, as herdr gives it: working yellow, blocked
+// red, done teal, idle green.
+func (g *guiApp) phaseColor(st sessionPhase) color.NRGBA {
+	switch st {
+	case stateBlocked:
+		return g.th.Danger
+	case stateUnread:
+		return g.th.Palette16[6]
+	case stateWorking:
+		return g.th.Palette16[3]
 	}
-	h := gtx.Dp(30)
-	defer op.Offset(image.Pt(0, gap)).Push(gtx.Ops).Pop()
+	return g.th.Palette16[2]
+}
+
+// stateDot is herdr's state mark: ● working, blocked or done, ○ idle.
+func (g *guiApp) stateDot(gtx layout.Context, c image.Point, st sessionPhase) {
+	r := float32(gtx.Dp(3.5))
+	at := f32.Pt(float32(c.X)+0.5, float32(c.Y)+0.5)
+	col := g.phaseColor(st)
+	if st == stateIdle {
+		w := float32(max(1, gtx.Dp(1.3)))
+		strokeCircle(gtx, at, r-w/2, w, col)
+		return
+	}
+	fillCircle(gtx, at, r, col)
+}
+
+// layoutLabelRow is a small faint label, as herdr's "spaces" and "agents":
+// over the list, or over the sessions in one state.
+func (g *guiApp) layoutLabelRow(gtx layout.Context, r guiRow, pad int, gap bool) layout.Dimensions {
+	w := gtx.Constraints.Max.X
+	top := 0
+	if gap {
+		top = gtx.Dp(8)
+	}
+	h := gtx.Dp(sidebarRowH)
+	x := g.rowX(gtx, r, pad)
+	g.drawTextMid(gtx, image.Pt(x, top+h/2), g.th.TinySize, font.Bold, g.th.TextFaint, r.label, w-x-pad)
+	return layout.Dimensions{Size: image.Pt(w, top+h)}
+}
+
+// layoutMachineRow is a machine: ▾ and its name in bold, a green dot for a
+// host that is connected. A click folds it.
+func (g *guiApp) layoutMachineRow(gtx layout.Context, r guiRow, pad int) layout.Dimensions {
+	w := gtx.Constraints.Max.X
+	h := gtx.Dp(sidebarRowH)
 	key := machineKey(r.host)
 	c := g.headers[key]
 	if c == nil {
@@ -539,88 +553,39 @@ func (g *guiApp) layoutMachineHead(gtx layout.Context, r guiRow, pad int) layout
 	if c.Clicked(gtx) {
 		g.toggleProject(key)
 	}
-	// As on a project heading, the buttons stay while they were shown last frame.
-	hovered := c.Hovered() || g.plusShown == key
 	dims := c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		if c.Hovered() {
+			paint.FillShape(gtx.Ops, g.th.Hover, clip.Rect{Max: image.Pt(w, h)}.Op())
+		}
 		pointer.CursorPointer.Add(gtx.Ops)
 		return layout.Dimensions{Size: image.Pt(w, h)}
 	})
-	dims.Size.Y += gap
 	cy := h / 2
-	right := w - pad - gtx.Dp(4)
-	if hovered {
-		br := image.Rect(right-gtx.Dp(24), cy-gtx.Dp(12), right, cy+gtx.Dp(12))
-		over := false
-		if r.host != "" {
-			if g.ghostButton(gtx, "machine-x-"+r.host, br, "Disconnect from "+r.label+" (its sessions keep running)", false, iconSmall(icX)) {
-				g.connID++
-				g.switchBackend(nil)
-			}
-			over = g.clickable("machine-x-" + r.host).Hovered()
-			br = br.Sub(image.Pt(br.Dx()+gtx.Dp(2), 0))
-		}
-		if g.ghostButton(gtx, "machine-new-"+r.host, br, "New session on "+r.label, false, iconSmall(icPlus)) {
-			g.openNewSessionOn(r.host)
-		}
-		if c.Hovered() || over || g.clickable("machine-new-"+r.host).Hovered() {
-			g.plusNext = key
-		}
-		right = br.Min.X - gtx.Dp(6)
-	}
-	x := pad + gtx.Dp(4)
-	is := iconSizeSmall(gtx)
-	col := g.th.TextDim
+	x := g.rowX(gtx, r, pad)
+	chevron := icChevronDown
 	if r.folded {
-		col = g.th.TextFaint
+		chevron = icChevronRight
 	}
-	drawIcon(gtx, icServer, image.Pt(x+is/2, cy), is, col)
-	x += is + gtx.Dp(8)
-	lw := g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.SemiBold, col, r.label, right-x-gtx.Dp(30))
-	if r.count > 0 {
-		bx := x + lw + gtx.Dp(8)
-		br := image.Rect(bx, cy-gtx.Dp(8), bx+gtx.Dp(17), cy+gtx.Dp(8))
-		paint.FillShape(gtx.Ops, g.th.Unread, clip.UniformRRect(br, gtx.Dp(8)).Op(gtx.Ops))
-		g.drawTextCentered(gtx, br, g.th.TinySize, font.Bold, color.NRGBA{R: 0x1c, G: 0x0f, B: 0x0b, A: 0xff}, fmt.Sprint(r.count))
+	is := iconSizeSmall(gtx)
+	drawIcon(gtx, chevron, image.Pt(x+gtx.Dp(4), cy), is, g.th.TextFaint)
+	x += gtx.Dp(14)
+	right := w - pad/2 - gtx.Dp(4)
+	if r.host != "" {
+		fillCircle(gtx, f32.Pt(float32(right-gtx.Dp(4)), float32(cy)+0.5), float32(gtx.Dp(3)), g.th.Palette16[2])
+		right -= gtx.Dp(14)
+		if c.Hovered() {
+			g.tooltip(gtx, image.Rect(0, 0, w, h), "Connected to "+r.label+" · disconnect from the menu")
+		}
 	}
+	g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Bold, g.th.Text, r.label, right-x)
 	return dims
 }
 
-// forgetHost drops a saved host.
-func (g *guiApp) forgetHost(host string) {
-	g.settings.GUIHosts = slices.DeleteFunc(slices.Clone(g.settings.GUIHosts), func(h string) bool { return h == host })
-	saveSettings(g.settings)
-}
-
-// layoutStateHead is the heading over the sessions in one state, drawn as a
-// project heading is: the name, and the state's dot.
-func (g *guiApp) layoutStateHead(gtx layout.Context, r guiRow, pad int) layout.Dimensions {
+// layoutFolderRow is a folder with several sessions: the dot of its most
+// pressing state, its name, and ▾ (▸ folded) at the right; a click folds it.
+func (g *guiApp) layoutFolderRow(gtx layout.Context, r guiRow, pad int) layout.Dimensions {
 	w := gtx.Constraints.Max.X
-	gap := 0
-	if !r.first {
-		gap = gtx.Dp(10)
-	}
-	h := gtx.Dp(28)
-	cy := gap + h/2 + gtx.Dp(3)
-	x := pad + gtx.Dp(4)
-	lw := g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.SemiBold, g.th.Text, r.label, w-x-pad-gtx.Dp(24))
-	if dot, ok := map[sessionPhase]color.NRGBA{stateBlocked: g.th.Danger, stateUnread: g.th.Unread, stateWorking: g.th.Accent}[r.state]; ok {
-		fillCircle(gtx, f32.Pt(float32(x+lw+gtx.Dp(11)), float32(cy)+0.5), float32(gtx.Dp(3)), dot)
-	}
-	return layout.Dimensions{Size: image.Pt(w, gap+h)}
-}
-
-// layoutGroupHeader draws a project heading: a click folds it, + starts a
-// session in that folder.
-func (g *guiApp) layoutGroupHeader(gtx layout.Context, r guiRow, pad int) layout.Dimensions {
-	w := gtx.Constraints.Max.X
-	// Projects after the first are set off by some air, as in herdr.
-	gap := 0
-	if !r.first {
-		gap = gtx.Dp(10)
-	}
-	h := gap + gtx.Dp(28)
-	defer op.Offset(image.Pt(0, gap)).Push(gtx.Ops).Pop()
-	h -= gap
+	h := gtx.Dp(sidebarRowH)
 	key := groupKey(sessionInfo{Host: r.host, CWD: r.cwd})
 	c := g.headers[key]
 	if c == nil {
@@ -630,46 +595,32 @@ func (g *guiApp) layoutGroupHeader(gtx layout.Context, r guiRow, pad int) layout
 	if c.Clicked(gtx) {
 		g.toggleProject(key)
 	}
-	// The + sits on top of the heading, so the pointer over it is no longer over
-	// the heading: it stays shown while it was shown last frame, or the click
-	// would land on the heading and only fold the project.
-	hovered := c.Hovered() || g.plusShown == key
 	dims := c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		if c.Hovered() {
+			paint.FillShape(gtx.Ops, g.th.Hover, clip.Rect{Max: image.Pt(w, h)}.Op())
+		}
 		pointer.CursorPointer.Add(gtx.Ops)
 		return layout.Dimensions{Size: image.Pt(w, h)}
 	})
-	dims.Size.Y += gap
-	cy := h/2 + gtx.Dp(3)
-	right := w - pad - gtx.Dp(4)
-	if hovered {
-		br := image.Rect(right-gtx.Dp(24), cy-gtx.Dp(12), right, cy+gtx.Dp(12))
-		if g.ghostButton(gtx, "new-in-"+key, br, "New session here", false, iconSmall(icPlus)) {
-			g.openNewSessionIn(r.cwd, r.host)
-		}
-		if c.Hovered() || g.clickable("new-in-"+key).Hovered() {
-			g.plusNext = key
-		}
-		right = br.Min.X - gtx.Dp(6)
-	}
-	x := pad + gtx.Dp(4)
-	num := fmt.Sprint(r.num)
-	_, nw, _ := g.shape(gtx, g.th.SmallSize, font.Normal, num, 1<<20)
-	g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Normal, g.th.TextFaint, num, nw)
-	x += max(nw, gtx.Dp(10)) + gtx.Dp(8)
-	label := r.label
-	if r.cwd != "" {
-		label = folderName(r.cwd)
-	}
-	nameCol := g.th.Text
+	cy := h / 2
+	x := g.rowX(gtx, r, pad)
+	g.stateDot(gtx, image.Pt(x+gtx.Dp(4), cy), r.state)
+	x += gtx.Dp(14)
+	right := w - pad/2 - gtx.Dp(4)
+	chevron := icChevronDown
 	if r.folded {
-		nameCol = g.th.TextDim
+		chevron = icChevronRight
 	}
-	lw := g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.SemiBold, nameCol, label, right-x-gtx.Dp(20))
-	if r.state != stateIdle {
-		dot := map[sessionPhase]color.NRGBA{stateBlocked: g.th.Danger, stateUnread: g.th.Unread, stateWorking: g.th.Accent}[r.state]
-		fillCircle(gtx, f32.Pt(float32(x+lw+gtx.Dp(11)), float32(cy)+0.5), float32(gtx.Dp(3)), dot)
-	}
+	drawIcon(gtx, chevron, image.Pt(right-gtx.Dp(6), cy), iconSizeSmall(gtx), g.th.Accent)
+	right -= gtx.Dp(18)
+	g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Normal, g.th.TextDim, r.label, right-x)
 	return dims
+}
+
+// forgetHost drops a saved host.
+func (g *guiApp) forgetHost(host string) {
+	g.settings.GUIHosts = slices.DeleteFunc(slices.Clone(g.settings.GUIHosts), func(h string) bool { return h == host })
+	saveSettings(g.settings)
 }
 
 // drawTextCentered draws one line centred in r.

@@ -1443,20 +1443,22 @@ func (g *guiApp) filterInsert(text string) {
 	g.filter = g.filterEd.String()
 }
 
-// guiRow is one line of the session list: a machine heading, a project or
-// state heading, or a session.
+// guiRow is one line of the session list, as herdr draws its sidebar: the
+// list's label, a machine (with a host connected), a state's label (grouped
+// by state), a folder with several sessions, or a session.
 type guiRow struct {
-	machine   bool // the heading over one machine's sessions, when there are two
-	stateHead bool // the heading over the sessions in one state, when grouped by state
-	header    bool
-	num       int          // a project's place in the list, from 1
-	state     sessionPhase // a project's most pressing state
-	host      string       // the machine, for a machine or project heading
-	first     bool         // a project heading (or lone session) right under its section heading
-	lone      bool         // a session alone in its folder: one line, with no heading over it
+	section   bool         // the label over the list: sessions, or machines
+	machine   bool         // a machine, when there are two
+	stateHead bool         // the label over the sessions in one state, when grouped by state
+	header    bool         // a folder with more than one session: its sessions hang under it
+	child     bool         // a session under its folder, drawn as a branch of the tree
+	last      bool         // the folder's last session shown: the tree ends at it
+	indent    int          // levels in: under a machine, the rows move in one step
+	state     sessionPhase // a folder's most pressing state, or a state label's
+	host      string       // the machine, for a machine or folder row
+	first     bool         // a state label first under its machine: no air above it
 	cwd       string
 	label     string
-	count     int // a machine's unread sessions
 	folded    bool
 	s         sessionInfo
 }
@@ -1509,7 +1511,7 @@ func (g *guiApp) tabHost() string {
 }
 
 // isSession is whether the row is a session, not a heading.
-func (r guiRow) isSession() bool { return !r.header && !r.stateHead && !r.machine }
+func (r guiRow) isSession() bool { return !r.header && !r.stateHead && !r.machine && !r.section }
 
 // groupByState is whether the sidebar lists the sessions by state rather
 // than by project.
@@ -1522,9 +1524,10 @@ func (g *guiApp) setGroupByState(on bool) {
 	g.rowsVer.Add(1)
 }
 
-// sidebarRows lists the sessions in one list: by project as herdr lists its
-// workspaces, or by state. With a host connected, each machine's sessions
-// come under its own heading, this machine's first.
+// sidebarRows lists the sessions in one list, as herdr's sidebar does: by
+// folder (a folder with one session is that session's row; one with several
+// is a row with its sessions hanging under it), or by state. With a host
+// connected, each machine is a row with its own under it, this one first.
 func (g *guiApp) sidebarRows(list []sessionInfo) []guiRow {
 	group := g.folderRows
 	if g.groupByState() {
@@ -1532,18 +1535,14 @@ func (g *guiApp) sidebarRows(list []sessionInfo) []guiRow {
 	}
 	_, remote := g.mb.Remote()
 	if remote == "" {
-		return group(list)
+		return append([]guiRow{{section: true, label: "sessions"}}, group(list, 0)...)
 	}
-	var rows []guiRow
+	rows := []guiRow{{section: true, label: "machines"}}
 	for _, host := range []string{"", remote} {
 		var here []sessionInfo
-		unread := 0
 		for _, s := range list {
 			if s.Host == host {
 				here = append(here, s)
-				if s.Unread {
-					unread++
-				}
 			}
 		}
 		label := host
@@ -1551,16 +1550,9 @@ func (g *guiApp) sidebarRows(list []sessionInfo) []guiRow {
 			label = g.hostLabel()
 		}
 		folded := g.collapsed[machineKey(host)]
-		rows = append(rows, guiRow{machine: true, host: host, label: label, count: unread, folded: folded, first: len(rows) == 0})
+		rows = append(rows, guiRow{machine: true, host: host, label: label, folded: folded})
 		if !folded {
-			rows = append(rows, group(here)...)
-		}
-	}
-	n := 0
-	for i := range rows {
-		if rows[i].header {
-			n++
-			rows[i].num = n
+			rows = append(rows, group(here, 1)...)
 		}
 	}
 	return rows
@@ -1571,7 +1563,7 @@ func machineKey(host string) string { return "\x01machine\x00" + host }
 
 // stateRows lists the sessions under their state, the most pressing first,
 // and the ones that changed last first within each.
-func (g *guiApp) stateRows(list []sessionInfo) []guiRow {
+func (g *guiApp) stateRows(list []sessionInfo, indent int) []guiRow {
 	var buckets [len(sessionPhaseNames)][]sessionInfo
 	g.mu.Lock()
 	hold := g.holdName
@@ -1592,57 +1584,41 @@ func (g *guiApp) stateRows(list []sessionInfo) []guiRow {
 			continue
 		}
 		st := sessionPhase(i)
-		rows = append(rows, guiRow{stateHead: true, state: st, label: st.Label(), count: len(b), first: len(rows) == 0})
+		rows = append(rows, guiRow{stateHead: true, state: st, label: strings.ToLower(st.Label()), indent: indent, first: len(rows) == 0})
 		for _, s := range b {
-			rows = append(rows, guiRow{s: s})
+			rows = append(rows, guiRow{s: s, indent: indent})
 		}
 	}
 	return rows
 }
 
-func (g *guiApp) folderRows(list []sessionInfo) []guiRow {
+// folderRows lists the sessions by folder: a folder with one session is that
+// session's row, one with several a row of its own with them hanging under
+// it (only the selected one while it is folded), as herdr hangs worktrees
+// under their repository.
+func (g *guiApp) folderRows(list []sessionInfo, indent int) []guiRow {
 	selected := slices.IndexFunc(list, func(s sessionInfo) bool { return s.Name == g.selected })
 	var rows []guiRow
-	afterTop := true
-	head := -1
-	lone := false
+	alone := false
 	for _, r := range buildSidebarRows(list, false, g.collapsed, selected) {
-		if r.header && r.count == 1 {
-			// A folder with one session is that session's line alone: its name
-			// already says the folder.
-			lone, head = true, -1
-			continue
-		}
 		if r.header {
-			head = len(rows)
-			rows = append(rows, guiRow{header: true, first: afterTop, num: head + 1, state: stateIdle, cwd: r.cwd, host: r.host, label: r.label, count: r.count, folded: r.collapsed})
-			afterTop = false
+			alone = r.count == 1
+			if !alone {
+				st := stateIdle
+				for _, s := range list {
+					if groupKey(s) == groupKey(sessionInfo{Host: r.host, CWD: r.cwd}) {
+						st = min(st, s.Phase())
+					}
+				}
+				rows = append(rows, guiRow{header: true, state: st, cwd: r.cwd, host: r.host, label: folderName(r.cwd), folded: r.collapsed, indent: indent})
+			}
 			continue
 		}
-		s := list[r.session]
-		rows = append(rows, guiRow{s: s, lone: lone, first: lone && afterTop})
-		if lone {
-			lone, afterTop = false, false
-		}
-		if head >= 0 {
-			rows[head].state = min(rows[head].state, s.Phase())
-		}
+		rows = append(rows, guiRow{s: list[r.session], child: !alone, indent: indent})
 	}
-	// A folded project's sessions are not rows: its state comes from them all.
 	for i := range rows {
-		if rows[i].header && rows[i].folded {
-			for _, s := range list {
-				if groupKey(s) == groupKey(sessionInfo{Host: rows[i].host, CWD: rows[i].cwd}) {
-					rows[i].state = min(rows[i].state, s.Phase())
-				}
-			}
-		}
-	}
-	n := 0
-	for i := range rows {
-		if rows[i].header {
-			n++
-			rows[i].num = n
+		if rows[i].child && (i+1 == len(rows) || !rows[i+1].child) {
+			rows[i].last = true
 		}
 	}
 	return rows
