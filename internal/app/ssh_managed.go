@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -78,8 +79,15 @@ func sshDestination(host string) (args []string, dest string) {
 // free to ask for a password, a passphrase or whether to trust the host, in
 // the pane, where you answer it as in any terminal. When it is done the
 // master stays, and lam connects through it.
+// It runs the same ssh lam connects with, not whichever the pane's shell
+// finds first: two ssh programs (Apple's and Homebrew's, say) read the same
+// config differently.
 func sshLoginCommand(host string) string {
-	args := append([]string{"ssh"}, managedSSHArgs()...)
+	ssh, err := exec.LookPath("ssh")
+	if err != nil {
+		ssh = "ssh"
+	}
+	args := append([]string{ssh}, managedSSHArgs()...)
 	port, dest := sshDestination(host)
 	args = append(args, port...)
 	args = append(args, "-o", "BatchMode=no", "-T", "--", dest, "true")
