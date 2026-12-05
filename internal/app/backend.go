@@ -28,7 +28,7 @@ type sessionInfo struct {
 	Notice   string    `json:"notice,omitempty"`   // the last desktop notification it sent
 	NoticeAt time.Time `json:"noticeAt,omitempty"` // when
 	Host     string    `json:"-"`                  // the remote machine it runs on; empty for this one
-	HostPID  int       `json:"-"`                  // the process hosting it, on this machine
+	HostPID  int       `json:"hostPid,omitempty"`  // the process hosting it, on its machine
 }
 
 // SessionBackend is the process-persistence layer LAM sits on. The native

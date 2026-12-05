@@ -710,15 +710,30 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 	// listed every second (server.go). Over lam ssh the remote is still asked.
 	var watchEvents chan struct{}
 	var watch *sessionWatch
+	remoteWatch, _ := backend().(*sshSessionBackend)
 	if !remoteMode {
 		watch = newSessionWatch()
 		watchEvents = watch.events
+	} else if remoteWatch != nil {
+		// The remote host's server says when its sessions change.
+		watchEvents = make(chan struct{}, 1)
+		remoteWatch.Watch(func() {
+			select {
+			case watchEvents <- struct{}{}:
+			default:
+			}
+		})
 	}
 	listEvery := func() time.Duration {
-		if watch == nil {
-			return time.Second
+		switch {
+		case watch != nil:
+			return watch.listEvery(sessions)
+		case remoteWatch != nil:
+			if every := remoteWatch.listEvery(sessions); every > 0 {
+				return every
+			}
 		}
-		return watch.listEvery(sessions)
+		return time.Second
 	}
 	decoder := newTerminalInputDecoder(focusChordFromEnv())
 	mouseCaptureSession := "" // the pane a mouse press went to, for its release

@@ -622,3 +622,67 @@ func TestMuxPaneStreamAsksForHistory(t *testing.T) {
 		t.Fatalf("pane got (%d, %q, %v)", typ, got, err)
 	}
 }
+
+// Over the connection, the remote says when its sessions change, with its
+// server's process ID, and the remote backend stops polling while it does.
+func TestRemoteWatchCarriesSessionChanges(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	local := nativeBackend{}
+	if err := local.Create("there", t.TempDir(), "sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, local, "there")
+	pid := serverPID(t)
+
+	client := muxPair(t, newFakeHost())
+	b := &remoteSessionBackend{name: "ssh:test", client: client}
+	t.Cleanup(b.Close)
+	signals := make(chan struct{}, 8)
+	b.Watch(func() { signals <- struct{}{} })
+	expect := func(what string) {
+		t.Helper()
+		select {
+		case <-signals:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no change heard for %s", what)
+		}
+	}
+	expect("the watch starting")
+	if got := b.watchPID.Load(); got != int64(pid) {
+		t.Fatalf("watching server %d, want %d", got, pid)
+	}
+	if d := b.listEvery([]sessionInfo{{Name: "there", HostPID: pid}}); d < 10*time.Second {
+		t.Errorf("a watched remote is still listed every %v", d)
+	}
+	if d := b.listEvery([]sessionInfo{{Name: "old", HostPID: 1}}); d != 0 {
+		t.Errorf("a remote with an older lam's session listed every %v, want the usual pace", d)
+	}
+	for len(signals) > 0 {
+		<-signals
+	}
+	time.Sleep(300 * time.Millisecond)
+	for len(signals) > 0 {
+		<-signals
+	}
+	if err := local.Create("new-there", t.TempDir(), "sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, local, "new-there")
+	expect("a new session on the remote")
+}
+
+// A remote from before the watch refuses it; the backend keeps the usual pace.
+func TestRemoteWatchRefusedByAnOlderRemote(t *testing.T) {
+	client := muxPair(t, newFakeHost())
+	st, err := client.openStream(muxOpen{Name: ""}) // what an older remote makes of a watch
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(st); err == nil {
+		t.Log("closed")
+	}
+	b := &remoteSessionBackend{name: "ssh:old", client: client}
+	if d := b.listEvery(nil); d != 0 {
+		t.Errorf("unwatched remote listed every %v", d)
+	}
+}

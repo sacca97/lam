@@ -411,22 +411,38 @@ func (g *guiApp) clearSeen(name string) bool {
 // change (server.go): then the list is read on each change, and every 30s
 // in case.
 func (g *guiApp) pollInterval() time.Duration {
-	d := time.Second
-	if g.watch != nil && !g.remote.Load() {
-		d = g.watch.listEvery(g.allSessions())
-	}
-	if d > time.Second {
-		return d
-	}
+	usual := time.Second
 	g.mu.Lock()
 	if !g.windowFocused {
-		d = 3 * time.Second
+		usual = 3 * time.Second
 	}
 	g.mu.Unlock()
-	if g.remote.Load() {
-		d *= 2
+	var local, remote []sessionInfo
+	for _, s := range g.allSessions() {
+		if s.Host == "" {
+			local = append(local, s)
+		} else {
+			remote = append(remote, s)
+		}
 	}
-	return d
+	d := usual
+	if g.watch != nil && g.watch.listEvery(local) > time.Second {
+		d = g.watch.listEvery(local)
+	}
+	if !g.remote.Load() {
+		return d
+	}
+	// A remote host's list costs a round trip: twice the usual pace, unless
+	// its server says when it changes (remoteSessionBackend.Watch).
+	r := 2 * usual
+	if rb, _ := g.mb.Remote(); rb != nil {
+		if sb, ok := rb.(*sshSessionBackend); ok {
+			if every := sb.listEvery(remote); every > 0 {
+				r = every
+			}
+		}
+	}
+	return min(d, r)
 }
 
 var guiAwake = newKeepAwake()

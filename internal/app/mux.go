@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -79,6 +80,10 @@ type muxOpen struct {
 	// History asks for the scrollback with the first screen, for a pane
 	// whose emulator starts empty. An older remote ignores it.
 	History bool `json:"history,omitempty"`
+	// Watch opens no session: the remote sends a line with its server's
+	// process ID whenever its sessions change (server.go), 0 when it has no
+	// server. An older remote refuses it, having no session to open.
+	Watch bool `json:"watch,omitempty"`
 }
 
 func encodeMuxFrame(channel uint32, kind byte, payload []byte) []byte {
@@ -327,7 +332,7 @@ func (s *muxServer) open(channel uint32, open muxOpen) {
 	if channel == 0 {
 		return
 	}
-	if err := validSessionName(open.Name); err != nil {
+	if err := validSessionName(open.Name); err != nil && !open.Watch {
 		_ = s.send(channel, muxFrameClose, []byte(err.Error()))
 		return
 	}
@@ -346,6 +351,10 @@ func (s *muxServer) open(channel uint32, open muxOpen) {
 
 func (st *muxServerStream) run(open muxOpen) {
 	defer st.close()
+	if open.Watch {
+		st.watch()
+		return
+	}
 	var conn net.Conn
 	var err error
 	if open.History {
@@ -401,6 +410,26 @@ func (st *muxServerStream) run(open muxOpen) {
 		case <-st.done:
 			return
 		}
+	}
+}
+
+// watch forwards this machine's session changes to the client.
+func (st *muxServerStream) watch() {
+	w := newSessionWatchUntil(st.done)
+	for {
+		select {
+		case <-w.events:
+		case <-st.done:
+			return
+		}
+		if !st.waitWindow() {
+			return
+		}
+		line := []byte(strconv.FormatInt(w.pid.Load(), 10) + "\n")
+		if st.srv.send(st.channel, muxFrameData, line) != nil {
+			return
+		}
+		st.sent(len(line))
 	}
 }
 
@@ -685,6 +714,9 @@ func (c *muxClient) OpenStream(name string, cols, rows int) (*muxStream, error) 
 func (c *muxClient) OpenPaneStream(name string, cols, rows int) (*muxStream, error) {
 	return c.openStream(muxOpen{Name: name, Cols: cols, Rows: rows, History: true})
 }
+
+// OpenWatch opens the remote's stream of session changes (muxOpen.Watch).
+func (c *muxClient) OpenWatch() (*muxStream, error) { return c.openStream(muxOpen{Watch: true}) }
 
 func (c *muxClient) openStream(open muxOpen) (*muxStream, error) {
 	c.mu.Lock()

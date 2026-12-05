@@ -339,10 +339,24 @@ func (s *lamServer) watch(conn *net.UnixConn) {
 type sessionWatch struct {
 	events chan struct{}
 	pid    atomic.Int64
+	done   <-chan struct{}
 }
 
-func newSessionWatch() *sessionWatch {
-	w := &sessionWatch{events: make(chan struct{}, 1)}
+// sleep waits d, or reports false once the watch is done.
+func (w *sessionWatch) sleep(d time.Duration) bool {
+	select {
+	case <-w.done:
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+func newSessionWatch() *sessionWatch { return newSessionWatchUntil(nil) }
+
+// newSessionWatchUntil watches until done is closed (never, when nil).
+func newSessionWatchUntil(done <-chan struct{}) *sessionWatch {
+	w := &sessionWatch{events: make(chan struct{}, 1), done: done}
 	go w.run()
 	return w
 }
@@ -365,6 +379,14 @@ func (w *sessionWatch) run() {
 			conn, err = net.DialTimeout("unix", serverSocket(), time.Second)
 		}
 		if err == nil && writeFrame(conn, frameServerWatch, nil) == nil {
+			stop := make(chan struct{})
+			go func() { // a finished watch closes the connection to end the read
+				select {
+				case <-w.done:
+					conn.Close()
+				case <-stop:
+				}
+			}()
 			for {
 				typ, _, err := readFrame(conn)
 				if err != nil || typ != frameServerEvent {
@@ -373,16 +395,21 @@ func (w *sessionWatch) run() {
 				w.pid.Store(int64(hello.PID))
 				w.signal()
 			}
+			close(stop)
 		}
 		if conn != nil {
 			conn.Close()
 		}
 		if w.pid.Swap(0) != 0 {
 			w.signal() // look again: the sessions may have moved on
-			time.Sleep(100 * time.Millisecond)
+			if !w.sleep(100 * time.Millisecond) {
+				return
+			}
 			continue
 		}
-		time.Sleep(2 * time.Second)
+		if !w.sleep(2 * time.Second) {
+			return
+		}
 	}
 }
 

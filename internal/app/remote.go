@@ -8,8 +8,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
@@ -420,6 +422,11 @@ type remoteSessionBackend struct {
 	stopping chan struct{}
 	stopOnce sync.Once
 	wake     chan struct{} // ends the wait before the next attempt
+
+	// watchPID is the remote server whose changes arrive (Watch), 0 while
+	// none do; watchOnce starts the watch once.
+	watchPID  atomic.Int64
+	watchOnce sync.Once
 
 	// dirs caches the remote home and working directory. They cannot change
 	// during a connection and are read while drawing, once per session row,
@@ -906,4 +913,68 @@ func (e *protocolMismatchError) Error() string {
 		return fmt.Sprintf("the remote lam (protocol %d) is older than this one (%d): update lam on the remote host with `lam update`", e.remote, remoteProtocolVersion)
 	}
 	return fmt.Sprintf("the remote lam (protocol %d) is newer than this one (%d): run `lam update` here", e.remote, remoteProtocolVersion)
+}
+
+// Watch has the remote tell this side when its sessions change, over the
+// same connection, and calls signal each time (also when the watch is lost,
+// so the list is read again). It follows the connection across reconnects
+// until Close. A remote from before the watch refuses it, and is asked
+// again now and then; the list is then read on a timer as before.
+func (b *remoteSessionBackend) Watch(signal func()) {
+	b.watchOnce.Do(func() {
+		b.linkMu.Lock()
+		if b.stopping == nil {
+			b.stopping = make(chan struct{})
+		}
+		stopping := b.stopping
+		b.linkMu.Unlock()
+		go func() {
+			for {
+				heard, opened := false, false
+				if st, err := b.cur().OpenWatch(); err == nil {
+					opened = true
+					r := bufio.NewReader(st)
+					for {
+						line, err := r.ReadString('\n')
+						if err != nil {
+							break
+						}
+						pid, _ := strconv.ParseInt(strings.TrimSpace(line), 10, 64)
+						b.watchPID.Store(pid)
+						heard = true
+						signal()
+					}
+					st.Close()
+				}
+				if b.watchPID.Swap(0) != 0 {
+					signal()
+				}
+				wait := 2 * time.Second
+				if opened && !heard {
+					wait = 30 * time.Second // refused at once: an older remote
+				}
+				select {
+				case <-stopping:
+					return
+				case <-time.After(wait):
+				}
+			}
+		}()
+	})
+}
+
+// listEvery is how often the remote's sessions are still listed: rarely
+// while its server tells this side what changed, and 0 (the usual pace)
+// while it does not, or some session there is not in that server.
+func (b *remoteSessionBackend) listEvery(sessions []sessionInfo) time.Duration {
+	pid := int(b.watchPID.Load())
+	if pid == 0 {
+		return 0
+	}
+	for _, s := range sessions {
+		if s.HostPID != 0 && s.HostPID != pid {
+			return 0
+		}
+	}
+	return 30 * time.Second
 }

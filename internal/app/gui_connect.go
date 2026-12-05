@@ -190,6 +190,9 @@ func (g *guiApp) switchBackend(b SessionBackend) {
 		go c.Close()
 	}
 	g.remote.Store(b != nil)
+	if sb, ok := b.(*sshSessionBackend); ok && g.watch != nil {
+		sb.Watch(g.watch.signal) // its changes arrive as this machine's do
+	}
 	g.finishes.reset()
 	g.mu.Lock()
 	g.sessions = slices.DeleteFunc(slices.Clone(g.sessions), func(s sessionInfo) bool { return s.Host != "" })
