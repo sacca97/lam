@@ -682,6 +682,7 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 		if listErr != nil {
 			sessions = nil
 		}
+		labelSessions(sessions)
 	}
 	defer func() {
 		for _, p := range panes {
@@ -815,7 +816,7 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 		var sig strings.Builder
 		for _, s := range list {
 			unread := s.Unread || (!remoteMode && hasUnread(s.Name))
-			fmt.Fprintf(&sig, "%s\x00%s\x00%s\x00%s\x00%v\x00%v\n", s.Name, s.Identity, s.CWD, s.Activity, unread, s.Shell)
+			fmt.Fprintf(&sig, "%s\x00%s\x00%s\x00%s\x00%v\x00%v\x00%s\n", s.Name, s.Identity, s.CWD, s.Activity, unread, s.Shell, s.Command)
 		}
 		return sig.String()
 	}
@@ -886,6 +887,7 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 		} else {
 			sessionCursor = preserveSessionSelection(oldVisible, sessionCursor, nextVisible)
 		}
+		labelSessions(next)
 		sessions = next
 		if pendingNewSession != "" {
 			for i, s := range nextVisible {
@@ -1362,7 +1364,7 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 		}
 		rightTitle := ""
 		if s, ok := selectedSession(); ok {
-			rightTitle = shortName(s.Name)
+			rightTitle = displayName(s)
 		} else if len(sessions) == 0 && sessionSelectionInitialized && listErr == nil {
 			rightTitle = shellTitle
 		} else if remoteMode && !sessionSelectionInitialized {
@@ -1452,7 +1454,7 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 						if nameWidth < 0 {
 							nameWidth = 0
 						}
-						cell = fmt.Sprintf("%s%s%s", num, activityMarker(s), fitCell(s.Name, nameWidth))
+						cell = fmt.Sprintf("%s%s%s", num, activityMarker(s), fitCell(displayName(s), nameWidth))
 						if selected {
 							cell = selectionBG + fitCell(cell, leftInner) + "\033[0m"
 						}
@@ -1461,7 +1463,7 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 						if nameWidth < 1 {
 							nameWidth = 1
 						}
-						label := fitCell(sessionLabel(s), nameWidth)
+						label := fitCell(displayName(s), nameWidth)
 						if selected {
 							label = "\033[1;38;5;255m" + label + "\033[22m"
 						} else if unread {
@@ -1736,7 +1738,7 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 				break
 			}
 			oldName := renameTarget.Name
-			if newName != oldName {
+			if newName != oldName && newName != displayName(*renameTarget) { // left as it was, it keeps following its folder and agent
 				if err := renameSession(oldName, newName); err != nil {
 					renameError = err.Error()
 					break
@@ -1958,7 +1960,7 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 			if target, ok := selectedSession(); ok {
 				copy := target
 				renameTarget = &copy
-				textBuf = []byte(target.Name)
+				textBuf = []byte(displayName(target))
 				renameCursor = len(textBuf)
 				renameError = ""
 				message = ""

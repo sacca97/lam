@@ -29,6 +29,8 @@ type sessionInfo struct {
 	NoticeAt time.Time `json:"noticeAt,omitempty"` // when
 	Host     string    `json:"-"`                  // the remote machine it runs on; empty for this one
 	HostPID  int       `json:"hostPid,omitempty"`  // the process hosting it, on its machine
+	Named    bool      `json:"named,omitempty"`    // someone gave it its name: it keeps it
+	Label    string    `json:"-"`                  // what it is called on screen (see labelSessions)
 }
 
 // SessionBackend is the process-persistence layer LAM sits on. The native

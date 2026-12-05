@@ -715,6 +715,7 @@ func (h *hostSession) rename(newName string) error {
 	}
 	newMeta := h.meta
 	newMeta.Name = newName
+	newMeta.Named = true
 	// The new metadata goes first: undoing a failed socket rename is then just
 	// removing a file, and List never sees a socket without its metadata.
 	if err := writeSessionMeta(newMeta); err != nil {

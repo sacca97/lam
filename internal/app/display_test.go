@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -121,18 +122,29 @@ func TestSidebarViewportKeepsSelectionAndItsHeadingVisible(t *testing.T) {
 	}
 }
 
-func TestSessionLabelDropsTheProjectName(t *testing.T) {
-	cases := []struct{ name, cwd, want string }{
-		{"claude-api", "/home/u/api", "claude"},
-		{"opencode-api-2", "/home/u/api", "opencode 2"},
-		{"shell-sacca", "/home/sacca", "shell"},
-		{"my-review", "/home/u/api", "my-review"},
-		{"claude-x", "", "claude-x"},
+// As herdr names panes: a terminal after its folder, agent-folder once an
+// agent runs, numbered by age only when the name is shared on a machine.
+func TestSessionsAreNamedAfterTheirFolderAndAgent(t *testing.T) {
+	at := func(m int) time.Time { return time.Date(2026, 1, 1, 0, m, 0, 0, time.UTC) }
+	list := []sessionInfo{
+		{Name: "shell", CWD: "/home/u/api", Shell: true, Command: "zsh", Created: at(1)},
+		{Name: "shell-2", CWD: "/home/u/api", Command: "claude", Created: at(3)},
+		{Name: "shell-1", CWD: "/home/u/api", Command: "claude", Created: at(2)},
+		{Name: "shell-3", CWD: "/home/u/web", Command: "codex", Created: at(4)},
+		{Name: "shell-4", CWD: "/home/u/web", Shell: true, Command: "zsh", Created: at(5)},
+		{Name: "my-review", CWD: "/home/u/api", Command: "claude", Created: at(6)},
+		{Name: "claude", CWD: "/home/u/web", Command: "claude", Named: true, Created: at(7)},
+		{Name: "build/shell", Host: "build", CWD: "/srv/api", Shell: true, Command: "bash", Created: at(1)},
 	}
-	for _, c := range cases {
-		if got := sessionLabel(sessionInfo{Name: c.name, CWD: c.cwd}); got != c.want {
-			t.Errorf("%s in %s: %q, want %q", c.name, c.cwd, got, c.want)
+	labelSessions(list)
+	want := []string{"api", "claude-api-2", "claude-api-1", "codex-web", "web", "my-review", "claude", "api"}
+	for i, s := range list {
+		if s.Label != want[i] {
+			t.Errorf("%s: %q, want %q", s.Name, s.Label, want[i])
 		}
+	}
+	if got := displayName(sessionInfo{Name: "build/shell-2"}); got != "shell-2" {
+		t.Errorf("unlabelled: %q", got)
 	}
 }
 

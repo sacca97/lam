@@ -1,7 +1,9 @@
 package app
 
 import (
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -75,7 +77,7 @@ func filteredSessions(sessions []sessionInfo, query string) []sessionInfo {
 	}
 	var out []sessionInfo
 	for _, s := range sessions {
-		if strings.Contains(strings.ToLower(s.Name), query) || strings.Contains(strings.ToLower(s.CWD), query) {
+		if strings.Contains(strings.ToLower(s.Name), query) || strings.Contains(strings.ToLower(s.Label), query) || strings.Contains(strings.ToLower(s.CWD), query) {
 			out = append(out, s)
 		}
 	}
@@ -184,31 +186,81 @@ func sessionProject(s sessionInfo) string {
 	return s.CWD
 }
 
-// sessionLabel is what a session is called under its project heading: the
-// generated name is kind-project, with -N added when there are several, so the
-// project part is redundant there. A name that does not follow that pattern,
-// such as a renamed session, is shown whole.
-func sessionLabel(s sessionInfo) string {
-	s.Name = shortName(s.Name)
-	base := sessionNameSlug(filepath.Base(filepath.Clean(s.CWD)))
-	if len(base) > 48 {
-		base = strings.Trim(base[:48], "-")
+// What a session is called on screen, as herdr names its panes: a terminal
+// is called after its folder (api); once an agent runs in it, after the
+// agent and the folder (claude-api). Two or more of one name on a machine
+// are numbered by age (claude-api-1, claude-api-2); one alone has no number.
+// A session someone named keeps that name.
+
+// displayName is a session's name on screen: its label when labelSessions
+// gave it one, otherwise its own name without the host.
+func displayName(s sessionInfo) string {
+	if s.Label != "" {
+		return s.Label
 	}
-	if base == "" || s.CWD == "" {
-		return s.Name
+	return shortName(s.Name)
+}
+
+// labelSessions sets the Label of every session in list, numbering those
+// that would share a name on one machine.
+func labelSessions(list []sessionInfo) {
+	groups := map[string][]int{}
+	for i := range list {
+		base := autoName(list[i])
+		if base == "" {
+			list[i].Label = shortName(list[i].Name)
+			continue
+		}
+		list[i].Label = base
+		key := list[i].Host + "\x00" + base
+		groups[key] = append(groups[key], i)
 	}
-	at := strings.Index(s.Name, "-"+base)
-	if at <= 0 {
-		return s.Name
+	for _, idx := range groups {
+		if len(idx) < 2 {
+			continue
+		}
+		slices.SortFunc(idx, func(a, b int) int {
+			if c := list[a].Created.Compare(list[b].Created); c != 0 {
+				return c
+			}
+			return strings.Compare(list[a].Name, list[b].Name)
+		})
+		for n, i := range idx {
+			list[i].Label = fmt.Sprintf("%s-%d", list[i].Label, n+1)
+		}
 	}
-	kind, rest := s.Name[:at], s.Name[at+1+len(base):]
-	switch {
-	case rest == "":
-		return kind
-	case rest[0] == '-' && len(rest) > 1 && strings.Trim(rest[1:], "0123456789") == "":
-		return kind + " " + rest[1:]
+}
+
+// autoName is the name a session goes by when nobody named it: its folder,
+// or agent-folder while an agent runs in it. It is "" for a session that
+// was named, by a rename or by a name lam would not have made up.
+func autoName(s sessionInfo) string {
+	if s.Named || s.CWD == "" || !generatedName(shortName(s.Name), s.CWD) {
+		return ""
 	}
-	return s.Name
+	folder := filepath.Base(filepath.Clean(s.CWD))
+	if folder == "." || folder == string(filepath.Separator) {
+		folder = s.CWD
+	}
+	if !s.Shell && isAgentProgram(s.Command) {
+		return s.Command + "-" + folder
+	}
+	return folder
+}
+
+// generatedName says whether name is one lam makes up for a new session:
+// a kind (shell, a launcher) or kind-folder, with -N when it was taken.
+func generatedName(name, cwd string) bool {
+	if i := strings.LastIndexByte(name, '-'); i > 0 && strings.Trim(name[i+1:], "0123456789") == "" {
+		name = name[:i]
+	}
+	folder := sessionNameSlug(filepath.Base(filepath.Clean(cwd)))
+	for _, kind := range append([]string{"shell", "terminal", "session"}, supportedLaunchers...) {
+		if name == kind || folder != "" && name == kind+"-"+folder {
+			return true
+		}
+	}
+	return false
 }
 
 // sessionLess orders sessions by project, then name, so those in one folder

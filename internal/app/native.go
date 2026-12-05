@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -130,6 +131,7 @@ type sessionMeta struct {
 	CWD     string    `json:"cwd"`
 	Command string    `json:"command"`
 	Created time.Time `json:"created"`
+	Named   bool      `json:"named,omitempty"` // renamed by someone: shown by this name
 }
 
 // validSessionName rejects names that cannot be used as a socket file name.
@@ -412,6 +414,7 @@ func probeSession(name string) *sessionInfo {
 		Created:  meta.Created,
 		Clients:  activity.AttachedClients,
 		HostPID:  meta.HostPID,
+		Named:    meta.Named,
 	}
 }
 
@@ -629,6 +632,15 @@ func attachCmd(args []string) error {
 				names = append(names, s.Name)
 			}
 			return fmt.Errorf("several sessions started in %s; say which one: lam attach %s", cwd, strings.Join(names, "|"))
+		}
+	}
+	// A name as the window shows it (api, claude-api-2) names the session too.
+	if sessions, err := listSessionsWithError(); err == nil && !slices.ContainsFunc(sessions, func(s sessionInfo) bool { return s.Name == target }) {
+		labelSessions(sessions)
+		for _, s := range sessions {
+			if s.Label == target {
+				return runAttachAndRemember(s.Name)
+			}
 		}
 	}
 	return runAttachAndRemember(target)

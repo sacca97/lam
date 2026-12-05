@@ -46,11 +46,12 @@ func (g *guiApp) paletteAll() []paletteItem {
 	}
 	for _, s := range g.allSessions() {
 		name := s.Name
+		label := displayName(s)
 		where := providerName(s)
 		if s.CWD != "" {
 			where += " · " + shortenHomePath(s.CWD, g.sourceFor(s.Host))
 		}
-		items = append(items, paletteItem{label: name, detail: where, s: &s, run: func() { g.selectSession(name); g.setFocus(focusMain) }})
+		items = append(items, paletteItem{label: label, detail: where, s: &s, run: func() { g.selectSession(name); g.setFocus(focusMain) }})
 	}
 	add(icPlus, "New session", mod+"N", g.openNewSession)
 	if g.remote.Load() {
@@ -59,19 +60,19 @@ func (g *guiApp) paletteAll() []paletteItem {
 	}
 	add(icServer, "Connect to a host", mod+"O", g.openConnect)
 	if s, ok := g.selectedInfo(); ok {
-		add(icPencil, "Rename "+s.Name, mod+"R", func() { g.openRename(s) })
-		add(icStop, "Stop "+s.Name, mod+"W", func() { g.openStop(s) })
+		add(icPencil, "Rename "+displayName(s), mod+"R", func() { g.openRename(s) })
+		add(icStop, "Stop "+displayName(s), mod+"W", func() { g.openStop(s) })
 		add(icSplitRight, "Split right", mod+"D", func() { g.splitPane(splitRight) })
 		add(icSplitDown, "Split down", mod+"T", func() { g.splitPane(splitDown) })
 		add(icZoomIn, "Zoom the pane", mod+"Z", func() { g.zoomed = !g.zoomed })
 		if g.layouts.of(s.Name) != nil {
-			add(icTakeOut, "Take "+s.Name+" out of the split", "", func() { g.dropFromLayouts(s.Name) })
+			add(icTakeOut, "Take "+displayName(s)+" out of the split", "", func() { g.dropFromLayouts(s.Name) })
 		}
 	}
 	shown := g.currentLayout().names()
 	for _, o := range g.allSessions() {
 		if name := o.Name; g.selected != "" && !slices.Contains(shown, name) {
-			add(icSplitRight, "Show "+name+" beside", "", func() { g.placeBeside(name, splitRight) })
+			add(icSplitRight, "Show "+displayName(o)+" beside", "", func() { g.placeBeside(name, splitRight) })
 		}
 	}
 	add(icSidebar, "Toggle the sidebar", mod+"B", func() { g.hideSide = !g.hideSide })

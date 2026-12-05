@@ -470,10 +470,7 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time)
 		g.drawTextRightMid(gtx, image.Pt(right, cy), g.th.TinySize, col, word)
 		right -= ww + gtx.Dp(8)
 	}
-	label := shortName(s.Name)
-	if !g.collapsed[groupKey(s)] && !g.groupByState() {
-		label = sessionLabel(s)
-	}
+	label := displayName(s)
 	nameCol := g.th.TextDim
 	if selected || s.Unread || s.Working() || s.Activity == activityBlocked {
 		nameCol = g.th.Text

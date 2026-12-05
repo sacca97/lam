@@ -202,7 +202,7 @@ func (g *guiApp) sessionsOn(host string) []sessionInfo {
 
 func (g *guiApp) openRename(s sessionInfo) {
 	g.dlg = dialog{kind: dlgRename, target: s}
-	g.dlg.field.set(shortName(s.Name))
+	g.dlg.field.set(displayName(s))
 }
 
 func (g *guiApp) openStop(s sessionInfo) { g.dlg = dialog{kind: dlgStop, target: s} }
@@ -366,8 +366,9 @@ func (g *guiApp) confirmDialog() {
 			return
 		}
 		old := d.target.Name
+		unchanged := newName == displayName(d.target) // the name it goes by, left as it was: it keeps following its folder and agent
 		newName = hostPrefix(d.target.Host) + newName
-		if newName != old {
+		if newName != old && !unchanged {
 			if err := renameSession(old, newName); err != nil {
 				d.err = err.Error()
 				return
@@ -391,7 +392,7 @@ func (g *guiApp) confirmDialog() {
 			clearUnread(t.Name)
 			g.onUI(func() {
 				if err != nil {
-					g.say("Stop %s: %v", t.Name, err)
+					g.say("Stop %s: %v", displayName(t), err)
 				}
 				g.refreshAsync()
 			})
@@ -671,7 +672,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 		title, ok, cancel = "Rename session", "Rename", "Cancel"
 	case dlgStop:
 		title, ok, cancel, danger = "Stop session", "Stop", "Cancel", true
-		body = []string{fmt.Sprintf("Stop %s?", d.target.Name), "Its running program will be terminated."}
+		body = []string{fmt.Sprintf("Stop %s?", displayName(d.target)), "Its running program will be terminated."}
 	case dlgQuitAll:
 		title, ok, cancel, danger = "Stop everything", "Stop all", "Cancel", true
 		body = quitAllBody(g.allSessions(), false)

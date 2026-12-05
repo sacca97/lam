@@ -286,6 +286,7 @@ func (g *guiApp) applySessions(list []sessionInfo, err error) (changed bool) {
 			return 0
 		})
 	}
+	labelSessions(list)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if err != nil {
@@ -551,7 +552,7 @@ func (g *guiApp) selectedInfo() (sessionInfo, bool) {
 func (g *guiApp) updateTitle() {
 	title := "lam"
 	if s, ok := g.selectedInfo(); ok {
-		title += " · " + s.Name
+		title += " · " + displayName(s)
 	}
 	unread := 0
 	for _, s := range g.allSessions() {
@@ -1119,7 +1120,7 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 	}
 
 	// The session's name, as herdr names its tab; its state is in the sidebar.
-	g.drawTextMid(gtx, image.Pt(pad, cy), g.th.UISize, font.SemiBold, g.th.Text, shortName(s.Name), x-pad-gtx.Dp(20))
+	g.drawTextMid(gtx, image.Pt(pad, cy), g.th.UISize, font.SemiBold, g.th.Text, displayName(s), x-pad-gtx.Dp(20))
 }
 
 // button draws a pill button with its right (alignRight) or left edge at

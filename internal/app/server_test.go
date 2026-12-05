@@ -489,3 +489,45 @@ func TestAttachFallsBackForAnOlderHost(t *testing.T) {
 		t.Fatalf("got %d %q %v", typ, payload, err)
 	}
 }
+
+// A real session goes by its folder's name, by agent-folder while an agent
+// runs in it, and keeps a name given by a rename.
+func TestSessionNameFollowsItsAgent(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nsleep 1.5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "api")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b := nativeBackend{}
+	if err := b.Create("shell-7", dir, "sleep 1; PATH="+bin+":$PATH; claude; sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	label := func() string {
+		list, err := b.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		labelSessions(list)
+		for _, s := range list {
+			return s.Label
+		}
+		return ""
+	}
+	if got := label(); got != "api" {
+		t.Fatalf("before the agent: %q, want api", got)
+	}
+	waitFor(t, "claude-api", 5*time.Second, func() bool { return label() == "claude-api" })
+	waitFor(t, "api again", 5*time.Second, func() bool { return label() == "api" })
+	// Even a name lam could have made up is kept, once someone gave it.
+	if err := b.Rename("shell-7", "shell"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, b, "shell")
+	if got := label(); got != "shell" {
+		t.Fatalf("after a rename: %q, want shell", got)
+	}
+}
