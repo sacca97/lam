@@ -564,9 +564,6 @@ func TestGUIButtonsRespondToClicks(t *testing.T) {
 	// Where each button is, from its hover state.
 	find := func(id string) (f32.Point, bool) {
 		ys, xs := [2]float32{4, 120}, [2]float32{0, 1100}
-		if id == "side-new" { // the sidebar's footer
-			ys, xs = [2]float32{600, 1000}, [2]float32{0, 120}
-		}
 		for y := ys[0]; y < ys[1]; y += 6 {
 			for x := xs[0]; x < xs[1]; x += 6 {
 				d.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(x, y)})
@@ -589,7 +586,7 @@ func TestGUIButtonsRespondToClicks(t *testing.T) {
 	for _, c := range []struct {
 		id   string
 		want dialogKind
-	}{{"side-new", dlgNewSession}, {"rename", dlgRename}, {"stop", dlgStop}} {
+	}{{"new", dlgNewSession}, {"rename", dlgRename}, {"stop", dlgStop}} {
 		p, ok := find(c.id)
 		if !ok {
 			t.Fatalf("button %q not found", c.id)

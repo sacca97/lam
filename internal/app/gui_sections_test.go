@@ -21,9 +21,9 @@ func TestGUISidebarListsEveryMachine(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
 	local := len(g.sidebarRows(g.sessions))
-	for _, r := range g.sidebarRows(g.sessions) {
+	for _, r := range g.sidebarRows(g.sessions)[2:] {
 		if r.machine {
-			t.Fatal("a machine heading with no host connected")
+			t.Fatal("a second machine with no host connected")
 		}
 	}
 	g.mb.SetRemote(&fakeBackend{name: "ssh:build-box"})
@@ -48,12 +48,12 @@ func TestGUISidebarListsEveryMachine(t *testing.T) {
 	if len(machines) != 2 || machines[0].host != "" || machines[1].host != "build-box" {
 		t.Fatalf("machine rows = %+v", machines)
 	}
-	if rows[0].label != "machines" || len(rows) != local+2+2 { // two machine rows and the host's two sessions, each alone in its folder
-		t.Fatalf("rows = %d, want %d", len(rows), local+4)
+	if rows[0].label != "Spaces" || len(rows) != local+1+2 { // the host's row and its two sessions
+		t.Fatalf("rows = %d, want %d", len(rows), local+3)
 	}
 	g.toggleProject(machineKey("build-box"))
-	if got := len(g.sidebarRows(g.sessions)); got != local+2 {
-		t.Fatalf("rows with the host folded = %d, want %d", got, local+2)
+	if got := len(g.sidebarRows(g.sessions)); got != local+1 {
+		t.Fatalf("rows with the host folded = %d, want %d", got, local+1)
 	}
 	g.toggleProject(machineKey("build-box"))
 
@@ -67,13 +67,13 @@ func TestGUISidebarListsEveryMachine(t *testing.T) {
 	f.Close()
 }
 
-// As herdr's sidebar: under the "sessions" label, a folder with several
-// sessions is a row with the dot of its most pressing state and its sessions
-// hanging under it, the last ending the tree; a folder with one session is
-// that session's row alone.
-func TestGUISidebarListsFoldersAsATree(t *testing.T) {
+// As herdr's window lists its spaces: under "Spaces", this computer and then
+// the hosts connected to before, each a machine row; a connected machine's
+// sessions are one row each under it, a host not connected has none.
+func TestGUISidebarListsMachinesAndTheirSessions(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
+	g.settings.GUIHosts = []string{"fedora"}
 	g.mu.Lock()
 	g.sessions = []sessionInfo{
 		{Name: "claude-a", CWD: "/x/a", Command: "claude", Activity: activityActive},
@@ -82,21 +82,23 @@ func TestGUISidebarListsFoldersAsATree(t *testing.T) {
 	}
 	g.mu.Unlock()
 	rows := g.sidebarRows(g.sessions)
-	if len(rows) != 5 || !rows[0].section || rows[0].label != "sessions" {
+	if len(rows) != 6 || !rows[0].section || rows[0].label != "Spaces" {
 		t.Fatalf("rows = %+v", rows)
 	}
-	if h := rows[1]; !h.header || h.label != "a" || h.state != stateBlocked {
-		t.Fatalf("folder row = %+v", h)
+	if m := rows[1]; !m.machine || m.host != "" || !m.connected || m.label != "This computer" {
+		t.Fatalf("this computer = %+v", m)
 	}
-	if !rows[2].child || rows[2].last || !rows[3].child || !rows[3].last {
-		t.Fatalf("the folder's sessions = %+v, %+v", rows[2], rows[3])
+	for _, r := range rows[2:5] {
+		if !r.isSession() {
+			t.Fatalf("not a session row: %+v", r)
+		}
 	}
-	if r := rows[4]; !r.isSession() || r.child || r.s.Name != "shell-b" {
-		t.Fatalf("a session alone in its folder = %+v", r)
+	if m := rows[5]; !m.machine || m.host != "fedora" || m.connected {
+		t.Fatalf("a host connected to before = %+v", m)
 	}
-	g.toggleProject("/x/a")
-	if got := len(g.sidebarRows(g.sessions)); got != 3 { // folded: only the folder row, none selected in it
-		t.Fatalf("rows with the folder folded = %d", got)
+	g.toggleProject(machineKey(""))
+	if got := len(g.sidebarRows(g.sessions)); got != 3 { // folded: Spaces and the two machines
+		t.Fatalf("rows with this computer folded = %d", got)
 	}
 }
 

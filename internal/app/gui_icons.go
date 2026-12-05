@@ -66,6 +66,7 @@ const (
 	icChevronLeft
 	icChevronRight
 	icChevronDown
+	icMonitor
 	icPower
 	icTakeOut
 )
@@ -105,6 +106,7 @@ var iconSource = map[iconID][]string{
 	icChevronLeft:  {"m15 18-6-6 6-6"},
 	icChevronRight: {"m9 18 6-6-6-6"},
 	icChevronDown:  {"m6 9 6 6 6-6"},
+	icMonitor:      {lucideRect(2, 3, 20, 14, 2), "M8 21h8", "M12 17v4"},
 	icPower:        {"M12 2v10", "M18.4 6.6a9 9 0 1 1-12.77.04"},
 	icTakeOut:      {lucideRect(3, 3, 18, 18, 2), "M15 3v18", "m8 9 3 3-3 3"},                                                                  // panel-right-close
 	icByProject:    {"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"}, // folder
