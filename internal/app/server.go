@@ -24,6 +24,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -39,6 +40,8 @@ const (
 	frameServerHandoff   byte = 24 // a new server asks for the sessions
 	frameServerState     byte = 25 // JSON handoffState, followed by its descriptors
 	frameServerAck       byte = 26 // the new server has the sessions: empty, or why not
+	frameServerWatch     byte = 27 // -> server: keep this connection, and say when sessions change
+	frameServerEvent     byte = 28 // something clients show changed: list the sessions again
 )
 
 const (
@@ -85,6 +88,9 @@ type lamServer struct {
 	stopping bool
 	idle     *time.Timer
 	done     chan struct{}
+
+	watchMu  sync.Mutex
+	watchers map[chan struct{}]struct{}
 }
 
 // runServer is the body of `lam server`.
@@ -226,6 +232,9 @@ func (s *lamServer) handle(conn *net.UnixConn) {
 	case frameServerHandoff:
 		_ = conn.SetDeadline(time.Time{})
 		s.handOff(conn)
+	case frameServerWatch:
+		_ = conn.SetDeadline(time.Time{})
+		s.watch(conn)
 	}
 }
 
@@ -251,13 +260,147 @@ func (s *lamServer) create(req serverCreateRequest) error {
 // addLocked serves h until it ends.
 func (s *lamServer) addLocked(h *hostSession) {
 	s.sessions[h] = struct{}{}
+	notify := s.notify
+	h.onChange.Store(&notify)
+	go s.notify()
 	go func() {
 		h.run()
 		s.mu.Lock()
 		delete(s.sessions, h)
 		s.checkIdleLocked()
 		s.mu.Unlock()
+		s.notify()
 	}()
+}
+
+// watchCoalesce gathers changes that come together (a session and its
+// neighbours, a burst of state changes) into one event.
+const watchCoalesce = 15 * time.Millisecond
+
+// notify tells every watching client that something changed.
+func (s *lamServer) notify() {
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	for ch := range s.watchers {
+		select {
+		case ch <- struct{}{}:
+		default: // one is pending already
+		}
+	}
+}
+
+// watch keeps conn until the client goes, sending an event after each
+// change. The first event says the watch is set up.
+func (s *lamServer) watch(conn *net.UnixConn) {
+	ch := make(chan struct{}, 1)
+	s.watchMu.Lock()
+	if s.watchers == nil {
+		s.watchers = map[chan struct{}]struct{}{}
+	}
+	s.watchers[ch] = struct{}{}
+	s.watchMu.Unlock()
+	defer func() {
+		s.watchMu.Lock()
+		delete(s.watchers, ch)
+		s.watchMu.Unlock()
+	}()
+	gone := make(chan struct{})
+	go func() { // the client sends nothing; a read ends when it goes
+		var b [1]byte
+		_, _ = conn.Read(b[:])
+		close(gone)
+	}()
+	if writeFrame(conn, frameServerEvent, nil) != nil {
+		return
+	}
+	for {
+		select {
+		case <-ch:
+		case <-gone:
+			return
+		case <-s.done:
+			return
+		}
+		time.Sleep(watchCoalesce)
+		select {
+		case <-ch:
+		default:
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if writeFrame(conn, frameServerEvent, nil) != nil {
+			return
+		}
+	}
+}
+
+// sessionWatch is a client's watch on this machine's server: events gets a
+// signal whenever its sessions change, and pid is the server watched, zero
+// while there is none.
+type sessionWatch struct {
+	events chan struct{}
+	pid    atomic.Int64
+}
+
+func newSessionWatch() *sessionWatch {
+	w := &sessionWatch{events: make(chan struct{}, 1)}
+	go w.run()
+	return w
+}
+
+func (w *sessionWatch) signal() {
+	select {
+	case w.events <- struct{}{}:
+	default:
+	}
+}
+
+// run watches for as long as the process runs. Without a server it tries
+// again every two seconds; after losing one (an upgrade hands over to the
+// next) at once.
+func (w *sessionWatch) run() {
+	for {
+		hello, err := askServerHello(time.Second)
+		var conn net.Conn
+		if err == nil {
+			conn, err = net.DialTimeout("unix", serverSocket(), time.Second)
+		}
+		if err == nil && writeFrame(conn, frameServerWatch, nil) == nil {
+			for {
+				typ, _, err := readFrame(conn)
+				if err != nil || typ != frameServerEvent {
+					break
+				}
+				w.pid.Store(int64(hello.PID))
+				w.signal()
+			}
+		}
+		if conn != nil {
+			conn.Close()
+		}
+		if w.pid.Swap(0) != 0 {
+			w.signal() // look again: the sessions may have moved on
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// listEvery is how often a client watching w still lists the sessions of
+// this machine: rarely while the server tells it what changed, every second
+// while some session is not in the server (started by an older lam), or
+// there is no server to watch.
+func (w *sessionWatch) listEvery(sessions []sessionInfo) time.Duration {
+	pid := int(w.pid.Load())
+	if pid == 0 {
+		return time.Second
+	}
+	for _, s := range sessions {
+		if s.Host == "" && s.HostPID != 0 && s.HostPID != pid {
+			return time.Second
+		}
+	}
+	return 30 * time.Second
 }
 
 // checkIdleLocked arms the exit of a server left with no sessions, or exits

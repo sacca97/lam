@@ -11,6 +11,8 @@ import (
 // its live screen says it is doing (detect.go). The timings are herdr's.
 const (
 	paneWatchEvery       = 300 * time.Millisecond
+	quietPaneEvery       = time.Second     // a pane with no agent and no output
+	quietPaneAfter       = 2 * time.Second // of no output
 	pendingIdleRecheck   = 100 * time.Millisecond
 	pendingIdleConfirms  = 3                      // looks at idle before a working agent counts as idle
 	pendingIdleCap       = 700 * time.Millisecond // or this long, whichever comes first
@@ -66,6 +68,7 @@ type paneWatch struct {
 // watchPane looks at the pane until the session ends.
 func (h *hostSession) watchPane() {
 	var w paneWatch
+	var seen paneSeen
 	timer := time.NewTimer(paneWatchEvery)
 	defer timer.Stop()
 	for {
@@ -74,18 +77,25 @@ func (h *hostSession) watchPane() {
 			return
 		case <-timer.C:
 		}
-		h.lookAtPane(&w, time.Now())
-		if w.idleSince.IsZero() {
-			timer.Reset(paneWatchEvery)
-		} else {
+		now := time.Now()
+		h.lookAtPane(&w, now)
+		h.publish(&seen)
+		switch {
+		case !w.idleSince.IsZero():
 			timer.Reset(pendingIdleRecheck)
+		case w.agent == "" && now.Sub(time.Unix(0, h.lastOutputAt.Load())) > quietPaneAfter:
+			// A shell at rest: starting an agent prints first, so a look a
+			// second is soon enough, and twenty idle shells cost little.
+			timer.Reset(quietPaneEvery)
+		default:
+			timer.Reset(paneWatchEvery)
 		}
 	}
 }
 
 // lookAtPane is one look: the agent in front, then its screen.
 func (h *hostSession) lookAtPane(w *paneWatch, now time.Time) {
-	fg, program := foregroundProgram(h.ptmx)
+	fg, program := h.foreground()
 	h.program.Store(&program)
 	if fg != 0 {
 		h.noteAgentForRestore(w, fg, program)

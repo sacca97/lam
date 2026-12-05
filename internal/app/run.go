@@ -190,7 +190,7 @@ func printHelp() {
 	fmt.Println("  dir                 Folder new sessions open in (default: current directory)")
 	fmt.Println()
 	fmt.Println("Commands:")
-	fmt.Println("  daemon              Run background unread detection service")
+	fmt.Println("  daemon              Mark finished Claude sessions unread (the lam server does this now; only sessions from an older lam need it)")
 	fmt.Println("  install-service     Install and start as system service")
 	fmt.Println("  uninstall-service   Stop and remove system service")
 	fmt.Println("  update [--check] [VERSION]  Install the latest GitHub release (checksum verified)")

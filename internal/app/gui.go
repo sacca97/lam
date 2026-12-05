@@ -59,6 +59,7 @@ const (
 )
 
 type guiApp struct {
+	watch *sessionWatch // this machine's server, telling when its sessions change
 	copyMu              sync.Mutex
 	copyQueue           []string // text programs copied with OSC 52, for the next frame
 	copyHooked          bool
@@ -405,8 +406,18 @@ func (g *guiApp) clearSeen(name string) bool {
 // pollInterval is how long to wait between session list reads: a window nobody
 // is looking at polls less often, and so does a remote host, where each read
 // costs a round trip.
+//
+// This machine's sessions are not polled while its server says when they
+// change (server.go): then the list is read on each change, and every 30s
+// in case.
 func (g *guiApp) pollInterval() time.Duration {
 	d := time.Second
+	if g.watch != nil && !g.remote.Load() {
+		d = g.watch.listEvery(g.allSessions())
+	}
+	if d > time.Second {
+		return d
+	}
 	g.mu.Lock()
 	if !g.windowFocused {
 		d = 3 * time.Second
@@ -441,9 +452,13 @@ func (g *guiApp) run() error {
 			g.win.Invalidate()
 		}
 	}()
+	g.watch = newSessionWatch()
 	go func() {
 		for {
-			time.Sleep(g.pollInterval())
+			select {
+			case <-g.watch.events: // the server says something changed
+			case <-time.After(g.pollInterval()):
+			}
 			if g.refreshSessions() {
 				g.win.Invalidate()
 			}

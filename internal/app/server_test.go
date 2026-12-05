@@ -321,3 +321,105 @@ func TestServerKeepsSessionsWhenTakeoverFails(t *testing.T) {
 	}
 	killAndWait(t, nativeBackend{}, "after")
 }
+
+// A watching client hears of a new session, a title change and an end,
+// without asking.
+func TestServerTellsWatchersWhatChanged(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	b := nativeBackend{}
+	if err := b.Create("first", t.TempDir(), "sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, b, "first")
+	w := newSessionWatch()
+	expect := func(what string) {
+		t.Helper()
+		select {
+		case <-w.events:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("no event for %s", what)
+		}
+	}
+	expect("the watch starting")
+	if w.pid.Load() != int64(serverPID(t)) {
+		t.Fatalf("watching %d", w.pid.Load())
+	}
+	if d := w.listEvery(nil); d < 10*time.Second {
+		t.Errorf("a watching client still lists every %v", d)
+	}
+	quiet := func() {
+		for {
+			select {
+			case <-w.events:
+			case <-time.After(400 * time.Millisecond):
+				return
+			}
+		}
+	}
+	quiet()
+	if err := b.Create("second", t.TempDir(), "printf 'ready'; read x; printf '\\033]0;compiling things\\007'; sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	expect("a new session")
+	quiet()
+	if err := b.Send("second", ""); err != nil {
+		t.Fatal(err)
+	}
+	expect("a new title")
+	quiet()
+	killAndWait(t, b, "second")
+	expect("a session ending")
+
+	// Idle sessions say nothing.
+	if err := b.Create("idle-shell", t.TempDir(), "sh"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, b, "idle-shell")
+	time.Sleep(1500 * time.Millisecond)
+	quiet()
+	select {
+	case <-w.events:
+		t.Error("an event while every session was idle")
+	case <-time.After(3 * time.Second):
+	}
+
+	// A session the server does not host keeps the client listing often.
+	if d := w.listEvery([]sessionInfo{{Name: "old", HostPID: 1}}); d != time.Second {
+		t.Errorf("with an older lam's session listed every %v", d)
+	}
+}
+
+// The server marks a Claude session unread when its hooks say it finished
+// working, as `lam daemon` did.
+func TestServerMarksClaudeUnreadWhenItFinishes(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nsleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	name := "claude-unread-test-" + strconv.Itoa(os.Getpid())
+	status, unread := "/tmp/claude-status-"+name, "/tmp/claude-unread-"+name
+	defer os.Remove(status)
+	defer os.Remove(unread)
+	b := nativeBackend{}
+	if err := b.Create(name, t.TempDir(), "PATH="+bin+":$PATH; claude"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, b, name)
+	waitFor(t, "claude in front", 5*time.Second, func() bool {
+		s := findSession(t, b, name)
+		return s.Command == "claude"
+	})
+	if err := os.WriteFile(status, []byte("working"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second) // seen working
+	if err := os.WriteFile(status, []byte("waiting"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the unread mark", 3*time.Second, func() bool { return hasUnread(name) })
+	if err := os.WriteFile(status, []byte("working"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the unread mark to clear", 3*time.Second, func() bool { return !hasUnread(name) })
+}

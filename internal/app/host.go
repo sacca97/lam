@@ -170,6 +170,8 @@ type hostSession struct {
 	// Set when the session is being handed to a new server: its loops stop
 	// without closing anything, and run returns without cleaning up.
 	frozen   atomic.Bool
+	onChange atomic.Pointer[func()] // set by the server: tells watching clients
+	fg       foregroundCache
 	state    atomic.Int32  // hostLive, hostEnding or hostHanded
 	handed   chan struct{} // closed once the session belongs to another server
 	inFrozen bool          // guarded by inMu: input is kept, not written
@@ -727,6 +729,7 @@ func (h *hostSession) rename(newName string) error {
 	_ = os.Remove(sessionMetaFile(oldName))
 	manifestRename(oldName, newName)
 	moveSessionMarkers(oldName, newName)
+	go h.changed()
 	return nil
 }
 
@@ -964,7 +967,7 @@ func (h *hostSession) computeActivity(now time.Time) sessionActivitySnapshot {
 	h.renameMu.Lock()
 	name, meta := h.name, h.meta
 	h.renameMu.Unlock()
-	fg, program := foregroundProgram(h.ptmx)
+	fg, program := h.foreground()
 	h.program.Store(&program)
 	snapshot.Program = program
 	agent := paneAgent(program, meta.Command)

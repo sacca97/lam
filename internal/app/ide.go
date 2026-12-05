@@ -706,6 +706,20 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 	renameCursor := 0
 	renameError := ""
 	lastList := time.Now()
+	// This machine's server says when its sessions change, so they are not
+	// listed every second (server.go). Over lam ssh the remote is still asked.
+	var watchEvents chan struct{}
+	var watch *sessionWatch
+	if !remoteMode {
+		watch = newSessionWatch()
+		watchEvents = watch.events
+	}
+	listEvery := func() time.Duration {
+		if watch == nil {
+			return time.Second
+		}
+		return watch.listEvery(sessions)
+	}
 	decoder := newTerminalInputDecoder(focusChordFromEnv())
 	mouseCaptureSession := "" // the pane a mouse press went to, for its release
 	var dividerDrag *paneNode // the split whose divider is being dragged
@@ -2515,6 +2529,9 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 		case <-drawTimer.C:
 			drawTimerArmed = false
 			tryDraw()
+		case <-watchEvents:
+			refreshSessionsInBackground()
+			lastList = time.Now()
 		case <-ticker.C:
 			for _, event := range decoder.flushAfter(time.Now(), escapeDelay) {
 				if event.mouse != nil {
@@ -2558,7 +2575,7 @@ func runIDEWithInitialSession(launchDir, initialSession string) error {
 					dirty.Store(true)
 				}
 			}
-			if time.Since(lastList) > time.Second && (!remoteMode || linkWasUp) {
+			if time.Since(lastList) > listEvery() && (!remoteMode || linkWasUp) {
 				refreshSessionsInBackground()
 				lastList = time.Now()
 			}

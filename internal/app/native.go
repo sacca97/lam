@@ -369,6 +369,7 @@ func probeSession(name string) *sessionInfo {
 		Shell:    shell,
 		Created:  meta.Created,
 		Clients:  activity.AttachedClients,
+		HostPID:  meta.HostPID,
 	}
 }
 
