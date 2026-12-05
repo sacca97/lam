@@ -406,3 +406,12 @@ func TestNewShellSessionPassesOverATakenName(t *testing.T) {
 		t.Fatalf("name = %q, want shell-1", name)
 	}
 }
+
+func hasSession(sessions []sessionInfo, name string) bool {
+	for _, s := range sessions {
+		if s.Name == name {
+			return true
+		}
+	}
+	return false
+}

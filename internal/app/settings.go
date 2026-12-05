@@ -16,10 +16,9 @@ type uiSettings struct {
 	GUIGroup          string      `json:"guiGroup,omitempty"`          // the sidebar lists sessions by project (default) or by "state"
 	GUIHosts          []string    `json:"guiHosts,omitempty"`          // hosts lam-gui connected to, latest first: shown in the sidebar to connect again
 	NoUpdateCheck     bool        `json:"noUpdateCheck,omitempty"`     // do not look for a newer release in the window
-	UI                string      `json:"ui,omitempty"`                // "tui" makes lam ssh use the terminal interface instead of the window
 	GUITheme          string      `json:"guiTheme,omitempty"`          // "dark" (default), "light", "catppuccin", "gruvbox", "nord" or "dracula"
 	GUISidebarWidth   float32     `json:"guiSidebarWidth,omitempty"`   // lam-gui sidebar width in dp; 0 keeps the default
-	Layouts           []*paneNode `json:"layouts,omitempty"`           // the split panes, by session name, in the window and the terminal interface
+	Layouts           []*paneNode `json:"layouts,omitempty"`           // the split panes, by session name, in the window
 }
 
 // settingsCount is the number of rows in the settings box.
@@ -56,11 +55,6 @@ func abs(n int) int {
 
 // Dragging the sidebar's edge can leave any width between these.
 const minSidebarWidth = 16
-
-// clampSidebarWidth keeps the sidebar usable and leaves room for the panes.
-func clampSidebarWidth(width, cols int) int {
-	return max(1, min(max(minSidebarWidth, min(width, cols/2)), cols-3))
-}
 
 // writeFileAtomic replaces path with data through a temporary file and a
 // rename, so a crash or a second lam writing at the same time never leaves a

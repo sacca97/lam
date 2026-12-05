@@ -349,17 +349,6 @@ func (b *remoteSessionBackend) OpenAttachStream(name string, cols, rows int) (io
 	return b.cur().OpenPaneStream(name, cols, rows)
 }
 
-// newSSHSessionBackend connects with ssh free to ask on this terminal.
-func newSSHSessionBackend(host string) (*sshSessionBackend, error) {
-	client, err := startRemoteRPC(host, false)
-	if err != nil {
-		return nil, err
-	}
-	b := &sshSessionBackend{host: host, remoteSessionBackend: remoteSessionBackend{name: "ssh:" + host, client: client}}
-	b.supervise(func() (*muxClient, error) { return startRemoteRPC(host, true) })
-	return b, nil
-}
-
 // newSSHSessionBackendKeysFirst connects the way people expect: with your
 // ssh, asking nothing, on lam's shared connection (ssh_managed.go). When ssh
 // would have to ask (a password, a passphrase, a host it does not know yet)
@@ -620,62 +609,6 @@ func (b *remoteSessionBackend) cachedDirectory(op string) (string, error) {
 
 // errUpdatedLocal means this machine was updated and must be started again.
 var errUpdatedLocal = errors.New("lam was updated")
-
-func runSSH(host string) error {
-	backend, err := connectOfferingUpdate(host, func() (*sshSessionBackend, error) { return newSSHSessionBackend(host) },
-		func(b *sshSessionBackend) *remoteSessionBackend { return &b.remoteSessionBackend })
-	if errors.Is(err, errUpdatedLocal) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer backend.Close()
-	setBackend(backend)
-	go backend.HomeDirectory() // cached for the first frame, fetched while the directory below is
-	launchDir, err := backend.WorkingDirectory()
-	if err != nil {
-		return fmt.Errorf("read remote working directory: %w", err)
-	}
-	runIDE(launchDir)
-	return nil
-}
-
-// connectOfferingUpdate connects, and when the two ends run different builds
-// says which is older and offers to update, as `lam ssh` does. host is the ssh
-// host used to reach the remote machine.
-func connectOfferingUpdate[B interface{ Close() }](host string, connect func() (B, error), remote func(B) *remoteSessionBackend) (B, error) {
-	backend, err := connect()
-	if err != nil {
-		var mismatch *protocolMismatchError
-		if errors.As(err, &mismatch) {
-			updated, local := offerUpdate(host, mismatch.remoteVersion, mismatch.remote < remoteProtocolVersion)
-			if local {
-				return backend, errUpdatedLocal
-			}
-			if updated {
-				backend, err = connect()
-			}
-		}
-		return backend, err
-	}
-	// The handshake already told us the remote build.
-	if remoteVersion := remote(backend).cur().version; remoteVersion != "" {
-		if order, ok := compareRelease(version, remoteVersion); ok && order != 0 {
-			updated, local := offerUpdate(host, remoteVersion, order > 0)
-			if local {
-				backend.Close()
-				return backend, errUpdatedLocal
-			}
-			if updated {
-				// The remote process that answered is the old build: start over.
-				backend.Close()
-				return connect()
-			}
-		}
-	}
-	return backend, nil
-}
 
 func (b *remoteSessionBackend) Name() string { return b.name }
 func (b *remoteSessionBackend) Close() {

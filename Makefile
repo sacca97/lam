@@ -61,8 +61,7 @@ install: ## Install lam: lam.app and a lam command pointing into it on macOS; la
 		install -m 755 "$(BINARY)" "$(BINDIR)/$(BINARY)"; \
 		echo "installed $(BINDIR)/$(BINARY) without the window (run 'make gui' to see why it did not build)"; \
 	fi; \
-	rm -f "$(BINDIR)/$(GUI_BINARY)"; \
-	ln -sf "$(BINARY)" "$(BINDIR)/lam-tui"
+	rm -f "$(BINDIR)/$(GUI_BINARY)" "$(BINDIR)/lam-tui"
 	@# The lam server does what the old daemon service did: take it away.
 	@if [ -f $(HOME)/.config/systemd/user/lam-daemon.service ] || [ -f $(HOME)/Library/LaunchAgents/com.lam.daemon.plist ]; then \
 		$(BINDIR)/$(BINARY) uninstall-service; \

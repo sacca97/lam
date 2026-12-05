@@ -14,10 +14,9 @@ var version = "dev"
 // Run executes the LAM command line interface.
 func Run() {
 	enterLoginEnvironment()
-	// lam-tui is lam with the terminal interface as its default.
-	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "lam-tui" {
-		os.Setenv("LAM_UI", "tui")
-	}
+	// An older lam's daemon service goes whenever lam runs: it would keep
+	// lam listed among the login and background items.
+	go removeOldDaemonService()
 	// Started as lam-gui (the GUI build's name, as a desktop launcher runs it):
 	// open the window. With arguments it is an ordinary lam, so session hosts
 	// it spawns from its own executable keep working.
@@ -94,33 +93,16 @@ func Run() {
 			newSessionCmd(os.Args[2:])
 			return
 		case "ssh":
-			usage := "usage: lam ssh <host> [--tui]"
-			tui, host := false, ""
-			for _, arg := range os.Args[2:] { // options may come before or after the host
-				if arg == "--tui" {
-					tui = true
-				} else if host == "" && !strings.HasPrefix(arg, "-") {
-					host = arg
-				} else {
-					fmt.Fprintf(os.Stderr, "unknown lam ssh option %q\n", arg)
-					os.Exit(2)
-				}
-			}
-			if host == "" {
-				fmt.Fprintln(os.Stderr, usage)
+			if len(os.Args) != 3 || strings.HasPrefix(os.Args[2], "-") {
+				fmt.Fprintln(os.Stderr, "usage: lam ssh <host>")
 				os.Exit(2)
 			}
-			// The window is the default; it opens detached and the terminal is
-			// free again. The terminal interface is for --tui, a "ui": "tui"
-			// setting, or where no window can open.
-			if !tui && preferGUI() && launchGUI("gui", "ssh", host) {
-				fmt.Fprintf(os.Stderr, "opened %s in a window (lam ssh %s --tui for the terminal)\n", host, host)
-				return
-			}
-			if err := runSSH(host); err != nil {
-				fmt.Fprintf(os.Stderr, "  SSH: %v\n", err)
+			host := os.Args[2]
+			if !launchGUI("gui", "ssh", host) {
+				fmt.Fprintln(os.Stderr, noWindowHere)
 				os.Exit(1)
 			}
+			fmt.Fprintf(os.Stderr, "opened %s in a window\n", host)
 			return
 		case "remote":
 			// The other end of `lam ssh`: speaks the protocol on stdin and stdout.
@@ -138,42 +120,49 @@ func Run() {
 	}
 
 	// Flags
-	tui := false
 	startDir := ""
 	for _, arg := range os.Args[1:] {
-		if !strings.HasPrefix(arg, "-") && startDir == "" {
+		switch {
+		case arg == "--version" || arg == "-v":
+			fmt.Println("lam", version)
+			return
+		case arg == "--help" || arg == "-h":
+			printHelp()
+			return
+		case !strings.HasPrefix(arg, "-") && startDir == "":
 			dir, err := resolveDir(arg)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "  Error: %v\n", err)
 				os.Exit(1)
 			}
 			startDir = dir
-			continue
-		}
-		if arg == "--tui" {
-			tui = true
-		}
-		if arg == "--version" || arg == "-v" {
-			fmt.Println("lam", version)
-			return
-		}
-		if arg == "--help" || arg == "-h" {
-			printHelp()
-			return
+		default:
+			fmt.Fprintf(os.Stderr, "unknown option %q (lam --help)\n", arg)
+			os.Exit(2)
 		}
 	}
-
-	// The window is the default: it opens detached and the terminal is free
-	// again. --tui, LAM_UI=tui, a "ui": "tui" setting or a folder argument
-	// keep the terminal interface, as does a machine where no window can open.
-	if !tui && startDir == "" && preferGUI() && launchGUI("gui") {
-		return
+	// The window opens detached and the terminal is free again. New sessions
+	// start in the folder given, which it inherits as its own.
+	if startDir != "" {
+		if err := os.Chdir(startDir); err != nil {
+			fmt.Fprintf(os.Stderr, "  Error: %v\n", err)
+			os.Exit(1)
+		}
 	}
-	runIDE(startDir)
+	if !launchGUI("gui") {
+		fmt.Fprintln(os.Stderr, noWindowHere)
+		os.Exit(1)
+	}
 }
 
+// noWindowHere is what lam says where it cannot open its window: in an SSH
+// login, on a machine without a desktop, or in a build without the window.
+const noWindowHere = "lam: no window can open here (no display, or lam was built without its window).\n" +
+	"From a machine with a desktop, `lam ssh HOST` shows this machine's sessions; here,\n" +
+	"`lam ls`, `lam attach SESSION` and `lam start` work in the terminal."
+
 func printHelp() {
-	fmt.Println("Usage: lam [dir] [flags]   (opens the window; lam --tui for the terminal interface)")
+	fmt.Println("Usage: lam [dir] [flags]   (opens the window)")
 	fmt.Println()
 	fmt.Println("Arguments:")
 	fmt.Println("  dir                 Folder new sessions open in (default: current directory)")
@@ -182,7 +171,7 @@ func printHelp() {
 	fmt.Println("  update [--check] [VERSION]  Install the latest GitHub release (checksum verified)")
 	fmt.Println("  attach [SESSION]    Attach to a session (Ctrl+Space or Ctrl+\\ detaches); with no argument, the only or last-selected session; '.' means the session in this directory")
 	fmt.Println("  start [PROVIDER] [PATH] [--name NAME] [--cmd ARG...]")
-	fmt.Println("                      Create a session and open LAM focused on it; provider defaults to shell")
+	fmt.Println("                      Create a session and open the window on it; provider defaults to shell")
 	fmt.Println("  new                 Alias for start; accepts the same arguments")
 	fmt.Println("  ls [--json]         List sessions (name and directory, or JSON)")
 	fmt.Println("  ps [--json]         List sessions with state, PID, age and directory (list is an alias)")
@@ -191,9 +180,7 @@ func printHelp() {
 	fmt.Println("  restore [--list]    Reopen sessions that ended with a reboot or crash, resuming their agents")
 	fmt.Println("  gui                 Open the window and stay attached to this terminal")
 	fmt.Println("  ssh <host>          Open the window for sessions on an SSH host")
-	fmt.Println("                      --tui uses the terminal interface instead")
 	fmt.Println()
 	fmt.Println("Flags:")
-	fmt.Println("  --tui               Use the terminal interface instead of the window")
 	fmt.Println("  --version           Print version and exit")
 }

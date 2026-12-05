@@ -1,21 +1,8 @@
 package app
 
 import (
-	"strings"
 	"testing"
 )
-
-func TestSessionWizardAsksOnlyForAFolder(t *testing.T) {
-	wizard := sessionWizard{defaultDirDisplay: "~/repo"}
-	lines, row, col := wizard.screen([]byte("src"), 20)
-	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "Folder [~/repo]: src") || strings.Contains(joined, "Choose how to start") {
-		t.Fatalf("the form is not just the folder:\n%s", joined)
-	}
-	if row != 2 || col != len("Folder [~/repo]: ") {
-		t.Fatalf("cursor at %d,%d", row, col)
-	}
-}
 
 func TestWizardTextEditingPreservesUTF8AndCursor(t *testing.T) {
 	input := []byte("a界")

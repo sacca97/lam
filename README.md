@@ -51,18 +51,18 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the local checks and
 
 ```sh
 lam                                      # open the shared session list
-lam ~/Projects/api                       # terminal interface, default directory for new sessions
+lam ~/Projects/api                       # the window, with new sessions starting there
 lam start                                # create a shell session and open it
 lam start codex ~/Projects/api           # start Codex in that directory
 lam start claude ../repo --cmd --resume  # pass extra arguments to Claude
 lam start ~/repo --cmd make test         # run a generic command
 lam ssh device2                          # open the window with the sessions of an SSH host
-lam ssh device2 --tui                    # the same in this terminal
 ```
 
-`lam` and `lam ssh` open the desktop window and give the terminal back, like `code .`. They use the terminal interface
-instead when `--tui` is given, when `LAM_UI=tui` or `"ui": "tui"` is in the settings file, or when no
-window can open (a terminal-only build, no display, or a plain SSH login).
+`lam` and `lam ssh` open the desktop window and give the terminal back, like `code .`. lam has no
+terminal interface: where no window can open (a build without the window, no display, or a plain SSH
+login) `lam ls`, `lam attach`, `lam tail`, `lam send` and `lam start` work in the terminal, and
+`lam ssh HOST` from a machine with a desktop shows that machine's sessions in a window.
 
 lam connects with your `ssh`, as [herdr](https://github.com/ogulcancelik/herdr) does: your `~/.ssh/config`,
 keys, agent, certificates and `ProxyJump` work as in a terminal. All connections to a host share one
@@ -73,8 +73,6 @@ The `ssh` used is the one your shell runs (the first on the `PATH` your login sh
 `which ssh` finds it in a terminal), even in a window opened from the desktop. To use another, put
 its folder first on your `PATH`. lam has no SSH client of its own on the desktop; OpenSSH is
 required. The Android app, which has no `ssh`, keeps a built-in client.
-
-`lam-tui` (installed next to `lam`) is the same command with the terminal interface as its default.
 
 `make install` puts one command, `lam`, on your PATH. On Linux it has the window built in when the
 Wayland/EGL development files are there (otherwise it is terminal-only); on macOS it installs
@@ -105,33 +103,19 @@ supports sessions, attach, rename, stop, and restore.
 Over `lam ssh`, requests and every attached session share one SSH connection (compressed, with
 flow control), so switching sessions costs a single round trip and no further logins, and
 everything is encrypted by SSH. The connection is watched and re-established when it drops. Both
-ends must run the same version of `lam`; when they differ, `lam ssh` says which is older and offers
-to update it.
+ends must run the same version of `lam`; when they differ, the window says so, and `lam update` (or
+`make install`) on the older one fixes it.
 
-## Keyboard controls
+## The window
 
-In the Sessions view:
-
-- `↑` / `↓` moves the selection; `Enter` focuses the selected session and `1`–`9` selects one directly.
-- `/` filters by session name or directory. `n` creates a session, `r` renames it, and `k` stops it after confirmation.
-- New sessions are named after the tool, `claude`, then `claude-1`, `claude-2`, … when that name is taken; the folder is shown beside the name. Rename with `r`.
-- `n` asks for a folder and starts a shell there; run any agent in it.
-- Panes work as in the window: every pane is a session. `v` (or `Alt+V` from any focus) splits the selected session's pane to the right and `t` (`Alt+T`) splits it down, starting a shell in the folder that pane is in now. Each pane of a split has a title row with its state and name. `Alt+Shift+←/→/↑/↓` or a click moves between panes, dragging a title row or a `│` divider resizes the split, `z` (`Alt+Z`) zooms the selected pane and `Alt+X` closes it: a shell at its prompt ends at once, anything else asks first. Splits are kept between runs and shared with the window.
-- `Ctrl+Space` or `Ctrl+\` goes round the sidebar and the panes shown. Clicking a pane also focuses it.
-- Sessions survive closing LAM. If their hosts were ended by a reboot, crash or logout, LAM offers to restore them on the next start (`y` restore, `n` discard), reopening each agent in its directory and resuming its last conversation (`claude --continue`, `codex resume --last`, `pi`/`omp`/`opencode`/`agy --continue`). This also works over `lam ssh`: the remote host keeps the list and restores on its own side. `lam restore` does the same locally from the command line and `lam restore --list` shows what it would do. Sessions you stop yourself or whose command exits are not offered.
-- `F2` collapses or expands the sidebar. Drag across a pane to select and copy text; hold `Shift` when the program in it uses the mouse.
-- `Ctrl+↑` / `Ctrl+↓` switch to the previous or next session from anywhere. `Ctrl+D` or `q` detaches: LAM closes and every session keeps running. `Ctrl+Q` quits from anywhere and, after confirmation, stops all sessions. Both are intercepted before the focused program sees them.
 - Sessions are named as herdr names its panes: a terminal after its folder (`api`), and after the agent and the folder while an agent runs in it (`claude-api`). When two or more would share a name on one machine they are numbered by age (`claude-api-1`, `claude-api-2`); one alone has no number. A session you rename keeps your name. `lam attach` takes these names too.
 - In the window, the sidebar is one list. With a host connected, each machine's sessions come under a heading with its name (this machine first); a click folds it, and hovering it offers a new session there or, for the host, to disconnect. The server button at the top connects to a host; hosts connected to before are offered there. On macOS the window's close, minimize and zoom buttons sit at the left of the sidebar's top row, as in herdr. As in herdr, sessions are listed by project: each folder is a numbered heading with a dot for its most pressing state, and under it each session has a dot and its name, with the state in a word when it calls for you: red *needs you* when the agent waits for an answer, green *working*, warm *done* (it finished and you have not looked at it yet); idle sessions have a ring and no word. The button with the filter icon at the bottom of the sidebar (or *group by state* in the palette) lists them under their state instead: needs you, done, working, idle, with each session's project beside it. Hovering a row shows its program and folder. For Claude Code, Codex, OpenCode, Pi and Antigravity the state is read from the agent's screen with [herdr](https://github.com/ogulcancelik/herdr)'s detection rules, with no hooks to install: the spinner means working, the prompt means idle, an approval or a question means it needs you. Any other agent becomes done when it rings the terminal bell or sends a terminal notification (OSC 9 or 777); the notification's text is shown on the desktop. Restoring after a reboot resumes the agent that was in each pane. Panes have no headings: with panes split, an outline marks the pane the keys go to, and the buttons at the top (split, rename, zoom, close) act on it.
 - Settings → Theme goes round Dark, Light, Catppuccin, Gruvbox, Nord and Dracula (or set `LAM_GUI_THEME`); the terminal colours follow the theme.
 - Dragging the edge of the sidebar or a divider between panes resizes it, and double-clicking the sidebar edge restores its default width; project headings in the sidebar fold with `←` or `Space`.
-- `?` opens the shortcut help.
+- Sessions survive closing LAM. If their hosts were ended by a reboot, crash or logout, LAM offers to restore them on the next start, reopening each agent in its directory and resuming its last conversation (`claude --continue`, `codex resume --last`, `pi`/`omp`/`opencode`/`agy --continue`). This also works over `lam ssh`: the remote host keeps the list and restores on its own side. `lam restore` does the same locally from the command line and `lam restore --list` shows what it would do. Sessions you stop yourself or whose command exits are not offered.
+- The command palette and the keyboard shortcuts are listed under the keyboard button at the bottom of the sidebar.
 
-A new session is a shell: the form asks only for its folder. Leave it empty to use LAM's
-starting directory; `Tab` completes directory names and `Esc` cancels.
-
-Set `LAM_FOCUS_CHORD=off` to pass both focus shortcuts to the session, or set it to
-`ctrl-space` or `ctrl-backslash` to reserve only one.
+A new session is a shell: the form asks only for its folder.
 
 ## Sessions
 
@@ -149,7 +133,7 @@ ends when its command exits or you stop it from LAM. A red `●` marks an agent 
 finished since you last attached.
 
 A newer lam takes the server over without restarting anything. That happens when you update, or
-when you open a newer lam's window, terminal interface or `lam ssh`. The old server stops between
+when you open a newer lam's window or `lam ssh`. The old server stops between
 two reads and passes every PTY, socket and attached window to the new one over a Unix socket
 (`SCM_RIGHTS`), along with each screen and its scrollback, then exits. The programs in the
 sessions never notice. Open panes redraw and stay attached, and output printed meanwhile waits

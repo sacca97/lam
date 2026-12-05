@@ -104,19 +104,6 @@ func TestKeepAwakeStillAsksWhetherToContinue(t *testing.T) {
 	}
 }
 
-func TestLinkStatusText(t *testing.T) {
-	now := time.Now()
-	got := linkStatusText(linkStatus{Attempt: 4, RetryAt: now.Add(3500 * time.Millisecond),
-		Err: "the remote lam closed the connection: EOF (ssh: connect to host x port 22: Network is unreachable)"}, now)
-	want := "Disconnected, reconnecting in 4s (attempt 4) · ssh: connect to host x port 22: Network is unreachable"
-	if got != want {
-		t.Errorf("got %q\nwant %q", got, want)
-	}
-	if got := linkStatusText(linkStatus{Attempt: 1, Err: "connection timed out"}, now); got != "Disconnected, reconnecting… · connection timed out" {
-		t.Errorf("first attempt: %q", got)
-	}
-}
-
 func TestCPUSamplerDoesNotAverageOverALongGap(t *testing.T) {
 	if _, err := os.Stat("/proc/self/stat"); err != nil {
 		t.Skip("no /proc")

@@ -53,14 +53,6 @@ func TestFinishWatcherReportsLongWorkOnly(t *testing.T) {
 	}
 }
 
-func TestWindowFocusReportsAreActions(t *testing.T) {
-	d := newTerminalInputDecoder(focusChordBoth)
-	events := d.Feed([]byte("\x1b[Oa\x1b[I"))
-	if len(events) != 3 || events[0].action != "window-blur" || string(events[1].data) != "a" || events[2].action != "window-focus" {
-		t.Fatalf("events = %+v", events)
-	}
-}
-
 func TestNotificationTextIsQuoted(t *testing.T) {
 	if got := appleScriptString(`a "b" \c`); got != `"a \"b\" \\c"` {
 		t.Errorf("appleScriptString = %s", got)

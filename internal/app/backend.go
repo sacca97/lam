@@ -91,11 +91,6 @@ func backend() SessionBackend {
 
 func setBackend(b SessionBackend) { selectedBackend = b }
 
-func listSessions() []sessionInfo {
-	s, _ := listSessionsWithError()
-	return s
-}
-
 func listSessionsWithError() ([]sessionInfo, error) {
 	s, err := backend().List()
 	if err != nil {
@@ -218,15 +213,6 @@ func envFilter(env []string, names ...string) []string {
 		}
 	}
 	return out
-}
-
-func hasSession(sessions []sessionInfo, name string) bool {
-	for _, s := range sessions {
-		if s.Name == name {
-			return true
-		}
-	}
-	return false
 }
 
 // commandName extracts the program name from a session command line,

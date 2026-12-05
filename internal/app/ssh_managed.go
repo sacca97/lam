@@ -48,18 +48,6 @@ func sshBinary() (string, error) {
 	return sshBinaryPath, nil
 }
 
-// sshCommand runs command on host with your ssh, on lam's shared connection.
-func sshCommand(host string, extra []string, command string) (*exec.Cmd, error) {
-	ssh, err := sshBinary()
-	if err != nil {
-		return nil, err
-	}
-	port, dest := sshDestination(host)
-	args := append(managedSSHArgs(), port...)
-	args = append(args, extra...)
-	return exec.Command(ssh, append(args, "--", dest, command)...), nil
-}
-
 var managedSSHMu sync.Mutex
 
 // managedSSHArgs are the options that put an ssh command on lam's shared

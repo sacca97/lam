@@ -30,16 +30,6 @@ func TestCompareRelease(t *testing.T) {
 	}
 }
 
-func TestRemotePlatform(t *testing.T) {
-	for in, want := range map[string]string{
-		"Linux x86_64\n": "linux/amd64", "Darwin arm64": "darwin/arm64", "Linux aarch64": "linux/arm64", "FreeBSD amd64": "", "junk": "",
-	} {
-		if got := remotePlatform(in); got != want {
-			t.Errorf("remotePlatform(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestInstallReleaseVerifiesAndReplaces(t *testing.T) {
 	binary := append([]byte{0x7f, 'E', 'L', 'F'}, "new-binary"...)
 	sum := sha256.Sum256(binary)

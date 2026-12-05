@@ -9,19 +9,6 @@ import (
 	"syscall"
 )
 
-// preferGUI says whether commands that show the interface (lam ssh) open the
-// window rather than taking over the terminal. LAM_UI=tui or "ui": "tui" in
-// the settings file turn it off, as does --tui for one run.
-func preferGUI() bool {
-	switch strings.ToLower(os.Getenv("LAM_UI")) {
-	case "tui":
-		return false
-	case "gui":
-		return true
-	}
-	return !strings.EqualFold(loadSettings().UI, "tui")
-}
-
 // guiExecutable finds a binary that can show the window: this one when it has
 // the GUI built in, otherwise lam-gui installed next to it or on PATH.
 func guiExecutable() string {

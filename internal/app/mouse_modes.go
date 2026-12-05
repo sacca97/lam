@@ -30,10 +30,6 @@ func (tracker *mouseModeTracker) Update(mode ansi.Mode, enabled bool) bool {
 	}
 }
 
-func (tracker *mouseModeTracker) Active() bool {
-	return tracker.modes.Load() != 0
-}
-
 func mouseTrackingModeBit(mode ansi.Mode) uint32 {
 	switch mode {
 	case ansi.ModeMouseX10:
@@ -49,15 +45,4 @@ func mouseTrackingModeBit(mode ansi.Mode) uint32 {
 	default:
 		return 0
 	}
-}
-
-func outerMouseCaptureNeeded(mode string) bool {
-	// The session view has interactive panes even when the shell is the only
-	// pane, so it must receive clicks to switch focus. Modal screens do not
-	// handle mouse events and leave selection to the outer terminal.
-	return mode == ""
-}
-
-func isShiftMouseButtonEvent(event terminalMouseEvent) bool {
-	return event.button&4 != 0 && event.button&64 == 0
 }

@@ -3,11 +3,12 @@
 package app
 
 import (
-	"gioui.org/f32"
-	"gioui.org/io/pointer"
 	"strings"
 	"testing"
 	"time"
+
+	"gioui.org/f32"
+	"gioui.org/io/pointer"
 )
 
 func TestLinkAt(t *testing.T) {

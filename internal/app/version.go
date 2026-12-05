@@ -2,7 +2,6 @@ package app
 
 import (
 	"regexp"
-	"runtime"
 	"strconv"
 )
 
@@ -40,5 +39,3 @@ func compareRelease(a, b string) (order int, ok bool) {
 	}
 	return 0, true
 }
-
-func localPlatform() string { return runtime.GOOS + "/" + runtime.GOARCH }

@@ -78,23 +78,17 @@ func startSessionCmd(args []string) {
 		fmt.Fprintf(os.Stderr, "lam start: %v\n%s\n", err, sessionStartUsage())
 		os.Exit(2)
 	}
-	if err := checkInteractiveTerminal(); err != nil {
-		fmt.Fprintf(os.Stderr, "lam start: %v\n", err)
-		os.Exit(1)
-	}
 	created, err := createCLISession(request)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "lam start: %v\n", err)
 		os.Exit(1)
 	}
-	if err := runIDEWithInitialSession(created.CWD, created.Name); err != nil {
-		if cleanupErr := killSession(created.Name); cleanupErr != nil {
-			fmt.Fprintf(os.Stderr, "lam start: %v (could not remove session %q: %v)\n", err, created.Name, cleanupErr)
-		} else {
-			fmt.Fprintf(os.Stderr, "lam start: %v\n", err)
-		}
-		os.Exit(1)
+	// The window opens on it: it was remembered as the session last selected.
+	if launchGUI("gui") {
+		fmt.Fprintf(os.Stderr, "started %s; opened the window\n", created.Name)
+		return
 	}
+	fmt.Fprintf(os.Stderr, "started %s (lam attach %s)\n", created.Name, created.Name)
 }
 
 func newSessionCmd(args []string) { startSessionCmd(args) }
