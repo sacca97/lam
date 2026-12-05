@@ -525,7 +525,7 @@ func askServerHello(timeout time.Duration) (serverHello, error) {
 
 // startServerProcess starts `lam server` detached, so it outlives lam.
 func startServerProcess(args ...string) (*os.Process, error) {
-	self, err := selfBinary()
+	self, err := serverBinary()
 	if err != nil {
 		return nil, err
 	}

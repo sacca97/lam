@@ -221,7 +221,7 @@ func (nativeBackend) Create(name, cwd, command string) error {
 // createHostProcess starts a host process of its own for the session, as lam
 // did before the server, and waits until it accepts connections.
 func createHostProcess(name, cwd, command string) error {
-	self, err := selfBinary()
+	self, err := serverBinary()
 	if err != nil {
 		return err
 	}

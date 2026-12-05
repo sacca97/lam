@@ -19,3 +19,6 @@ func spawnDetached(path string, args []string) (*os.Process, error) {
 	}
 	return cmd.Process, nil
 }
+
+// serverBinary is the executable that runs the server and session hosts.
+func serverBinary() (string, error) { return selfBinary() }

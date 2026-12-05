@@ -42,7 +42,11 @@ static int lamSpawnDetached(const char *path, char *const argv[], char *const en
 import "C"
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -75,4 +79,74 @@ func spawnDetached(path string, args []string) (*os.Process, error) {
 		return nil, &os.PathError{Op: "posix_spawn", Path: path, Err: syscall.Errno(err)}
 	}
 	return os.FindProcess(int(pid))
+}
+
+// serverIdentifier is the code signing identifier of the copy of lam that
+// runs the server: not lam.app's, so macOS does not count the server as the
+// app running in the background.
+const serverIdentifier = "io.github.sacca97.lam.server"
+
+// serverBinary is the executable that runs the server and session hosts. In
+// lam.app that is a copy outside the bundle, signed (ad hoc) under an
+// identifier of its own: a process started from the bundle, or signed as the
+// app, is the app as far as macOS is concerned, and lam.app would be listed
+// as running in the background for as long as the sessions live. Elsewhere,
+// and when the copy cannot be made, it is lam itself.
+func serverBinary() (string, error) {
+	self, err := selfBinary()
+	if err != nil || !strings.Contains(self, ".app/Contents/MacOS/") {
+		return self, err
+	}
+	if copied, err := serverCopy(self); err == nil {
+		return copied, nil
+	} else {
+		logEvent("server copy: %v", err)
+	}
+	return self, nil
+}
+
+// serverCopy keeps ~/Library/Application Support/lam/lam-server the same
+// build as self, with self's modification time (how a newer lam is told
+// apart). A stamp next to it says which build it was made from.
+func serverCopy(self string) (string, error) {
+	st, err := os.Stat(self)
+	if err != nil {
+		return "", err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(home, "Library", "Application Support", "lam")
+	dst := filepath.Join(dir, "lam-server")
+	stamp := fmt.Sprintf("%s %d %d\n", self, st.Size(), st.ModTime().UnixNano())
+	if old, err := os.ReadFile(dst + ".stamp"); err == nil && string(old) == stamp {
+		if _, err := os.Stat(dst); err == nil {
+			return dst, nil
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(self)
+	if err != nil {
+		return "", err
+	}
+	tmp := fmt.Sprintf("%s.%d.tmp", dst, os.Getpid())
+	if err := os.WriteFile(tmp, data, 0o755); err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp)
+	// Its own ad hoc signature: an executable must be signed to run on Apple
+	// silicon, and the identifier must not be the app's.
+	if out, err := exec.Command("/usr/bin/codesign", "--force", "-s", "-", "-i", serverIdentifier, tmp).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("codesign: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	if err := os.Chtimes(tmp, st.ModTime(), st.ModTime()); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		return "", err
+	}
+	return dst, os.WriteFile(dst+".stamp", []byte(stamp), 0o600)
 }
