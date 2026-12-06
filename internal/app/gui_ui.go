@@ -149,6 +149,7 @@ func (g *guiApp) layoutContextMenu(gtx layout.Context) {
 		c := g.clickable(id)
 		if c.Clicked(gtx) {
 			g.ctxMenu = nil
+			gtx.Execute(op.InvalidateCmd{})
 			if it.run != nil {
 				it.run()
 			}

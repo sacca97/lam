@@ -394,7 +394,7 @@ func (g *guiApp) dragDivider(gtx layout.Context, n *paneNode) {
 }
 
 // paneGap is the room between split panes, and around them.
-const paneGap = 6
+const paneGap = 2
 
 // layoutLeaf draws one pane. Among split panes it is a card with a header:
 // the session's state, name and what it is doing, and its buttons; the card
@@ -415,12 +415,12 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name string, r image.Rectangle, 
 		windowFocused := g.windowFocused
 		g.mu.Unlock()
 		keys := focused && windowFocused && g.dlg.kind == dlgNone && g.focus != focusFilter
-		radius, cardR := gtx.Dp(8), r
+		radius, cardR := gtx.Dp(4), r
 		card := clip.UniformRRect(cardR, radius)
 		paint.FillShape(gtx.Ops, g.th.TermBg, card.Op(gtx.Ops))
 		border, bw := g.th.Border, float32(max(1, gtx.Dp(1)))
 		if keys {
-			border, bw = g.th.Accent, float32(max(1, gtx.Dp(1.5)))
+			border = g.th.Accent
 		}
 		defer func() {
 			// The outline goes over the terminal, which fills the card.

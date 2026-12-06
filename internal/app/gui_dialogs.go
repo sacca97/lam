@@ -234,6 +234,9 @@ func (g *guiApp) closeDialog() {
 		g.connID++ // the attempt under way no longer counts
 	}
 	g.dlg = dialog{}
+	if g.win != nil {
+		g.win.Invalidate()
+	}
 }
 
 func (g *guiApp) dialogText(s string) {
@@ -1085,6 +1088,7 @@ func (g *guiApp) layoutMenu(gtx layout.Context) {
 		c := g.clickable(id)
 		if c.Clicked(gtx) {
 			g.menu = nil
+			gtx.Execute(op.InvalidateCmd{})
 			it.run()
 			return
 		}
