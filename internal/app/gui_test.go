@@ -550,6 +550,20 @@ func TestArcToCubics(t *testing.T) {
 	}
 }
 
+// Every icon's path data parses.
+func TestIconsParse(t *testing.T) {
+	for id, src := range iconSource {
+		for _, d := range src {
+			if _, err := parseSVGPath(d); err != nil {
+				t.Errorf("icon %d: %v", id, err)
+			}
+		}
+	}
+	if _, err := parseSVGPath("M1 2 Q3 4 5 6"); err == nil {
+		t.Error("an unsupported command parsed")
+	}
+}
+
 // A font answer is asked once, reused at the next start, and asked again
 // when something it depends on changed.
 func TestFontCacheReusesAnswersUntilAChange(t *testing.T) {

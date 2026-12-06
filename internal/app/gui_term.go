@@ -50,8 +50,7 @@ type termView struct {
 
 	cols, rows  int
 	lines       []termLine
-	prevLines   []termLine
-	rowCacheKey termRenderKey
+	prevLines   []termLine // last frame's rows, while the view scrolls
 	rowHashHead map[uint64]int
 	rowHashNext []int
 	full        bool
@@ -88,15 +87,6 @@ type termModes struct {
 	mouse, buttonMouse, anyMouse  bool
 	altScreen, altScroll, cursorK bool
 	bracketed, focus              bool
-}
-
-type termRenderKey struct {
-	font  *termFont
-	fbGen uint64
-	cols  int
-	cellW int
-	cellH int
-	bg    color.NRGBA
 }
 
 // termLine is one screen row: its cells as last read, and the image they
@@ -289,23 +279,9 @@ func (v *termView) update() {
 	var dirty gh.RenderStateDirty
 	v.withTerminal(func(t *gh.Terminal) {
 		_ = v.rs.Update(t)
-		dirty, _ = v.rs.Dirty()
-		if dirty == gh.RenderStateDirtyFalse && !v.full && v.rows > 0 {
-			return
+		if dirty, _ = v.rs.Dirty(); dirty != gh.RenderStateDirtyFalse || v.full || v.rows == 0 {
+			v.readModes(t)
 		}
-		v.scrollbar, _ = t.Scrollbar()
-		mode := func(m gh.Mode) bool { on, _ := t.Mode(m); return on }
-		v.modes = termModes{
-			buttonMouse: mode(gh.ModeButtonMouse),
-			anyMouse:    mode(gh.ModeAnyMouse),
-			altScroll:   mode(gh.ModeAltScroll),
-			cursorK:     mode(gh.ModeDECCKM),
-			bracketed:   mode(gh.ModeBracketedPaste),
-			focus:       mode(gh.ModeFocusEvent),
-		}
-		v.modes.mouse = v.modes.buttonMouse || v.modes.anyMouse || mode(gh.ModeNormalMouse) || mode(gh.ModeX10Mouse)
-		screen, _ := t.ActiveScreen()
-		v.modes.altScreen = screen == gh.ScreenAlternate
 	})
 	if g := v.fb.gen.Load(); g != v.fbGen {
 		v.fbGen, v.full = g, true
@@ -330,32 +306,16 @@ func (v *termView) update() {
 		v.lines = make([]termLine, v.rows+1) // [0] is the row above the viewport
 		v.full = true
 	}
-	if dirty == gh.RenderStateDirtyFalse && !v.full {
-		return
-	}
-	if dirty == gh.RenderStateDirtyFull {
-		v.full = true
-	}
 	if err := v.rs.RowIterator(v.ri); err != nil {
 		return
 	}
-	key := v.renderKey()
-	canReuse := false
-	if v.full {
-		if key == v.rowCacheKey && len(v.lines) == v.rows+1 {
-			v.prepareRowReuse()
-			canReuse = true
-		} else {
-			v.rowCacheKey = key
-			for i := range v.prevLines {
-				v.prevLines[i].valid = false
-			}
-		}
-	} else if key != v.rowCacheKey {
-		v.rowCacheKey = key
-		for i := range v.prevLines {
-			v.prevLines[i].valid = false
-		}
+	// Every row may have moved (the view scrolled): rows drawn before are
+	// reused where their cells are the same. After a change of ours (font,
+	// colours, size) every row is drawn afresh.
+	reuse := !v.full && dirty == gh.RenderStateDirtyFull
+	all := v.full || reuse
+	if reuse {
+		v.prepareRowReuse()
 	}
 	v.lines[0].valid = false // the row above exists only while scrolled back
 	for v.ri.Next() {
@@ -364,19 +324,16 @@ func (v *termView) update() {
 			continue
 		}
 		line := &v.lines[vy+1]
-		needDraw := v.full || !line.valid
-		if !needDraw {
-			needDraw, _ = v.ri.Dirty()
+		draw := all || !line.valid
+		if !draw {
+			draw, _ = v.ri.Dirty()
 		}
-		if needDraw {
+		if draw {
 			v.readRow(line)
-			h := hashCells(line.cells)
-			if canReuse && v.reuseRow(line, h) {
-				_ = v.ri.SetDirty(false)
-				continue
+			line.hash = hashCells(line.cells)
+			if !reuse || !v.reuseRow(line) {
+				v.drawRow(line)
 			}
-			line.hash = h
-			v.drawRow(line)
 			_ = v.ri.SetDirty(false)
 		}
 	}
@@ -384,15 +341,21 @@ func (v *termView) update() {
 	v.full = false
 }
 
-func (v *termView) renderKey() termRenderKey {
-	return termRenderKey{
-		font:  v.font,
-		fbGen: v.fbGen,
-		cols:  v.cols,
-		cellW: v.font.cellW,
-		cellH: v.font.cellH,
-		bg:    rgbOf(v.colors.Background),
+// readModes notes the terminal modes the view acts on.
+func (v *termView) readModes(t *gh.Terminal) {
+	v.scrollbar, _ = t.Scrollbar()
+	mode := func(m gh.Mode) bool { on, _ := t.Mode(m); return on }
+	screen, _ := t.ActiveScreen()
+	v.modes = termModes{
+		buttonMouse: mode(gh.ModeButtonMouse),
+		anyMouse:    mode(gh.ModeAnyMouse),
+		altScroll:   mode(gh.ModeAltScroll),
+		cursorK:     mode(gh.ModeDECCKM),
+		bracketed:   mode(gh.ModeBracketedPaste),
+		focus:       mode(gh.ModeFocusEvent),
+		altScreen:   screen == gh.ScreenAlternate,
 	}
+	v.modes.mouse = v.modes.buttonMouse || v.modes.anyMouse || mode(gh.ModeNormalMouse) || mode(gh.ModeX10Mouse)
 }
 
 func (v *termView) prepareRowReuse() {
@@ -423,15 +386,15 @@ func (v *termView) prepareRowReuse() {
 	}
 }
 
-func (v *termView) reuseRow(line *termLine, h uint64) bool {
-	for cur := v.rowHashHead[h]; cur != 0; cur = v.rowHashNext[cur-1] {
+// reuseRow takes the image of a row drawn last frame with the same cells.
+func (v *termView) reuseRow(line *termLine) bool {
+	for cur := v.rowHashHead[line.hash]; cur != 0; cur = v.rowHashNext[cur-1] {
 		prev := &v.prevLines[cur-1]
 		if prev.valid && slices.Equal(prev.cells, line.cells) {
 			prev.valid = false
 			line.buf, prev.buf = prev.buf, line.buf
 			line.cur = prev.cur
 			line.op = prev.op
-			line.hash = h
 			line.valid = true
 			return true
 		}

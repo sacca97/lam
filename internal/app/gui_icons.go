@@ -7,6 +7,8 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"regexp"
+	"strconv"
 	"sync"
 
 	"gioui.org/f32"
@@ -116,20 +118,17 @@ type iconSeg struct {
 }
 
 var (
-	iconOnce  sync.Once
-	iconSegs  map[iconID][]iconSeg
-	iconError error
+	iconOnce sync.Once
+	iconSegs map[iconID][]iconSeg
 )
 
+// iconPath is an icon's drawing; the path data is checked by the tests.
 func iconPath(id iconID) []iconSeg {
 	iconOnce.Do(func() {
 		iconSegs = map[iconID][]iconSeg{}
 		for id, src := range iconSource {
 			for _, d := range src {
-				segs, err := parseSVGPath(d)
-				if err != nil && iconError == nil {
-					iconError = fmt.Errorf("icon %d: %w", id, err)
-				}
+				segs, _ := parseSVGPath(d)
 				iconSegs[id] = append(iconSegs[id], segs...)
 			}
 		}
@@ -207,141 +206,69 @@ func strokeCircle(gtx layout.Context, c f32.Point, r, width float32, col color.N
 	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: circlePath(gtx, c, r), Width: width}.Op())
 }
 
+// svgToken is a command letter or a number of SVG path data.
+var svgToken = regexp.MustCompile(`[A-Za-z]|[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?`)
+
+// svgArgs is how many numbers each command takes.
+var svgArgs = map[byte]int{'m': 2, 'l': 2, 'h': 1, 'v': 1, 'c': 6, 'a': 7, 'z': 0}
+
 // parseSVGPath reads SVG path data (M L H V C A Z and their relative forms,
 // as Lucide uses them) into moves, lines and cubics.
 func parseSVGPath(d string) ([]iconSeg, error) {
+	toks := svgToken.FindAllString(d, -1)
 	var segs []iconSeg
 	var cur, start f32.Point
-	i := 0
-	skip := func() {
-		for i < len(d) && (d[i] == ' ' || d[i] == ',' || d[i] == '\n' || d[i] == '\t') {
-			i++
-		}
-	}
-	num := func() (float32, error) {
-		skip()
-		j := i
-		if j < len(d) && (d[j] == '-' || d[j] == '+') {
-			j++
-		}
-		dot := false
-		for j < len(d) && (d[j] >= '0' && d[j] <= '9' || d[j] == '.' && !dot) {
-			if d[j] == '.' {
-				dot = true
-			}
-			j++
-		}
-		if j < len(d) && (d[j] == 'e' || d[j] == 'E') {
-			j++
-			if j < len(d) && (d[j] == '-' || d[j] == '+') {
-				j++
-			}
-			for j < len(d) && d[j] >= '0' && d[j] <= '9' {
-				j++
-			}
-		}
-		var f float64
-		if _, err := fmt.Sscan(d[i:j], &f); err != nil {
-			return 0, fmt.Errorf("bad number at %d in %q", i, d)
-		}
-		i = j
-		return float32(f), nil
-	}
-	flag := func() (bool, error) {
-		skip()
-		if i < len(d) && (d[i] == '0' || d[i] == '1') {
-			i++
-			return d[i-1] == '1', nil
-		}
-		return false, fmt.Errorf("bad flag at %d in %q", i, d)
-	}
 	var cmd byte
-	for {
-		skip()
-		if i >= len(d) {
-			return segs, nil
+	for i := 0; i < len(toks); {
+		if c := toks[i][0]; c|0x20 >= 'a' && c|0x20 <= 'z' {
+			cmd, i = c, i+1
 		}
-		if c := d[i]; c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' {
-			cmd = c
-			i++
-		} else if cmd == 0 {
-			return segs, fmt.Errorf("no command in %q", d)
+		n, ok := svgArgs[cmd|0x20]
+		if !ok || i+n > len(toks) || n == 0 && cmd|0x20 != 'z' {
+			return segs, fmt.Errorf("bad path data at token %d of %q", i, d)
 		}
-		rel := cmd >= 'a'
-		off := func(p f32.Point) f32.Point {
-			if rel {
-				return p.Add(cur)
+		a := make([]float32, n)
+		for k := range a {
+			f, err := strconv.ParseFloat(toks[i+k], 32)
+			if err != nil {
+				return segs, fmt.Errorf("bad number %q in %q", toks[i+k], d)
 			}
-			return p
+			a[k] = float32(f)
 		}
-		var err error
-		pt := func() f32.Point {
-			x, e1 := num()
-			y, e2 := num()
-			if e1 != nil {
-				err = e1
-			} else if e2 != nil {
-				err = e2
-			}
-			return f32.Pt(x, y)
+		i += n
+		var base f32.Point // what relative coordinates are from
+		if cmd >= 'a' {
+			base = cur
 		}
 		switch cmd | 0x20 {
 		case 'm':
-			cur = off(pt())
+			cur = base.Add(f32.Pt(a[0], a[1]))
 			start = cur
 			segs = append(segs, iconSeg{op: 'M', p: cur})
-			if cmd == 'm' { // further pairs are lines
-				cmd = 'l'
-			} else {
-				cmd = 'L'
-			}
+			cmd -= 'm' - 'l' // further pairs are lines
 		case 'l':
-			cur = off(pt())
+			cur = base.Add(f32.Pt(a[0], a[1]))
 			segs = append(segs, iconSeg{op: 'L', p: cur})
 		case 'h':
-			var x float32
-			x, err = num()
-			if rel {
-				x += cur.X
-			}
-			cur.X = x
+			cur.X = base.X + a[0]
 			segs = append(segs, iconSeg{op: 'L', p: cur})
 		case 'v':
-			var y float32
-			y, err = num()
-			if rel {
-				y += cur.Y
-			}
-			cur.Y = y
+			cur.Y = base.Y + a[0]
 			segs = append(segs, iconSeg{op: 'L', p: cur})
 		case 'c':
-			c0, c1 := off(pt()), off(pt())
-			cur = off(pt())
-			segs = append(segs, iconSeg{op: 'C', c0: c0, c1: c1, p: cur})
+			to := base.Add(f32.Pt(a[4], a[5]))
+			segs = append(segs, iconSeg{op: 'C', c0: base.Add(f32.Pt(a[0], a[1])), c1: base.Add(f32.Pt(a[2], a[3])), p: to})
+			cur = to
 		case 'a':
-			rx, e1 := num()
-			ry, e2 := num()
-			rot, e3 := num()
-			large, e4 := flag()
-			sweep, e5 := flag()
-			for _, e := range []error{e1, e2, e3, e4, e5} {
-				if e != nil && err == nil {
-					err = e
-				}
-			}
-			to := off(pt())
-			segs = append(segs, arcToCubics(cur, to, rx, ry, rot, large, sweep)...)
+			to := base.Add(f32.Pt(a[5], a[6]))
+			segs = append(segs, arcToCubics(cur, to, a[0], a[1], a[2], a[3] != 0, a[4] != 0)...)
 			cur = to
 		case 'z':
 			segs = append(segs, iconSeg{op: 'Z'})
 			cur = start
-		default:
-			return segs, fmt.Errorf("command %c not supported", cmd)
-		}
-		if err != nil {
-			return segs, err
 		}
 	}
+	return segs, nil
 }
 
 // arcToCubics turns an SVG elliptical arc into cubic curves, after the SVG
