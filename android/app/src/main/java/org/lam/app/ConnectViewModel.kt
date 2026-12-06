@@ -41,10 +41,6 @@ class ConnectViewModel(app: Application) : AndroidViewModel(app) {
     )
     val state: StateFlow<ConnectState> = _state.asStateFlow()
 
-    /** Set when a connection is open and the sessions should show. */
-    private val _connected = MutableStateFlow(Conn.client != null)
-    val connected: StateFlow<Boolean> = _connected.asStateFlow()
-
     init {
         checkForUpdate()
         viewModelScope.launch(Dispatchers.IO) {
@@ -106,7 +102,18 @@ class ConnectViewModel(app: Application) : AndroidViewModel(app) {
         val recent = (listOf(host) + recentHosts().filter { it != host }).take(6)
         prefs.edit().putString("host", host).putString("recent", recent.joinToString("\n")).apply()
         _state.update { it.copy(host = host, recent = recent, busy = true, error = null) }
-        open { Lammobile.connect(host, Prompt()) to host }
+        val prompt = Prompt()
+        open {
+            try {
+                Lammobile.connect(host, prompt) to host
+            } catch (e: Exception) {
+                if (isAuthError(e) && prompt.forgetTriedStored()) {
+                    Lammobile.connect(host, prompt) to host
+                } else {
+                    throw e
+                }
+            }
+        }
     }
 
     private fun open(dial: () -> Pair<lammobile.Client, String>) {
@@ -118,12 +125,9 @@ class ConnectViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             result.onSuccess { (client, label) ->
-                Conn.close()
-                Conn.client = client
-                Conn.label = label
+                Conn.open(client, label)
                 LamService.start(getApplication())
                 _state.update { it.copy(busy = false) }
-                _connected.value = true
             }.onFailure { e ->
                 _state.update { it.copy(busy = false, error = e.message ?: e.toString()) }
             }
@@ -138,8 +142,10 @@ class ConnectViewModel(app: Application) : AndroidViewModel(app) {
     /** The password typed in the dialog; kept in the vault when the person asked for that. */
     fun answerPassword(q: Question.Password, password: String, remember: Boolean) {
         if (remember && password.isNotEmpty()) {
-            vault.put(Vault.account(q.user, q.host), password)
-            _state.update { it.copy(saved = vault.accounts()) }
+            viewModelScope.launch(Dispatchers.IO) {
+                vault.put(Vault.account(q.user, q.host), password)
+                _state.update { it.copy(saved = vault.accounts()) }
+            }
         }
         answer(q, password)
     }
@@ -152,8 +158,9 @@ class ConnectViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun disconnected() {
-        _connected.value = false
+    private fun isAuthError(e: Throwable): Boolean {
+        val msg = (e.message ?: e.toString()).lowercase()
+        return "unable to authenticate" in msg || "authentication failed" in msg || "permission denied" in msg
     }
 
     /** The connecting thread blocks here until the person answers. */
@@ -166,6 +173,14 @@ class ConnectViewModel(app: Application) : AndroidViewModel(app) {
 
         private val triedStored = HashSet<String>()
 
+        fun forgetTriedStored(): Boolean {
+            if (triedStored.isEmpty()) return false
+            for (account in triedStored) vault.forget(account)
+            triedStored.clear()
+            _state.update { it.copy(saved = vault.accounts()) }
+            return true
+        }
+
         override fun requestPassword(user: String, host: String): String {
             // A remembered password goes first, without a dialog. Asked again for the same
             // account means the host refused it: forget it and ask the person.
@@ -173,6 +188,7 @@ class ConnectViewModel(app: Application) : AndroidViewModel(app) {
             vault.get(account)?.let { stored ->
                 if (triedStored.add(account)) return stored
                 vault.forget(account)
+                _state.update { it.copy(saved = vault.accounts()) }
             }
             val reply = CompletableDeferred<String>()
             _state.update { it.copy(question = Question.Password(user, host, reply)) }

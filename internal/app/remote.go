@@ -199,7 +199,17 @@ func muxHandshake(rw io.ReadWriteCloser, reader *bufio.Reader, cleanup func()) (
 		client *muxClient
 		err    error
 	}
-	result := make(chan outcome, 1)
+	result := make(chan outcome)
+	done := make(chan struct{})
+	send := func(o outcome) {
+		select {
+		case result <- o:
+		case <-done:
+			if o.client != nil {
+				o.client.close()
+			}
+		}
+	}
 	go func() {
 		// Both requests go out at once: the host answers them in order, so the
 		// handshake costs one round trip instead of two.
@@ -209,7 +219,7 @@ func muxHandshake(rw io.ReadWriteCloser, reader *bufio.Reader, cleanup func()) (
 			batch = append(append(batch, data...), '\n')
 		}
 		if err := writeAll(rw, batch); err != nil {
-			result <- outcome{err: err}
+			send(outcome{err: err})
 			return
 		}
 		answer := func(request remoteRequest) (remoteResponse, error) {
@@ -234,7 +244,7 @@ func muxHandshake(rw io.ReadWriteCloser, reader *bufio.Reader, cleanup func()) (
 			_, err = answer(remoteRequest{Op: "mux"})
 		}
 		if err != nil {
-			result <- outcome{err: err}
+			send(outcome{err: err})
 			return
 		}
 		client := newMuxClient(rw, reader, func() {
@@ -243,7 +253,7 @@ func muxHandshake(rw io.ReadWriteCloser, reader *bufio.Reader, cleanup func()) (
 			}
 		})
 		client.version = response.Version
-		result <- outcome{client: client}
+		send(outcome{client: client})
 	}()
 	select {
 	case got := <-result:
@@ -253,6 +263,7 @@ func muxHandshake(rw io.ReadWriteCloser, reader *bufio.Reader, cleanup func()) (
 		}
 		return got.client, nil
 	case <-time.After(muxHandshakeWait):
+		close(done)
 		teardown()
 		return nil, errors.New("timed out waiting for the remote lam to answer: is it installed and up to date?")
 	}
@@ -421,8 +432,9 @@ type remoteSessionBackend struct {
 	// during a connection and are read while drawing, once per session row,
 	// so asking the remote host each time costs a network round trip per row
 	// per frame.
-	dirMu sync.Mutex
-	dirs  map[string]cachedRemoteDir
+	dirMu         sync.Mutex
+	dirs          map[string]cachedRemoteDir
+	dirRefreshing map[string]bool
 }
 
 // linkStatus describes the connection for the interface.
@@ -605,6 +617,43 @@ func (b *remoteSessionBackend) cachedDirectory(op string) (string, error) {
 	}
 	b.dirs[op] = cachedRemoteDir{value: response.Directory, err: err, at: time.Now()}
 	return response.Directory, err
+}
+
+// cachedDirectoryNonBlocking returns a cached directory immediately if present
+// and fresh; otherwise it triggers a single background refresh and reports false.
+func (b *remoteSessionBackend) cachedDirectoryNonBlocking(op string) (string, bool) {
+	b.dirMu.Lock()
+	if c, ok := b.dirs[op]; ok && (c.err == nil || time.Since(c.at) < remoteDirErrorTTL) {
+		b.dirMu.Unlock()
+		if c.err != nil {
+			return "", false
+		}
+		return c.value, true
+	}
+	if b.dirRefreshing[op] {
+		b.dirMu.Unlock()
+		return "", false
+	}
+	if b.dirRefreshing == nil {
+		b.dirRefreshing = make(map[string]bool)
+	}
+	b.dirRefreshing[op] = true
+	b.dirMu.Unlock()
+	go func() {
+		defer func() {
+			b.dirMu.Lock()
+			delete(b.dirRefreshing, op)
+			b.dirMu.Unlock()
+		}()
+		_, _ = b.cachedDirectory(op)
+	}()
+	return "", false
+}
+
+// CachedHomeDirectory returns the cached remote home directory without
+// blocking. If the cache is cold or expired, it refreshes in the background.
+func (b *remoteSessionBackend) CachedHomeDirectory() (string, bool) {
+	return b.cachedDirectoryNonBlocking("home")
 }
 
 // errUpdatedLocal means this machine was updated and must be started again.

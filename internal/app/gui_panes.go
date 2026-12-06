@@ -444,6 +444,7 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name string, r image.Rectangle, 
 		return
 	}
 	px := float64(gtx.Metric.PxPerSp * g.fontSize())
+	tf := g.sharedTermFont(px)
 	probe := g.panes[name]
 	if probe == nil {
 		if g.probe == nil {
@@ -451,14 +452,14 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name string, r image.Rectangle, 
 		}
 		probe = &guiPane{view: g.probe}
 	}
-	probe.view.setFontPx(px)
+	probe.view.setFont(tf)
 	cols, rows := probe.view.gridSize(inner.Size())
 	gp := g.paneFor(s, cols, rows)
 	if gp == nil {
 		return
 	}
 	gp.seen = true
-	gp.view.setFontPx(px)
+	gp.view.setFont(tf)
 	cols, rows = gp.view.gridSize(inner.Size())
 	if gp.p.em.Width() != cols || gp.p.em.Height() != rows {
 		gp.p.resize(cols, rows)

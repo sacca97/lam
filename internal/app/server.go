@@ -78,15 +78,16 @@ func binaryBuilt(path string) int64 {
 }
 
 type lamServer struct {
-	mu       sync.Mutex
-	ln       *net.UnixListener
-	built    int64
-	sessions map[*hostSession]struct{}
-	starting int  // sessions being created, which keep the server from exiting
-	handing  bool // a handoff is under way: no new sessions
-	stopping bool
-	idle     *time.Timer
-	done     chan struct{}
+	mu        sync.Mutex
+	startCond *sync.Cond // signaled when starting reaches 0 (guarded by mu)
+	ln        *net.UnixListener
+	built     int64
+	sessions  map[*hostSession]struct{}
+	starting  int  // sessions being created, which keep the server from exiting
+	handing   bool // a handoff is under way: no new sessions
+	stopping  bool
+	idle      *time.Timer
+	done      chan struct{}
 
 	watchMu  sync.Mutex
 	watchers map[chan struct{}]struct{}
@@ -170,24 +171,10 @@ func (s *lamServer) watchSocket() {
 // claimServerSocket listens on the server socket, unless a server answers on
 // it already (nil, nil). The socket directory is locked as for a session.
 func claimServerSocket() (*net.UnixListener, error) {
-	dir, err := os.Open(socketDir())
-	if err != nil {
-		return nil, err
-	}
-	defer dir.Close()
-	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
-		return nil, err
-	}
-	defer syscall.Flock(int(dir.Fd()), syscall.LOCK_UN)
-	if _, err := askServerHello(300 * time.Millisecond); err == nil {
-		return nil, nil
-	}
-	os.Remove(serverSocket())
-	ln, err := net.Listen("unix", serverSocket())
-	if err != nil {
-		return nil, err
-	}
-	return ln.(*net.UnixListener), nil
+	return claimUnixSocket(serverSocket(), func() bool {
+		_, err := askServerHello(300 * time.Millisecond)
+		return err == nil
+	}, nil)
 }
 
 func (s *lamServer) acceptLoop() {
@@ -250,6 +237,9 @@ func (s *lamServer) create(req serverCreateRequest) error {
 	s.starting--
 	if err == nil {
 		s.addLocked(h)
+	}
+	if s.starting == 0 && s.startCond != nil {
+		s.startCond.Broadcast()
 	}
 	s.checkIdleLocked()
 	s.mu.Unlock()

@@ -48,14 +48,17 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun Root(connect: ConnectViewModel) {
     val nav = rememberNavController()
-    val connected by connect.connected.collectAsState()
+    val connected by Conn.connected.collectAsState()
     LaunchedEffect(connected) {
         val onSessions = nav.currentDestination?.route == "sessions"
-        if (connected && !onSessions) nav.navigate("sessions")
-        if (!connected && onSessions) nav.popBackStack("connect", false)
+        if (connected && !onSessions) {
+            nav.navigate("sessions") { popUpTo(0) { inclusive = true } }
+        } else if (!connected && onSessions) {
+            nav.navigate("connect") { popUpTo(0) { inclusive = true } }
+        }
     }
-    NavHost(nav, startDestination = if (Conn.client != null) "sessions" else "connect") {
+    NavHost(nav, startDestination = if (Conn.connected.value) "sessions" else "connect") {
         composable("connect") { ConnectScreen(connect) }
-        composable("sessions") { SessionsScreen(onDisconnect = { Conn.close(); connect.disconnected() }) }
+        composable("sessions") { SessionsScreen(onDisconnect = { Conn.close() }) }
     }
 }

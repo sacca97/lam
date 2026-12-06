@@ -173,7 +173,7 @@ func (m *multiBackend) ClearUnread(name string) error {
 	if c, ok := b.(interface{ ClearUnread(string) error }); ok {
 		return c.ClearUnread(short)
 	}
-	os.Remove(fmt.Sprintf("/tmp/claude-unread-%s", short))
+	os.Remove(claudeUnreadPath(short))
 	return nil
 }
 

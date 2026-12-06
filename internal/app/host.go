@@ -7,6 +7,7 @@ package app
 // keeps running after LAM exits. It exits when the command exits or is killed.
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -183,6 +184,7 @@ type hostSession struct {
 	// is always followed by exactly the output produced after it.
 	mu           sync.Mutex
 	term         *gh.Terminal // libghostty; not thread-safe, only touched under mu
+	termGen      atomic.Uint64
 	cols         int
 	rows         int
 	clients      map[*hostClient]struct{}
@@ -325,7 +327,8 @@ func startHostSession(name, cwd, command string, env []string) (*hostSession, er
 	if err == nil {
 		ptmx, err = pollablePTY(ptmx)
 		if err != nil {
-			cmd.Process.Kill()
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
 		}
 	}
 	if err != nil {
@@ -336,7 +339,8 @@ func startHostSession(name, cwd, command string, env []string) (*hostSession, er
 
 	h := newHostSessionState(name, ptmx, cmd.Process.Pid, ln, hostDefaultCols, hostDefaultRows)
 	if err := h.openTerminal(""); err != nil {
-		cmd.Process.Kill()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		ptmx.Close()
 		ln.Close()
 		os.Remove(sock)
@@ -357,7 +361,8 @@ func startHostSession(name, cwd, command string, env []string) (*hostSession, er
 	}
 	if err := writeSessionMeta(meta); err != nil {
 		ln.Close()
-		cmd.Process.Kill()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		ptmx.Close()
 		os.Remove(sock)
 		h.closeTerminal()
@@ -418,6 +423,7 @@ func (h *hostSession) openTerminal(screen string) error {
 	}
 	if screen != "" {
 		term.VTWrite([]byte(screen))
+		h.termGen.Add(1)
 	}
 	live.Store(true)
 	h.term = term
@@ -468,9 +474,14 @@ func (h *hostSession) run() {
 	removeSessionFiles(h.name)
 	h.renameMu.Unlock()
 	h.mu.Lock()
+	if h.floodTimer != nil {
+		h.floodTimer.Stop()
+		h.floodTimer = nil
+	}
 	for cl := range h.clients {
 		cl.close()
 	}
+	h.clients = nil
 	h.mu.Unlock()
 	h.ptmx.Close()
 	select { // the reader stops once the pty is closed; free the emulator after it
@@ -480,26 +491,55 @@ func (h *hostSession) run() {
 	h.closeTerminal()
 }
 
+// withSocketDirLock runs fn while holding an exclusive flock on socketDir().
+func withSocketDirLock(fn func() error) error {
+	dir, err := os.Open(socketDir())
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(dir.Fd()), syscall.LOCK_UN)
+	return fn()
+}
+
+// claimUnixSocket listens on sock under an exclusive flock on socketDir().
+// If isLive reports that a listener is already serving, it returns (nil, errLive).
+func claimUnixSocket(sock string, isLive func() bool, errLive error) (*net.UnixListener, error) {
+	var ln *net.UnixListener
+	err := withSocketDirLock(func() error {
+		if isLive() {
+			return errLive
+		}
+		os.Remove(sock) // stale socket from a process that died without cleaning up
+		l, err := net.Listen("unix", sock)
+		if err != nil {
+			return err
+		}
+		ln = l.(*net.UnixListener)
+		return nil
+	})
+	return ln, err
+}
+
 // claimSessionSocket listens on the session's socket before its command
 // starts. The socket directory is locked while it checks for a live host and
 // replaces a stale socket, so two hosts started with the same name cannot both
 // remove the other's socket and run.
 func claimSessionSocket(name, sock string) (net.Listener, error) {
-	dir, err := os.Open(socketDir())
+	ln, err := claimUnixSocket(sock, func() bool {
+		if conn, err := connectSession(name, 300*time.Millisecond); err == nil {
+			conn.Close()
+			return true
+		}
+		return false
+	}, fmt.Errorf("session %q already exists", name))
 	if err != nil {
 		return nil, err
 	}
-	defer dir.Close()
-	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
-		return nil, err
-	}
-	defer syscall.Flock(int(dir.Fd()), syscall.LOCK_UN)
-	if conn, err := connectSession(name, 300*time.Millisecond); err == nil {
-		conn.Close()
-		return nil, fmt.Errorf("session %q already exists", name)
-	}
-	os.Remove(sock) // stale socket from a host that died without cleaning up
-	return net.Listen("unix", sock)
+	return ln, nil
 }
 
 func writeSessionMeta(meta sessionMeta) error {
@@ -542,6 +582,7 @@ func (h *hostSession) output(data []byte) {
 		return
 	}
 	h.term.VTWrite(data)
+	h.termGen.Add(1)
 	if len(h.clients) == 0 {
 		return
 	}
@@ -567,7 +608,7 @@ func (h *hostSession) flushStale() {
 			continue
 		}
 		if snapshot == nil {
-			snapshot = &hostFrame{typ: frameSnapshot, payload: []byte(h.snapshotLocked())}
+			snapshot = &hostFrame{typ: frameSnapshot, payload: h.snapshotLocked()}
 		}
 		cl.drain()
 		cl.stale = false
@@ -706,24 +747,29 @@ func (h *hostSession) rename(newName string) error {
 	if newName == oldName {
 		return nil
 	}
-	for _, path := range []string{sessionSocket(newName), sessionMetaFile(newName)} {
-		if _, err := os.Lstat(path); err == nil {
-			return fmt.Errorf("session %q already exists", newName)
-		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("check session name %q: %w", newName, err)
-		}
-	}
 	newMeta := h.meta
 	newMeta.Name = newName
 	newMeta.Named = true
-	// The new metadata goes first: undoing a failed socket rename is then just
-	// removing a file, and List never sees a socket without its metadata.
-	if err := writeSessionMeta(newMeta); err != nil {
-		return fmt.Errorf("write renamed session metadata: %w", err)
-	}
-	if err := os.Rename(sessionSocket(oldName), sessionSocket(newName)); err != nil {
-		_ = os.Remove(sessionMetaFile(newName))
-		return fmt.Errorf("rename session socket: %w", err)
+	if err := withSocketDirLock(func() error {
+		for _, path := range []string{sessionSocket(newName), sessionMetaFile(newName)} {
+			if _, err := os.Lstat(path); err == nil {
+				return fmt.Errorf("session %q already exists", newName)
+			} else if !os.IsNotExist(err) {
+				return fmt.Errorf("check session name %q: %w", newName, err)
+			}
+		}
+		// The new metadata goes first: undoing a failed socket rename is then just
+		// removing a file, and List never sees a socket without its metadata.
+		if err := writeSessionMeta(newMeta); err != nil {
+			return fmt.Errorf("write renamed session metadata: %w", err)
+		}
+		if err := os.Rename(sessionSocket(oldName), sessionSocket(newName)); err != nil {
+			_ = os.Remove(sessionMetaFile(newName))
+			return fmt.Errorf("rename session socket: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	h.name = newName
 	h.meta = newMeta
@@ -735,9 +781,11 @@ func (h *hostSession) rename(newName string) error {
 }
 
 func moveSessionMarkers(oldName, newName string) {
-	for _, prefix := range []string{"claude-unread", "claude-status"} {
-		oldPath := fmt.Sprintf("/tmp/%s-%s", prefix, oldName)
-		newPath := fmt.Sprintf("/tmp/%s-%s", prefix, newName)
+	for _, paths := range [][2]string{
+		{claudeUnreadPath(oldName), claudeUnreadPath(newName)},
+		{claudeStatusPath(oldName), claudeStatusPath(newName)},
+	} {
+		oldPath, newPath := paths[0], paths[1]
 		if _, err := os.Lstat(oldPath); err != nil {
 			continue
 		}
@@ -764,16 +812,18 @@ func (h *hostSession) attach(conn net.Conn, resize []byte, history bool) bool {
 // serveClient sends the client the screen, then everything after it, and
 // reads its input. h.mu is held on entry and released.
 func (h *hostSession) serveClient(cl *hostClient, fr *frameReader, history bool) bool {
-	if h.frozen.Load() { // too late: the client reconnects to the next server
+	if h.frozen.Load() || h.termClosed || h.clients == nil { // too late: the client reconnects to the next server
 		h.mu.Unlock()
 		cl.close()
 		return false
 	}
-	first := h.snapshotLocked()
+	var first []byte
 	if history {
 		first = h.historySnapshotLocked()
+	} else {
+		first = h.snapshotLocked()
 	}
-	cl.send(hostFrame{typ: frameSnapshot, payload: []byte(first)})
+	cl.send(hostFrame{typ: frameSnapshot, payload: first})
 	h.clients[cl] = struct{}{}
 	cl.reader = fr
 	h.readers.Add(1)
@@ -817,10 +867,10 @@ func (h *hostSession) serveClient(cl *hostClient, fr *frameReader, history bool)
 type frameReader struct {
 	r   io.Reader
 	buf []byte
+	tmp [32 << 10]byte
 }
 
 func (f *frameReader) next() (byte, []byte, error) {
-	var tmp [32 << 10]byte
 	for {
 		if len(f.buf) >= 5 {
 			n := binary.BigEndian.Uint32(f.buf[1:5])
@@ -831,11 +881,14 @@ func (f *frameReader) next() (byte, []byte, error) {
 				typ := f.buf[0]
 				payload := append([]byte(nil), f.buf[5:5+n]...)
 				f.buf = f.buf[5+n:]
+				if len(f.buf) == 0 {
+					f.buf = f.buf[:0]
+				}
 				return typ, payload, nil
 			}
 		}
-		n, err := f.r.Read(tmp[:])
-		f.buf = append(f.buf, tmp[:n]...)
+		n, err := f.r.Read(f.tmp[:])
+		f.buf = append(f.buf, f.tmp[:n]...)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -857,6 +910,7 @@ func (h *hostSession) resizeLocked(cols, rows int) {
 		return
 	}
 	h.term.Resize(uint16(cols), uint16(rows), 8, 16)
+	h.termGen.Add(1)
 	setPTYSize(h.ptmx, cols, rows)
 }
 
@@ -879,33 +933,41 @@ func (h *hostSession) kill() {
 	})
 }
 
+// hostSnapshotReset resets what a previous program may have left on a client's terminal.
+const hostSnapshotReset = "\x1b[0m\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[H\x1b[2J"
+
+// hostVTFormatterOpts are the libghostty VT formatter options shared by screen snapshots and dumps.
+var hostVTFormatterOpts = []gh.FormatterOption{
+	gh.WithFormatterFormat(gh.FormatterFormatVT),
+	gh.WithFormatterTrim(false),
+	gh.WithFormatterExtraModes(true),
+	gh.WithFormatterExtraCursor(true),
+	gh.WithFormatterExtraStyle(true),
+	gh.WithFormatterExtraScrollingRegion(true),
+	gh.WithFormatterExtraTabstops(true),
+	gh.WithFormatterExtraCharsets(true),
+}
+
 // snapshotLocked renders the visible screen as VT output that redraws it on
 // an attaching terminal, including modes (alt screen, mouse, bracketed paste),
 // styles, tab stops and the cursor. h.mu must be held.
-func (h *hostSession) snapshotLocked() string {
-	var b strings.Builder
+func (h *hostSession) snapshotLocked() []byte {
 	if h.termClosed {
-		return ""
+		return nil
 	}
-	// Reset what a previous program may have left on the client's terminal.
-	b.WriteString("\x1b[0m\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[H\x1b[2J")
+	var b bytes.Buffer
+	b.WriteString(hostSnapshotReset)
 	start, err1 := h.term.GridRef(gh.Point{Tag: gh.PointTagActive, X: 0, Y: 0})
 	end, err2 := h.term.GridRef(gh.Point{Tag: gh.PointTagActive, X: uint16(h.cols - 1), Y: uint32(h.rows - 1)})
 	if err1 != nil || err2 != nil {
-		return b.String()
+		return b.Bytes()
 	}
-	f, err := gh.NewFormatter(h.term,
-		gh.WithFormatterFormat(gh.FormatterFormatVT),
-		gh.WithFormatterSelection(&gh.Selection{Start: *start, End: *end}),
-		gh.WithFormatterTrim(false),
-		gh.WithFormatterExtraModes(true),
-		gh.WithFormatterExtraCursor(true),
-		gh.WithFormatterExtraStyle(true),
-		gh.WithFormatterExtraScrollingRegion(true),
-		gh.WithFormatterExtraTabstops(true),
-		gh.WithFormatterExtraCharsets(true))
+	opts := make([]gh.FormatterOption, len(hostVTFormatterOpts), len(hostVTFormatterOpts)+1)
+	copy(opts, hostVTFormatterOpts)
+	opts = append(opts, gh.WithFormatterSelection(&gh.Selection{Start: *start, End: *end}))
+	f, err := gh.NewFormatter(h.term, opts...)
 	if err != nil {
-		return b.String()
+		return b.Bytes()
 	}
 	defer f.Close()
 	if s, err := f.FormatString(); err == nil {
@@ -916,7 +978,7 @@ func (h *hostSession) snapshotLocked() string {
 	} else {
 		b.WriteString("\x1b[?25h")
 	}
-	return b.String()
+	return b.Bytes()
 }
 
 // history returns the scrollback followed by the screen, as plain text.
@@ -958,7 +1020,11 @@ const activitySnapshotTTL = time.Second
 func (h *hostSession) activitySnapshot() sessionActivitySnapshot {
 	h.snapMu.Lock()
 	defer h.snapMu.Unlock()
-	if now := time.Now(); now.Sub(h.snapAt) >= activitySnapshotTTL {
+	ttl := activitySnapshotTTL
+	if d, ok := watchIntervalOverride(); ok && d < ttl {
+		ttl = d
+	}
+	if now := time.Now(); now.Sub(h.snapAt) >= ttl {
 		h.snap, h.snapAt = h.computeActivity(now), now
 	}
 	return h.snap

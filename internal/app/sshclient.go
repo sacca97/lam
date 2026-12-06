@@ -180,10 +180,8 @@ func parseSSHHost(spec string) (user, host, port string, err error) {
 }
 
 func expandHome(path string) string {
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		if home := sshHomeDir(); home != "" {
-			return filepath.Join(home, strings.TrimPrefix(path, "~"))
-		}
+	if expanded, err := expandHomePath(path); err == nil {
+		return expanded
 	}
 	return path
 }
@@ -299,14 +297,15 @@ func hostKeyChecker(path string, confirm func(string, ssh.PublicKey) (bool, erro
 		}
 		sshKnownHostsMu.Lock()
 		defer sshKnownHostsMu.Unlock()
-		out, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600)
+		out, err := os.OpenFile(path, os.O_APPEND|os.O_RDWR|os.O_CREATE, 0o600)
 		if err != nil {
 			return err
 		}
 		defer out.Close()
 		line := knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key)
 		if info, serr := out.Stat(); serr == nil && info.Size() > 0 {
-			if last, rerr := os.ReadFile(path); rerr == nil && len(last) > 0 && last[len(last)-1] != '\n' {
+			var last [1]byte
+			if _, rerr := out.ReadAt(last[:], info.Size()-1); rerr == nil && last[0] != '\n' {
 				line = "\n" + line // the file did not end with a newline
 			}
 		}
@@ -546,23 +545,29 @@ func keepalive(client *ssh.Client, interval time.Duration, misses int, stop <-ch
 			return
 		case <-ticker.C:
 		}
-		answered := make(chan struct{})
+		answered := make(chan error, 1)
 		go func() {
 			// A reply of either kind proves the peer is alive.
-			if _, _, err := client.SendRequest("keepalive@openssh.com", true, nil); err == nil {
-				close(answered)
-			}
+			_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+			answered <- err
 		}()
+		timer := time.NewTimer(interval)
 		select {
-		case <-answered:
+		case err := <-answered:
+			timer.Stop()
+			if err != nil {
+				_ = client.Close()
+				return
+			}
 			missed = 0
-		case <-time.After(interval):
+		case <-timer.C:
 			missed++
 			if missed >= misses {
 				_ = client.Close()
 				return
 			}
 		case <-stop:
+			timer.Stop()
 			return
 		}
 	}

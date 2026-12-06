@@ -94,8 +94,19 @@ func TestDemoListAttachEchoResize(t *testing.T) {
 }
 
 func TestPublicKey(t *testing.T) {
+	dirMu.Lock()
+	prevDir := dataDir
+	dataDir = ""
+	dirMu.Unlock()
+	t.Cleanup(func() {
+		dirMu.Lock()
+		dataDir = prevDir
+		dirMu.Unlock()
+	})
+	t.Setenv("HOME", os.Getenv("HOME"))
+	t.Setenv("TMPDIR", os.Getenv("TMPDIR"))
 	if _, err := PublicKey(); err == nil {
-		t.Skip("data dir already set by another test")
+		t.Fatal("PublicKey succeeded before SetDataDir")
 	}
 	if err := SetDataDir(t.TempDir()); err != nil {
 		t.Fatal(err)
@@ -124,12 +135,7 @@ func connectDemo() (*Client, error) {
 }
 
 func TestDemoNewSessionHelpers(t *testing.T) {
-	// An earlier test leaves TMPDIR pointing at a removed directory.
-	root, err := os.MkdirTemp("/tmp", "lam-mobile")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(root)
+	root := t.TempDir()
 	t.Setenv("TMPDIR", root)
 	home := filepath.Join(root, "home")
 	os.Mkdir(home, 0o755)

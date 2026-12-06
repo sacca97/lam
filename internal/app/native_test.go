@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +42,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("LAM_BIN", bin)
 	os.Setenv("LAM_SERVER_IDLE", "2s") // every test's socket folder gets a server of its own
+	os.Setenv("LAM_WATCH_INTERVAL", "50ms")
 	// Keep tests away from the real state and sockets: they create and stop
 	// sessions, which would otherwise show up in the user's own event log and
 	// restore list.
@@ -281,29 +283,10 @@ func TestNativeListIncludesSessionsFromDifferentWorkingDirectories(t *testing.T)
 	}
 }
 
-func TestSocketDirIsSharedAcrossWorkingDirectories(t *testing.T) {
-	runtimeDir := shortTempDir(t)
-	projectA := t.TempDir()
-	projectB := t.TempDir()
-	t.Setenv("LAM_SOCKET_DIR", "")
-	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
-
-	t.Chdir(projectA)
-	fromA := socketDir()
-	t.Chdir(projectB)
-	fromB := socketDir()
-	if fromA != fromB {
-		t.Fatalf("socket directories differ by working directory: %q != %q", fromA, fromB)
-	}
-	if want := filepath.Join(runtimeDir, "lam"); fromA != want {
-		t.Fatalf("socket directory = %q, want shared runtime directory %q", fromA, want)
-	}
-}
-
 func TestNativeSessionEndsOnItsOwn(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
 	b := nativeBackend{}
-	if err := b.Create("lam-short", t.TempDir(), "sleep 1"); err != nil {
+	if err := b.Create("lam-short", t.TempDir(), "sleep 0.1"); err != nil {
 		t.Fatal(err)
 	}
 	findSession(t, b, "lam-short")
@@ -414,4 +397,30 @@ func hasSession(sessions []sessionInfo, name string) bool {
 		}
 	}
 	return false
+}
+
+type partialFrameWriter struct {
+	bytes.Buffer
+	max int
+}
+
+func (w *partialFrameWriter) Write(p []byte) (int, error) {
+	if len(p) > w.max {
+		p = p[:w.max]
+	}
+	return w.Buffer.Write(p)
+}
+
+func TestWriteFrameHandlesShortWrites(t *testing.T) {
+	var w partialFrameWriter
+	w.max = 2
+	payload := []byte("terminal output")
+	if err := writeFrame(&w, frameOutput, payload); err != nil {
+		t.Fatal(err)
+	}
+
+	want := append([]byte{frameOutput, 0, 0, 0, byte(len(payload))}, payload...)
+	if !bytes.Equal(w.Bytes(), want) {
+		t.Fatalf("frame = %q, want %q", w.Bytes(), want)
+	}
 }

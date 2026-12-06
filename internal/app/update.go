@@ -240,6 +240,7 @@ func extractTarGz(data []byte, dest string) error {
 	if err != nil {
 		return fmt.Errorf("read the download: %w", err)
 	}
+	defer zr.Close()
 	tr := tar.NewReader(zr)
 	for {
 		h, err := tr.Next()

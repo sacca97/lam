@@ -11,17 +11,18 @@ func TestResumeCommand(t *testing.T) {
 		"claude --permission-mode auto": "claude --permission-mode auto --continue",
 		"claude --permission-mode auto --continue":    "claude --permission-mode auto --continue",
 		"claude --permission-mode auto 'fix the bug'": "claude --permission-mode auto --continue",
-		"codex":                                "codex resume --last",
-		"codex --approve-for-me":               "codex resume --last --approve-for-me",
-		"codex resume --last --approve-for-me": "codex resume --last --approve-for-me",
-		"pi":                                   "pi --continue",
-		"pi --continue":                        "pi --continue",
-		"pi -- 'start here'":                   "pi --continue",
-		"opencode":                             "opencode --continue",
-		"omp":                                  "omp --continue",
-		"omp 'start here'":                     "omp --continue",
-		"agy":                                  "agy --continue",
-		"agy --mode auto":                      "agy --mode auto --continue",
+		`claude --add-dir "/tmp/my dir"`:              `claude --add-dir '/tmp/my dir' --continue`,
+		"codex":                                       "codex resume --last",
+		"codex --approve-for-me":                      "codex resume --last --approve-for-me",
+		"codex resume --last --approve-for-me":        "codex resume --last --approve-for-me",
+		"pi":                                          "pi --continue",
+		"pi --continue":                               "pi --continue",
+		"pi -- 'start here'":                          "pi --continue",
+		"opencode":                                    "opencode --continue",
+		"omp":                                         "omp --continue",
+		"omp 'start here'":                            "omp --continue",
+		"agy":                                         "agy --continue",
+		"agy --mode auto":                             "agy --mode auto --continue",
 		"agy --mode auto --prompt-interactive 'x'": "agy --mode auto --continue",
 		"agy --conversation abc":                   "agy --conversation abc",
 		"agy --prompt-interactive 'fix it'":        "agy --continue",
@@ -90,19 +91,6 @@ func TestLauncherCmdStartsAgentsInAutoMode(t *testing.T) {
 	}
 	if got := launcherCmd("agy", "fix it"); got != "agy --mode auto --prompt-interactive 'fix it'" {
 		t.Errorf("with a prompt: %q", got)
-	}
-}
-
-func TestResumeKeepsQuotedFlagValues(t *testing.T) {
-	for in, want := range map[string]string{
-		`claude --add-dir "/tmp/my dir"`:                     `claude --add-dir '/tmp/my dir' --continue`,
-		`claude --permission-mode auto 'fix the bug'`:        `claude --permission-mode auto --continue`,
-		`agy --mode auto --prompt-interactive 'hello there'`: `agy --mode auto --continue`,
-		`pi -- 'do it'`: `pi --continue`,
-	} {
-		if got := resumeCommand(in); got != want {
-			t.Errorf("resumeCommand(%q) = %q, want %q", in, got, want)
-		}
 	}
 }
 

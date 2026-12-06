@@ -2,7 +2,6 @@ package app
 
 import (
 	"bufio"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -92,12 +91,11 @@ func startEmbedded(name string, cols, rows int, dirty *dirtyFlag) (*embedded, er
 }
 
 // newEmbedded builds a pane and its emulator. What the terminal sends back
-// (mouse reports) is queued and written by its own goroutine through e.send:
+// (mouse reports) is queued and written by its own goroutine through send:
 // the emulator calls this while parsing, and a program that is not reading its
-// input must not be able to stall it. The caller sets e.send and then starts
-// feeding the emulator; stop ends the sending goroutine.
-func newEmbedded(name string, shell bool, cwd string, cols, rows int, dirty *dirtyFlag) (e *embedded, stop func(), err error) {
-	e = &embedded{name: name, shell: shell, cwd: cwd, started: time.Now()}
+// input must not be able to stall it. stop ends the sending goroutine.
+func newEmbedded(name string, shell bool, cwd string, cols, rows int, dirty *dirtyFlag, send func([]byte)) (e *embedded, stop func(), err error) {
+	e = &embedded{name: name, shell: shell, cwd: cwd, send: send, started: time.Now()}
 	replies := make(chan []byte, 256)
 	quit := make(chan struct{})
 	go func() {
@@ -154,7 +152,7 @@ func startEmbeddedCommand(name string, cmd *exec.Cmd, shell bool, cwd string, co
 	if err != nil {
 		return nil, err
 	}
-	e, stop, err := newEmbedded(name, shell, cwd, cols, rows, dirty)
+	e, stop, err := newEmbedded(name, shell, cwd, cols, rows, dirty, func(data []byte) { ptmx.Write(data) })
 	if err != nil {
 		ptmx.Close()
 		_ = cmd.Process.Kill()
@@ -162,7 +160,6 @@ func startEmbeddedCommand(name string, cmd *exec.Cmd, shell bool, cwd string, co
 		return nil, err
 	}
 	e.cmd, e.ptmx = cmd, ptmx
-	e.send = func(data []byte) { ptmx.Write(data) }
 	e.out = make(chan []byte, 4096)
 	e.quit = make(chan struct{})
 	go func() {
@@ -201,14 +198,14 @@ func startEmbeddedCommand(name string, cmd *exec.Cmd, shell bool, cwd string, co
 // startStreamPane attaches a pane to a remote session. The stream carries the
 // session host's frames: a snapshot of the screen, then its output.
 func startStreamPane(name string, stream io.ReadWriteCloser, cols, rows int, dirty *dirtyFlag) (*embedded, error) {
-	e, stop, err := newEmbedded(name, false, "", cols, rows, dirty)
+	var e *embedded
+	e, stop, err := newEmbedded(name, false, "", cols, rows, dirty, func(data []byte) { _ = e.writeInput(data) })
 	if err != nil {
 		stream.Close()
 		return nil, err
 	}
 	e.stream = stream
 	readerDone := make(chan struct{})
-	e.send = func(data []byte) { _ = e.writeInput(data) }
 	// Writes to a stalled link block, so the interface only queues frames; this
 	// goroutine ends when the stream is closed, which fails its write.
 	e.out = make(chan []byte, 1024)
@@ -270,10 +267,10 @@ func (e *embedded) writeInput(data []byte) error {
 // queueFrame hands a frame to the writer goroutine without ever waiting on the
 // link. A full queue means the link is stalled: the frame is refused.
 func (e *embedded) queueFrame(typ byte, payload []byte) error {
-	frame := make([]byte, 5+len(payload))
-	frame[0] = typ
-	binary.BigEndian.PutUint32(frame[1:5], uint32(len(payload)))
-	copy(frame[5:], payload)
+	hdr := encodeFrameHeader(typ, len(payload))
+	frame := make([]byte, len(hdr)+len(payload))
+	copy(frame, hdr[:])
+	copy(frame[len(hdr):], payload)
 	select {
 	case e.out <- frame:
 		return nil

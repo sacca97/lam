@@ -99,11 +99,22 @@ func clearUnread(name string) {
 	os.Remove(fmt.Sprintf("/tmp/claude-unread-%s", name))
 }
 
+// expandHomePath replaces a leading ~ or ~/ with the user's home directory.
+func expandHomePath(path string) (string, error) {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, path[1:]), nil
+}
+
 // resolveDir expands ~ and returns the absolute path of an existing directory.
 func resolveDir(arg string) (string, error) {
-	if arg == "~" || strings.HasPrefix(arg, "~/") {
-		home, _ := os.UserHomeDir()
-		arg = filepath.Join(home, arg[1:])
+	if expanded, err := expandHomePath(arg); err == nil {
+		arg = expanded
 	}
 	abs, err := filepath.Abs(arg)
 	if err != nil {

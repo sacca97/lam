@@ -16,17 +16,21 @@ import lammobile.Terminal
 class Held(val name: String) {
     lateinit var remote: RemoteSession
     @Volatile var terminal: Terminal? = null
-    @Volatile var attaching = false
+    private var attaching = false
     @Volatile var dead = false
     private var closed = false
+    private var pendingCols = 0
+    private var pendingRows = 0
     @Volatile var sentCols = 0
     @Volatile var sentRows = 0
 
     val output = object : Output {
         override fun onOutput(data: ByteArray) = remote.feed(data)
         override fun onClosed(reason: String) {
-            dead = true
-            terminal = null
+            synchronized(this@Held) {
+                dead = true
+                terminal = null
+            }
             remote.feed("\r\n\u001b[2m[session closed: $reason]\u001b[0m\r\n".toByteArray())
         }
     }
@@ -37,26 +41,54 @@ class Held(val name: String) {
         val client = Conn.client ?: return
         val t = terminal
         if (t == null) {
-            if (attaching || dead) return
+            if (dead) return
+            if (attaching) {
+                pendingCols = cols
+                pendingRows = rows
+                return
+            }
             attaching = true
+            pendingCols = 0
+            pendingRows = 0
             Thread {
                 try {
                     val attached = client.attach(name, cols.toLong(), rows.toLong(), output)
                     val stale = synchronized(this) {
-                        if (!closed) {
+                        attaching = false
+                        if (!closed && !dead) {
                             sentCols = cols
                             sentRows = rows
                             terminal = attached
+                            if (pendingCols > 0 && pendingRows > 0 && (pendingCols != cols || pendingRows != rows)) {
+                                val rCols = pendingCols
+                                val rRows = pendingRows
+                                sentCols = rCols
+                                sentRows = rRows
+                                resizer.execute { runCatching { attached.resize(rCols.toLong(), rRows.toLong()) } }
+                            }
+                            pendingCols = 0
+                            pendingRows = 0
+                            false
+                        } else {
+                            pendingCols = 0
+                            pendingRows = 0
+                            true
                         }
-                        closed
                     }
                     // Evicted while attaching: nobody will close it later.
-                    if (stale) runCatching { attached.close() }
+                    if (stale) {
+                        runCatching { attached.close() }
+                    }
                 } catch (e: Exception) {
-                    dead = true
+                    synchronized(this) {
+                        dead = true
+                        attaching = false
+                        pendingCols = 0
+                        pendingRows = 0
+                    }
                     remote.feed("\r\n[attach failed: ${e.message}]\r\n".toByteArray())
                 } finally {
-                    attaching = false
+                    synchronized(this) { attaching = false }
                 }
             }.start()
         } else if (cols != sentCols || rows != sentRows) {
@@ -96,9 +128,9 @@ object Pool {
         appContext = context.applicationContext
         // lam's dark palette instead of Termux's black and white.
         val scheme = TerminalColors.COLOR_SCHEME.mDefaultColors
-        scheme[TextStyle.COLOR_INDEX_BACKGROUND] = Theme.bg
-        scheme[TextStyle.COLOR_INDEX_FOREGROUND] = Theme.text
-        scheme[TextStyle.COLOR_INDEX_CURSOR] = Theme.accent
+        scheme[TextStyle.COLOR_INDEX_BACKGROUND] = TerminalPalette.bg
+        scheme[TextStyle.COLOR_INDEX_FOREGROUND] = TerminalPalette.text
+        scheme[TextStyle.COLOR_INDEX_CURSOR] = TerminalPalette.accent
     }
 
     @Synchronized
@@ -141,7 +173,8 @@ object Pool {
 
         override fun onPasteTextFromClipboard(session: TerminalSession?) {
             val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val text = cm.primaryClip?.getItemAt(0)?.coerceToText(appContext)?.toString()
+            val clip = cm.primaryClip
+            val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0)?.coerceToText(appContext)?.toString() else null
             if (!text.isNullOrEmpty()) session?.emulator?.paste(text)
         }
 

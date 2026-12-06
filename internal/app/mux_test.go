@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,7 +67,24 @@ func muxPair(t *testing.T, host *fakeHost) *muxClient {
 	return client
 }
 
+func encodeMuxFrame(channel uint32, kind byte, payload []byte) []byte {
+	buf := make([]byte, muxHeaderSize+len(payload))
+	binary.BigEndian.PutUint32(buf[0:4], channel)
+	buf[4] = kind
+	binary.BigEndian.PutUint32(buf[5:9], uint32(len(payload)))
+	copy(buf[muxHeaderSize:], payload)
+	return buf
+}
+
+func writeMuxFrame(w io.Writer, mu *sync.Mutex, channel uint32, kind byte, payload []byte) error {
+	buf := encodeMuxFrame(channel, kind, payload)
+	mu.Lock()
+	defer mu.Unlock()
+	return writeAll(w, buf)
+}
+
 func TestMuxFrameRoundTrip(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	var mu sync.Mutex
 	for i, payload := range [][]byte{nil, []byte("x"), bytes.Repeat([]byte("ab"), 40000)} {
@@ -143,6 +161,7 @@ func TestMuxRequestsAndSessionsShareOneConnection(t *testing.T) {
 }
 
 func TestMuxLargeOutputArrivesIntact(t *testing.T) {
+	t.Parallel()
 	host := newFakeHost("big")
 	client := muxPair(t, host)
 	stream, err := client.OpenStream("big", 80, 24)
@@ -160,6 +179,7 @@ func TestMuxLargeOutputArrivesIntact(t *testing.T) {
 }
 
 func TestMuxClosingEitherEndEndsTheSession(t *testing.T) {
+	t.Parallel()
 	host := newFakeHost("one", "two")
 	client := muxPair(t, host)
 
@@ -194,6 +214,7 @@ func TestMuxClosingEitherEndEndsTheSession(t *testing.T) {
 }
 
 func TestMuxUnknownSessionExplainsItself(t *testing.T) {
+	t.Parallel()
 	client := muxPair(t, newFakeHost())
 	stream, err := client.OpenStream("missing", 80, 24)
 	if err != nil {
@@ -206,6 +227,7 @@ func TestMuxUnknownSessionExplainsItself(t *testing.T) {
 }
 
 func TestMuxConnectionLossEndsEverything(t *testing.T) {
+	t.Parallel()
 	host := newFakeHost("s")
 	cc, sc := net.Pipe()
 	go func() { _ = serveMux(sc, sc, host.dial, sc) }()
@@ -227,6 +249,7 @@ func TestMuxConnectionLossEndsEverything(t *testing.T) {
 }
 
 func TestMuxHandshakeRefusesOlderHosts(t *testing.T) {
+	t.Parallel()
 	// An older host answers ping with its own protocol version.
 	cc, sc := net.Pipe()
 	go func() {
@@ -260,6 +283,7 @@ func (c *countingReadConn) Read(p []byte) (int, error) {
 // A program that redraws the whole screen for every wheel notch sends nearly
 // the same text again and again; on a slow link that is what makes scrolling lag.
 func TestMuxCompressesRepeatedScreenRedraws(t *testing.T) {
+	t.Parallel()
 	host := newFakeHost("app")
 	rawClient, server := net.Pipe()
 	go func() {
@@ -307,6 +331,7 @@ func TestMuxCompressesRepeatedScreenRedraws(t *testing.T) {
 // in the network's buffers, where nothing can skip it. The host must stop
 // reading from the session while the interface has too much unconsumed.
 func TestMuxFlowControlBoundsWhatIsInFlight(t *testing.T) {
+	t.Parallel()
 	host := newFakeHost("flood")
 	client := muxPair(t, host)
 	stream, err := client.OpenStream("flood", 80, 24)
@@ -368,9 +393,9 @@ func shortenMuxLiveness(t *testing.T, ping, dead, serverIdle time.Duration) {
 }
 
 func TestMuxIdleLinkStaysAlive(t *testing.T) {
-	shortenMuxLiveness(t, 20*time.Millisecond, 120*time.Millisecond, 120*time.Millisecond)
+	shortenMuxLiveness(t, 10*time.Millisecond, 60*time.Millisecond, 60*time.Millisecond)
 	client := muxPair(t, newFakeHost())
-	time.Sleep(500 * time.Millisecond) // several dead-after periods with nothing to say
+	time.Sleep(220 * time.Millisecond) // several dead-after periods with nothing to say
 	if _, err := client.call(remoteRequest{Op: "ping"}); err != nil {
 		t.Fatalf("an idle but healthy link was dropped: %v", err)
 	}
@@ -516,7 +541,7 @@ func TestServeRemoteReturnsWhenTheClientFallsSilent(t *testing.T) {
 // A pane that stops reading blocks the read loop, which must not make a
 // working connection look dead.
 func TestMuxStalledPaneDoesNotTimeOutTheLink(t *testing.T) {
-	shortenMuxLiveness(t, 20*time.Millisecond, 120*time.Millisecond, time.Minute)
+	shortenMuxLiveness(t, 10*time.Millisecond, 60*time.Millisecond, time.Minute)
 	host := newFakeHost("busy")
 	client := muxPair(t, host)
 	stream, err := client.OpenStream("busy", 80, 24)
@@ -530,7 +555,7 @@ func TestMuxStalledPaneDoesNotTimeOutTheLink(t *testing.T) {
 			writeFrame(hostConn, frameOutput, []byte("x"))
 		}
 	}()
-	time.Sleep(600 * time.Millisecond) // several dead-after periods, nobody reading
+	time.Sleep(250 * time.Millisecond) // several dead-after periods, nobody reading
 	select {
 	case <-client.done:
 		t.Fatalf("a stalled pane took the connection down: %v", client.cause())
@@ -540,6 +565,7 @@ func TestMuxStalledPaneDoesNotTimeOutTheLink(t *testing.T) {
 }
 
 func TestRemoteBackendClosedDuringOutageNeverDials(t *testing.T) {
+	t.Parallel()
 	for i := 0; i < 30; i++ {
 		cc, sc := net.Pipe()
 		go func() { _ = serveMux(sc, sc, newFakeHost().dial, sc) }()
@@ -603,6 +629,7 @@ func TestMuxStalledPaneIsDetachedAndRPCsResume(t *testing.T) {
 
 // A remote pane asks its host for the scrollback with the first screen.
 func TestMuxPaneStreamAsksForHistory(t *testing.T) {
+	t.Parallel()
 	host := newFakeHost("pane")
 	client := muxPair(t, host)
 	stream, err := client.OpenPaneStream("pane", 90, 20)
@@ -673,6 +700,7 @@ func TestRemoteWatchCarriesSessionChanges(t *testing.T) {
 
 // A remote from before the watch refuses it; the backend keeps the usual pace.
 func TestRemoteWatchRefusedByAnOlderRemote(t *testing.T) {
+	t.Parallel()
 	client := muxPair(t, newFakeHost())
 	st, err := client.openStream(muxOpen{Name: ""}) // what an older remote makes of a watch
 	if err != nil {
@@ -685,4 +713,84 @@ func TestRemoteWatchRefusedByAnOlderRemote(t *testing.T) {
 	if d := b.listEvery(nil); d != 0 {
 		t.Errorf("unwatched remote listed every %v", d)
 	}
+}
+
+func BenchmarkMuxStreamThroughput(b *testing.B) {
+	const chunkSize = 32 << 10
+	chunk := bytes.Repeat([]byte("0123456789abcdef\x1b[32mhello\x1b[0m\r\n"), chunkSize/30+1)[:chunkSize]
+
+	host := newFakeHost("bench")
+	cc, sc := net.Pipe()
+	go func() {
+		defer sc.Close()
+		_ = serveMux(sc, sc, host.dial, sc)
+	}()
+	client := newMuxClient(cc, cc, nil)
+	defer client.close()
+
+	st, err := client.OpenStream("bench", 120, 40)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer st.Close()
+
+	hostConn := <-host.sessions["bench"]
+	defer hostConn.Close()
+	// Drain the initial resize frame sent by OpenStream.
+	if _, _, err := readFrame(hostConn); err != nil {
+		b.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < b.N; i++ {
+			if _, err := hostConn.Write(chunk); err != nil {
+				return
+			}
+		}
+	}()
+
+	buf := make([]byte, chunkSize)
+	b.SetBytes(chunkSize)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := io.ReadFull(st, buf); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.StopTimer()
+	hostConn.Close()
+	<-done
+}
+
+func BenchmarkMuxSmallFrame(b *testing.B) {
+	payload := []byte("\x1b[A")
+	pr, pw := io.Pipe()
+	w := newMuxWriter(pw)
+	r := newMuxReader(pr)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < b.N; i++ {
+			if err := w.send(1, muxFrameData, payload); err != nil {
+				return
+			}
+		}
+	}()
+
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, _, _, err := readMuxFrame(r); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.StopTimer()
+	pr.Close()
+	pw.Close()
+	<-done
 }

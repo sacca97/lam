@@ -98,7 +98,6 @@ class TerminalActivity : ComponentActivity() {
         var downY = 0f
         var hidden = false
         val slop = 24 * resources.displayMetrics.density
-        val hide = Runnable { hideKeyboard() }
         view.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { downY = e.y; hidden = false; view.removeCallbacks(hide) }
@@ -143,11 +142,9 @@ class TerminalActivity : ComponentActivity() {
         }
         BackHandler(open) { scope.launch { drawer.close() } }
         // Disconnect from the notification closes the link under an open terminal.
-        LaunchedEffect(Unit) {
-            while (true) {
-                delay(1000)
-                if (Conn.client == null) { Pool.closeAll(); finish(); return@LaunchedEffect }
-            }
+        val connected by Conn.connected.collectAsState()
+        LaunchedEffect(connected) {
+            if (!connected) { Pool.closeAll(); finish() }
         }
 
         ModalNavigationDrawer(
@@ -188,23 +185,27 @@ class TerminalActivity : ComponentActivity() {
                             }
                         },
                     )
-                    if (pending.isNotEmpty()) {
-                        Text(
-                            pending.let { p -> p.substring(0, caret.coerceIn(0, p.length)) + "▏" + p.substring(caret.coerceIn(0, p.length)) },
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 15.sp,
-                            maxLines = 3,
-                        )
-                    }
+                    PendingOverlay(Modifier.align(Alignment.BottomStart))
                 }
                 ExtraKeys()
             }
+        }
+    }
+
+    @Composable
+    private fun PendingOverlay(modifier: Modifier = Modifier) {
+        if (pending.isNotEmpty()) {
+            Text(
+                pending.let { p -> p.substring(0, caret.coerceIn(0, p.length)) + "▏" + p.substring(caret.coerceIn(0, p.length)) },
+                modifier = modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                color = MaterialTheme.colorScheme.primary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 15.sp,
+                maxLines = 3,
+            )
         }
     }
 
@@ -267,6 +268,7 @@ class TerminalActivity : ComponentActivity() {
         val h = Pool.get(name)
         current = h
         currentName = name
+        onScreen = name
         view.attachSession(h.remote.session)
         view.onScreenUpdated()
         // A session that was already attached shows its own screen; the size may differ.
@@ -297,6 +299,8 @@ class TerminalActivity : ComponentActivity() {
         view.removeCallbacks(sizeReport)
         view.postDelayed(sizeReport, 150)
     }
+
+    private val hide = Runnable { hideKeyboard() }
 
     private val sizeReport = Runnable {
         val h = current ?: return@Runnable
@@ -359,7 +363,12 @@ class TerminalActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (Pool.view === view) Pool.view = null // sessions stay attached in the pool
+        if (::view.isInitialized) {
+            view.removeCallbacks(sizeReport)
+            view.removeCallbacks(hide)
+            if (Pool.view === view) Pool.view = null // sessions stay attached in the pool
+        }
+        if (::ime.isInitialized) ime.cancelPending()
         super.onDestroy()
     }
 }

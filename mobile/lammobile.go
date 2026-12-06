@@ -99,6 +99,7 @@ func (l *SessionList) Get(i int) *Session {
 type Client struct {
 	mu     sync.Mutex
 	link   *app.MobileLink
+	closed bool
 	target string
 	// password is kept in memory only, so Reconnect needs no prompt.
 	password string
@@ -125,7 +126,7 @@ func sshOptions(prompt HostPrompt, password *string) (app.SSHOptions, error) {
 			DisableConfig:  true,
 		},
 		DisableAgent:   true,
-		ConnectTimeout: 2 * time.Minute, // covers answering the questions
+		ConnectTimeout: 15 * time.Second,
 	}
 	if prompt != nil {
 		opts.ConfirmHost = func(host string, k ssh.PublicKey) (bool, error) {
@@ -179,6 +180,11 @@ func (c *Client) Reconnect() error {
 		return err
 	}
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		link.Close()
+		return errors.New("connection closed")
+	}
 	old := c.link
 	c.link = link
 	c.mu.Unlock()
@@ -232,7 +238,15 @@ func (c *Client) Alive() bool {
 }
 
 // Close ends the connection.
-func (c *Client) Close() { c.cur().Close() }
+func (c *Client) Close() {
+	c.mu.Lock()
+	c.closed = true
+	link := c.link
+	c.mu.Unlock()
+	if link != nil {
+		link.Close()
+	}
+}
 
 // Output receives what an attached session produces.
 type Output interface {

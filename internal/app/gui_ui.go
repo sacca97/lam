@@ -3,12 +3,15 @@
 package app
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"strings"
 
 	"gioui.org/font"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
@@ -113,4 +116,60 @@ func (g *guiApp) toggleSwitch(gtx layout.Context, right, cy int, on bool) {
 		kx = r.Max.X - gtx.Dp(3) - d
 	}
 	paint.FillShape(gtx.Ops, knob, clip.Ellipse{Min: image.Pt(kx, cy-d/2), Max: image.Pt(kx+d, cy-d/2+d)}.Op(gtx.Ops))
+}
+
+// contextMenu is a generic right-click menu opened at the last pointer press.
+type contextMenu struct {
+	items []menuItem
+	at    image.Point
+	rect  image.Rectangle
+}
+
+// openMenu opens a floating context menu with items at the last pointer press.
+func (g *guiApp) openMenu(items []menuItem) {
+	g.menu = nil
+	g.ctxMenu = &contextMenu{items: items, at: g.lastPress}
+}
+
+func (g *guiApp) layoutContextMenu(gtx layout.Context) {
+	m := g.ctxMenu
+	if m == nil || len(m.items) == 0 {
+		return
+	}
+	itemH, w, pad := gtx.Dp(listRowH), gtx.Dp(180), gtx.Dp(5)
+	h := len(m.items)*itemH + 2*pad
+	size := gtx.Constraints.Max
+	at := image.Pt(min(m.at.X, size.X-w-gtx.Dp(4)), min(m.at.Y, size.Y-h-gtx.Dp(4)))
+	m.at = at
+	m.rect = image.Rect(0, 0, w, h)
+	defer op.Offset(at).Push(gtx.Ops).Pop()
+	g.panel(gtx, m.rect)
+	for i, it := range m.items {
+		id := fmt.Sprintf("ctxmenu-%d", i)
+		c := g.clickable(id)
+		if c.Clicked(gtx) {
+			g.ctxMenu = nil
+			if it.run != nil {
+				it.run()
+			}
+			return
+		}
+		r := image.Rect(pad, pad+i*itemH, w-pad, pad+(i+1)*itemH)
+		func() {
+			defer clickAt(gtx, c, r, func(gtx layout.Context) {
+				g.rowBackground(gtx, r.Size(), false, c.Hovered())
+				pointer.CursorPointer.Add(gtx.Ops)
+			}).Pop()
+			col, icol := g.th.Text, g.th.TextDim
+			if it.danger {
+				col, icol = g.th.Danger, g.th.Danger
+			}
+			is := iconSizeSmall(gtx)
+			cy := r.Dy() / 2
+			x := gtx.Dp(rowInset)
+			drawIcon(gtx, it.icon, image.Pt(x+is/2, cy), is, icol)
+			x += is + gtx.Dp(10)
+			g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Normal, col, it.label, r.Dx()-x-gtx.Dp(rowInset))
+		}()
+	}
 }

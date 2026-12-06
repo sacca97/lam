@@ -1,6 +1,9 @@
 package app
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDetectRulesCompile(t *testing.T) {
 	rules, err := loadDetectRules()
@@ -55,5 +58,46 @@ func TestDetectRegions(t *testing.T) {
 		if got := detectRegion(in, spec); got != want {
 			t.Errorf("%s = %q, want %q", spec, got, want)
 		}
+	}
+}
+
+func BenchmarkDetectAgentState(b *testing.B) {
+	rule := strings.Repeat("─", 200)
+	bodyLine := "│ func handleRequest(ctx context.Context, req *Request) (*Response, error) { return process(ctx, req) } // realistic 200-col terminal line padding here │\n"
+	body := strings.Repeat(bodyLine, 54)
+
+	cases := []struct {
+		name string
+		in   detectInput
+		want string
+	}{
+		{
+			name: "Idle",
+			in:   detectInput{Screen: body + "⏺ Done.\n\n" + rule + "\n❯ \n" + rule + "\n  ? for shortcuts\n"},
+			want: agentIdle,
+		},
+		{
+			name: "Working",
+			in:   detectInput{Screen: body + "✻ Pondering… (12s · ↓ 300 tokens)\n\n" + rule + "\n❯ \n" + rule + "\n  ⏵⏵ accept edits on · esc to interrupt\n"},
+			want: agentWorking,
+		},
+		{
+			name: "Waiting",
+			in:   detectInput{Screen: body + " Bash command\n   rm -rf build\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend · ctrl+e to explain\n"},
+			want: agentBlocked,
+		},
+	}
+
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			if got := detectAgentState("claude", tc.in); got.State != tc.want {
+				b.Fatalf("setup mismatch: got %q, want %q", got.State, tc.want)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				_ = detectAgentState("claude", tc.in)
+			}
+		})
 	}
 }

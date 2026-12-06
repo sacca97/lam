@@ -1,74 +1,40 @@
 package org.lam.app
 
-import android.content.Context
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.util.TypedValue
-import android.view.Gravity
-import android.view.View
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import lammobile.Client
 
 /** The connection shared by the screens. */
 object Conn {
     @Volatile var client: Client? = null
+        private set
     @Volatile var label: String = ""
+        private set
+
+    private val _connected = MutableStateFlow(false)
+    val connected: StateFlow<Boolean> = _connected.asStateFlow()
+
+    fun open(client: Client, label: String) {
+        close()
+        this.client = client
+        this.label = label
+        _connected.value = true
+    }
 
     fun close() {
         val c = client
         client = null
+        _connected.value = false
         Pool.closeAll()
         if (c != null) Thread { runCatching { c.close() } }.start()
     }
 }
 
-object Theme {
-    val bg = Color.parseColor("#111411")
-    val surface = Color.parseColor("#1b201b")
-    val text = Color.parseColor("#e6ebe6")
-    val dim = Color.parseColor("#8a948a")
-    val accent = Color.parseColor("#8cc88c")
-    val danger = Color.parseColor("#e07070")
+internal fun Client.sessionItems(): List<SessionItem> {
+    val l = sessions()
+    return (0 until l.len().toInt()).map {
+        val s = l.get(it.toLong())
+        SessionItem(s.name, s.folder, s.command, s.active, s.unread)
+    }
 }
-
-fun Context.dp(v: Int): Int =
-    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
-
-fun Context.label(text: String, sizeSp: Float = 15f, color: Int = Theme.text, bold: Boolean = false) =
-    TextView(this).apply {
-        this.text = text
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
-        setTextColor(color)
-        if (bold) setTypeface(typeface, Typeface.BOLD)
-    }
-
-fun Context.button(text: String, primary: Boolean = false, onClick: () -> Unit) =
-    Button(this).apply {
-        this.text = text
-        isAllCaps = false
-        setTextColor(if (primary) Theme.bg else Theme.text)
-        background = GradientDrawable().apply {
-            cornerRadius = dp(8).toFloat()
-            setColor(if (primary) Theme.accent else Theme.surface)
-        }
-        setOnClickListener { onClick() }
-    }
-
-fun Context.dot(color: Int, sizeDp: Int = 10): View =
-    View(this).apply {
-        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color) }
-        layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            marginEnd = dp(12)
-        }
-    }
-
-fun Context.screen(): LinearLayout =
-    LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setBackgroundColor(Theme.bg)
-        setPadding(dp(20), dp(20), dp(20), dp(20))
-    }

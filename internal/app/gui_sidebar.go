@@ -3,13 +3,11 @@
 package app
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 	"os"
 	"slices"
 	"strings"
-	"time"
 
 	"gioui.org/f32"
 	"gioui.org/font"
@@ -56,55 +54,6 @@ func providerName(s sessionInfo) string {
 	return kind
 }
 
-// statusOf is a session's state in words, its color, and how long it has
-// been in it ("" when unknown).
-func (g *guiApp) statusOf(s sessionInfo, now time.Time) (status string, col color.NRGBA, age string) {
-	g.mu.Lock()
-	since, ok := g.statusSince[s.Name]
-	g.mu.Unlock()
-	if ok {
-		d := now.Sub(since)
-		age = shortDuration(d)
-		if next := since.Add(nextAgeStep(d)); g.nextAge.IsZero() || next.Before(g.nextAge) {
-			g.nextAge = next // when this label changes, to redraw then and not before
-		}
-	}
-	switch st := s.Phase(); st {
-	case stateBlocked:
-		return "needs you", g.phaseColor(st), age
-	case stateUnread:
-		return "done", g.phaseColor(st), age
-	case stateWorking:
-		return "working", g.phaseColor(st), age
-	}
-	return "", g.th.TextFaint, age
-}
-
-// nextAgeStep is the age at which shortDuration's text changes after d.
-func nextAgeStep(d time.Duration) time.Duration {
-	switch {
-	case d < time.Minute:
-		return time.Minute
-	case d < time.Hour:
-		return (d/time.Minute + 1) * time.Minute
-	case d < 24*time.Hour:
-		return (d/time.Hour + 1) * time.Hour
-	}
-	return (d/(24*time.Hour) + 1) * 24 * time.Hour
-}
-
-func shortDuration(d time.Duration) string {
-	switch {
-	case d < time.Minute:
-		return "now"
-	case d < time.Hour:
-		return fmt.Sprintf("%dm", int(d.Minutes()))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh", int(d.Hours()))
-	}
-	return fmt.Sprintf("%dd", int(d.Hours()/24))
-}
-
 // hostLabel is this machine's name.
 func (g *guiApp) hostLabel() string {
 	if g.localHost == "" {
@@ -124,7 +73,6 @@ func moveArea(gtx layout.Context, r image.Rectangle) {
 }
 
 func (g *guiApp) layoutSidebar(gtx layout.Context) {
-	g.plusShown, g.plusNext = g.plusNext, "" // the machine whose + was shown last frame
 	size := gtx.Constraints.Max
 	paint.FillShape(gtx.Ops, g.th.Sidebar, clip.Rect{Max: size}.Op())
 	pad := gtx.Dp(g.th.Pad)
@@ -154,7 +102,6 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 	footer := gtx.Dp(44)
 	listArea := image.Rect(0, sr.Max.Y+gtx.Dp(8), size.X, size.Y-footer)
 	rows := g.cachedRows()
-	now := time.Now()
 	func() {
 		defer op.Offset(listArea.Min).Push(gtx.Ops).Pop()
 		lg := gtx
@@ -177,16 +124,12 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 				}
 			}
 		}
-		g.nextAge = time.Time{}
 		g.list.Layout(lg, len(rows)+1, func(gtx layout.Context, i int) layout.Dimensions {
 			if i == len(rows) {
 				return g.layoutAddMachine(gtx, pad)
 			}
-			return g.layoutRow(gtx, rows[i], pad, now)
+			return g.layoutRow(gtx, rows[i], pad)
 		})
-		if !g.nextAge.IsZero() {
-			gtx.Execute(op.InvalidateCmd{At: g.nextAge})
-		}
 	}()
 
 	g.layoutSideFooter(gtx, image.Rect(0, size.Y-footer, size.X, size.Y), pad)
@@ -227,18 +170,23 @@ func (g *guiApp) layoutSideFooter(gtx layout.Context, r image.Rectangle, pad int
 	}
 	clickArea(gtx, c, mr, func(gtx layout.Context) {
 		if c.Hovered() {
-			paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(image.Rectangle{Max: mr.Size()}, gtx.Dp(7)).Op(gtx.Ops))
+			paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(image.Rectangle{Max: mr.Size()}, gtx.Dp(g.th.ItemRadius)).Op(gtx.Ops))
 		}
 		pointer.CursorPointer.Add(gtx.Ops)
 	})
 	if c.Hovered() {
 		g.tooltip(gtx, mr, "Machines: connect, switch or disconnect  "+map[bool]string{true: "⌘O", false: "Ctrl+Shift+O"}[guiMac])
 	}
-	x := mr.Min.X + gtx.Dp(8)
-	drawIcon(gtx, ic, image.Pt(x+is/2, cy), is, g.th.TextDim)
-	x += is + gtx.Dp(10)
-	g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Normal, g.th.TextDim, label, lw+1)
-	drawIcon(gtx, icChevronDown, image.Pt(x+lw+gtx.Dp(8)+is/2, cy), is, g.th.TextFaint)
+	func() {
+		defer clip.Rect(mr).Push(gtx.Ops).Pop()
+		x := mr.Min.X + gtx.Dp(8)
+		drawIcon(gtx, ic, image.Pt(x+is/2, cy), is, g.th.TextDim)
+		x += is + gtx.Dp(10)
+		labelMax := max(0, mr.Max.X-x-is-gtx.Dp(16))
+		g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Normal, g.th.TextDim, label, labelMax)
+		cx := min(x+lw+gtx.Dp(8)+is/2, mr.Max.X-gtx.Dp(8)-is/2)
+		drawIcon(gtx, icChevronDown, image.Pt(cx, cy), is, g.th.TextFaint)
+	}()
 }
 
 // layoutRunBar is herdr's "Search or run": a bar that opens the command
@@ -249,19 +197,21 @@ func (g *guiApp) layoutRunBar(gtx layout.Context, r image.Rectangle) {
 		g.openPalette()
 	}
 	clickArea(gtx, c, r, func(gtx layout.Context) {
+		rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8))
 		bg := g.th.Surface
 		if c.Hovered() {
 			bg = g.th.Hover
 		}
-		paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8)).Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
 		pointer.CursorPointer.Add(gtx.Ops)
 	})
 	cy := (r.Min.Y + r.Max.Y) / 2
 	is := iconSizeSmall(gtx)
 	drawIcon(gtx, icSearch, image.Pt(r.Min.X+gtx.Dp(14), cy), is, g.th.TextDim)
-	keys := "Ctrl+Shift+P"
+	keys := "Ctrl+Shift+K"
 	if guiMac {
-		keys = "⇧⌘P"
+		keys = "⌘K"
 	}
 	kw := g.drawTextRightMid(gtx, image.Pt(r.Max.X-gtx.Dp(10), cy), g.th.TinySize, g.th.TextDim, keys)
 	x := r.Min.X + gtx.Dp(28)
@@ -330,10 +280,10 @@ func (g *guiApp) layoutSearch(gtx layout.Context, r image.Rectangle) {
 		pointer.CursorText.Add(gtx.Ops)
 	}).Pop()
 	h := r.Dy()
-	drawIcon(gtx, icSearch, image.Pt(gtx.Dp(16), h/2), iconSizeSmall(gtx), g.th.TextFaint)
-	tx := gtx.Dp(30)
+	drawIcon(gtx, icSearch, image.Pt(gtx.Dp(14), h/2), iconSizeSmall(gtx), g.th.TextFaint)
+	tx := gtx.Dp(28)
 	g.filterEd.sync(g.filter)
-	if g.fieldText(gtx, &g.filterEd, image.Rect(tx, 0, r.Dx()-gtx.Dp(28), h), h/2, g.th.TinySize, g.th.Text, "Search", focused) {
+	if g.fieldText(gtx, &g.filterEd, image.Rect(tx, 0, r.Dx()-gtx.Dp(28), h), h/2, g.th.SmallSize, g.th.Text, "Search", focused) {
 		g.focus = focusFilter
 	}
 	if g.filter != "" {
@@ -357,7 +307,7 @@ func (g *guiApp) ghostButtonTinted(gtx layout.Context, id string, r image.Rectan
 	hovered := c.Hovered()
 	fg := g.th.TextDim
 	clickArea(gtx, c, r, func(gtx layout.Context) {
-		rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(7))
+		rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(g.th.ItemRadius))
 		switch {
 		case hovered && hoverBg.A > 0:
 			paint.FillShape(gtx.Ops, hoverBg, rr.Op(gtx.Ops))
@@ -373,6 +323,9 @@ func (g *guiApp) ghostButtonTinted(gtx layout.Context, id string, r image.Rectan
 	})
 	if hovered {
 		fg = g.th.Text
+		if hoverBg == g.th.Danger {
+			fg = g.th.AccentText
+		}
 		if tip != "" {
 			g.tooltip(gtx, r, tip)
 		}
@@ -385,7 +338,8 @@ func (g *guiApp) ghostButtonTinted(gtx layout.Context, id string, r image.Rectan
 // everything else.
 func (g *guiApp) tooltip(gtx layout.Context, r image.Rectangle, text string) {
 	m := op.Record(gtx.Ops)
-	gl, w, _ := g.shape(gtx, g.th.TinySize, font.Medium, text, 1<<20)
+	maxW := max(gtx.Dp(80), gtx.Constraints.Max.X-gtx.Dp(16))
+	gl, w, _ := g.shape(gtx, g.th.TinySize, font.Medium, text, max(1, maxW-gtx.Dp(18)))
 	ph, pw := gtx.Dp(26), w+gtx.Dp(18)
 	x := (r.Min.X+r.Max.X)/2 - pw/2
 	if edge := gtx.Constraints.Max.X - gtx.Dp(4); x+pw > edge {
@@ -415,7 +369,7 @@ func (g *guiApp) tooltip(gtx layout.Context, r image.Rectangle, text string) {
 // little lower.
 const sidebarRowH = 32
 
-func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time) layout.Dimensions {
+func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int) layout.Dimensions {
 	switch {
 	case r.section:
 		return g.layoutSpacesRow(gtx, r, pad)
@@ -462,7 +416,7 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int, now time.Time)
 	menuOpen := g.menu != nil && g.menu.s.Name == s.Name
 	inner := image.Rect(pad/2, gtx.Dp(1), w-pad/2, h-gtx.Dp(1))
 	dims := click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		rr := clip.UniformRRect(inner, gtx.Dp(7))
+		rr := clip.UniformRRect(inner, gtx.Dp(g.th.ItemRadius))
 		switch {
 		case selected:
 			paint.FillShape(gtx.Ops, g.th.Selected, rr.Op(gtx.Ops))
@@ -610,7 +564,11 @@ func (g *guiApp) layoutMachineRow(gtx layout.Context, r guiRow, pad int) layout.
 			g.connectTo(r.host)
 		}
 	}
+	inner := image.Rect(pad/2, gtx.Dp(1), w-pad/2, h-gtx.Dp(1))
 	dims := c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		if c.Hovered() {
+			paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(inner, gtx.Dp(g.th.ItemRadius)).Op(gtx.Ops))
+		}
 		pointer.CursorPointer.Add(gtx.Ops)
 		return layout.Dimensions{Size: image.Pt(w, h)}
 	})
@@ -679,12 +637,22 @@ func (g *guiApp) machineMenu(gtx layout.Context, r guiRow, size image.Point) {
 			break
 		}
 		if pe, ok := ev.(pointer.Event); ok && pe.Buttons.Contain(pointer.ButtonSecondary) {
+			host := r.host
+			var items []menuItem
 			if r.connected {
-				g.connID++
-				g.switchBackend(nil)
-			} else {
-				g.forgetHost(r.host)
+				items = append(items, menuItem{"Disconnect", icX, true, func() {
+					g.connID++
+					g.switchBackend(nil)
+				}})
 			}
+			items = append(items, menuItem{"Forget", icStop, true, func() {
+				if r.connected {
+					g.connID++
+					g.switchBackend(nil)
+				}
+				g.forgetHost(host)
+			}})
+			g.openMenu(items)
 		}
 	}
 	pt := pointer.PassOp{}.Push(gtx.Ops)
@@ -724,7 +692,11 @@ func (g *guiApp) layoutAddMachine(gtx layout.Context, pad int) layout.Dimensions
 	if c.Clicked(gtx) {
 		g.openConnect()
 	}
+	inner := image.Rect(pad/2, gtx.Dp(1), w-pad/2, h-gtx.Dp(1))
 	dims := c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		if c.Hovered() {
+			paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(inner, gtx.Dp(g.th.ItemRadius)).Op(gtx.Ops))
+		}
 		pointer.CursorPointer.Add(gtx.Ops)
 		return layout.Dimensions{Size: image.Pt(w, h)}
 	})
@@ -744,6 +716,7 @@ func (g *guiApp) layoutAddMachine(gtx layout.Context, pad int) layout.Dimensions
 func (g *guiApp) forgetHost(host string) {
 	g.settings.GUIHosts = slices.DeleteFunc(slices.Clone(g.settings.GUIHosts), func(h string) bool { return h == host })
 	saveSettings(g.settings)
+	g.rowsVer.Add(1)
 }
 
 // drawTextCentered draws one line centred in r.
@@ -764,7 +737,15 @@ func (g *guiApp) fitPath(gtx layout.Context, dir, host string, room int) string 
 	if dir == "" {
 		return ""
 	}
-	full := shortenHomePath(dir, g.sourceFor(host))
+	src := g.sourceFor(host)
+	full := dir
+	if cached, ok := src.(interface{ CachedHomeDirectory() (string, bool) }); ok {
+		if home, ok := cached.CachedHomeDirectory(); ok && home != "" {
+			full = shortenHomeWithDir(dir, home)
+		}
+	} else {
+		full = shortenHomePath(dir, src)
+	}
 	parts := strings.Split(full, "/")
 	for drop := 0; ; drop++ {
 		text := full

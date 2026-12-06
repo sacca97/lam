@@ -52,10 +52,25 @@ func (g *guiApp) layoutEmptyMain(gtx layout.Context, r image.Rectangle) {
 	if guiMac {
 		mod = "⌘"
 	}
-	col := cx - gtx.Dp(150)
-	for _, h := range [][2]string{{mod + "N", "New session"}, {mod + "K", "Command palette"}, {mod + "O", "Connect to a host"}, {"F1", "All shortcuts"}} {
-		g.drawText(gtx, image.Pt(col, y), g.th.SmallSize, font.Medium, g.th.TextDim, h[0], gtx.Dp(130))
-		g.drawText(gtx, image.Pt(col+gtx.Dp(140), y), g.th.SmallSize, font.Normal, g.th.TextFaint, h[1], gtx.Dp(200))
-		y += gtx.Dp(24)
+	hints := [][2]string{
+		{mod + "N", "New session"},
+		{mod + "K", "Command palette"},
+		{mod + "O", "Connect to a host"},
+		{"F1", "All shortcuts"},
+	}
+	keysW, descW, colGap := gtx.Dp(130), gtx.Dp(160), gtx.Dp(12)
+	if guiMac {
+		keysW = gtx.Dp(64)
+	}
+	availW := max(0, r.Dx()-gtx.Dp(32))
+	totalW := min(keysW+colGap+descW, availW)
+	col := max(r.Min.X+gtx.Dp(16), cx-totalW/2)
+	descMaxW := max(0, totalW-keysW-colGap)
+	rowH := gtx.Dp(26)
+	for _, h := range hints {
+		cy := y + rowH/2
+		g.keyChips(gtx, col+keysW, cy, h[0], true)
+		g.drawTextMid(gtx, image.Pt(col+keysW+colGap, cy), g.th.SmallSize, font.Normal, g.th.TextFaint, h[1], descMaxW)
+		y += rowH
 	}
 }

@@ -21,9 +21,6 @@ type uiSettings struct {
 	Layouts           []*paneNode `json:"layouts,omitempty"`           // the split panes, by session name, in the window
 }
 
-// settingsCount is the number of rows in the settings box.
-const settingsCount = 1
-
 func settingsPath() string { return filepath.Join(stateDir(), "settings.json") }
 
 func defaultSettings() uiSettings {
@@ -52,9 +49,6 @@ func abs(n int) int {
 	}
 	return n
 }
-
-// Dragging the sidebar's edge can leave any width between these.
-const minSidebarWidth = 16
 
 // writeFileAtomic replaces path with data through a temporary file and a
 // rename, so a crash or a second lam writing at the same time never leaves a

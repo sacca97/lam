@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,9 +37,10 @@ type termView struct {
 	th *guiTheme
 	fb *fallbackFonts
 
-	font   *termFont
-	fontPx float64
-	fbGen  uint64
+	font       *termFont
+	sharedFont bool
+	fontPx     float64
+	fbGen      uint64
 
 	pane *embedded
 	rs   *gh.RenderState
@@ -47,16 +49,21 @@ type termView struct {
 	enc  *gh.KeyEncoder
 	kev  *gh.KeyEvent
 
-	cols, rows int
-	lines      []termLine
-	full       bool
-	colors     gh.RenderStateColors
-	cursor     gh.RenderStateCursor
-	scrollbar  gh.Scrollbar
-	modes      termModes
+	cols, rows  int
+	lines       []termLine
+	prevLines   []termLine
+	rowCacheKey termRenderKey
+	rowHashHead map[uint64]int
+	rowHashNext []int
+	full        bool
+	colors      gh.RenderStateColors
+	cursor      gh.RenderStateCursor
+	scrollbar   gh.Scrollbar
+	modes       termModes
 
 	// input
 	tag        bool // pointer and clipboard events
+	ptrFilters []event.Filter
 	scrollAcc  float32
 	lastScroll time.Time
 	sel        termSelection
@@ -81,12 +88,23 @@ type termView struct {
 	pending float32
 
 	legibleCache map[[3]color.NRGBA]color.NRGBA
+	styleReader  termStyleReader
 }
 
 type termModes struct {
 	mouse, buttonMouse, anyMouse  bool
 	altScreen, altScroll, cursorK bool
 	bracketed, focus              bool
+}
+
+type termRenderKey struct {
+	font   *termFont
+	fontPx float64
+	fbGen  uint64
+	cols   int
+	cellW  int
+	cellH  int
+	bg     color.NRGBA
 }
 
 // termLine is one screen row: its cells as last read, and the image they
@@ -97,6 +115,7 @@ type termLine struct {
 	cur   int
 	op    paint.ImageOp
 	cells []termCell
+	hash  uint64
 	valid bool
 }
 
@@ -225,15 +244,30 @@ func (v *termView) text(s string) {
 	_ = v.pane.writeInput([]byte(s))
 }
 
+// setFont switches the terminal font to a shared font owned by guiApp.
+func (v *termView) setFont(f *termFont) {
+	if v.font == f {
+		return
+	}
+	if v.font != nil && !v.sharedFont {
+		v.font.close()
+	}
+	v.font, v.sharedFont = f, true
+	if f != nil {
+		v.fontPx = f.px
+	}
+	v.full = true
+}
+
 // setFontPx switches the terminal font size; px is in device pixels.
 func (v *termView) setFontPx(px float64) {
 	if v.font != nil && v.fontPx == px {
 		return
 	}
-	if v.font != nil {
+	if v.font != nil && !v.sharedFont {
 		v.font.close()
 	}
-	v.font, v.fontPx = newTermFont(px, v.fb), px
+	v.font, v.sharedFont, v.fontPx = newTermFont(px, v.fb), false, px
 	v.full = true
 }
 
@@ -256,8 +290,13 @@ func (v *termView) update() {
 	if v.pane == nil || v.rs == nil {
 		return
 	}
+	var dirty gh.RenderStateDirty
 	v.withTerminal(func(t *gh.Terminal) {
 		_ = v.rs.Update(t)
+		dirty, _ = v.rs.Dirty()
+		if dirty == gh.RenderStateDirtyFalse && !v.full && v.rows > 0 {
+			return
+		}
 		v.scrollbar, _ = t.Scrollbar()
 		mode := func(m gh.Mode) bool { on, _ := t.Mode(m); return on }
 		v.modes = termModes{
@@ -272,7 +311,13 @@ func (v *termView) update() {
 		screen, _ := t.ActiveScreen()
 		v.modes.altScreen = screen == gh.ScreenAlternate
 	})
-	dirty, _ := v.rs.Dirty()
+	if g := v.fb.gen.Load(); g != v.fbGen {
+		v.fbGen, v.full = g, true
+		clear(v.font.glyphs) // missing glyphs may have a font now
+	}
+	if dirty == gh.RenderStateDirtyFalse && !v.full && v.rows > 0 && len(v.lines) == v.rows+1 {
+		return
+	}
 	if c, err := v.rs.Colors(); err == nil {
 		if c.Background != v.colors.Background || c.Foreground != v.colors.Foreground {
 			v.full = true
@@ -281,10 +326,6 @@ func (v *termView) update() {
 	}
 	if c, err := v.rs.Cursor(); err == nil {
 		v.cursor = *c
-	}
-	if g := v.fb.gen.Load(); g != v.fbGen {
-		v.fbGen, v.full = g, true
-		clear(v.font.glyphs) // missing glyphs may have a font now
 	}
 	cols, _ := v.rs.Cols()
 	rows, _ := v.rs.Rows()
@@ -302,6 +343,24 @@ func (v *termView) update() {
 	if err := v.rs.RowIterator(v.ri); err != nil {
 		return
 	}
+	key := v.renderKey()
+	canReuse := false
+	if v.full {
+		if key == v.rowCacheKey && len(v.lines) == v.rows+1 {
+			v.prepareRowReuse()
+			canReuse = true
+		} else {
+			v.rowCacheKey = key
+			for i := range v.prevLines {
+				v.prevLines[i].valid = false
+			}
+		}
+	} else if key != v.rowCacheKey {
+		v.rowCacheKey = key
+		for i := range v.prevLines {
+			v.prevLines[i].valid = false
+		}
+	}
 	v.lines[0].valid = false // the row above exists only while scrolled back
 	for v.ri.Next() {
 		vy, err := v.ri.ViewportY()
@@ -309,15 +368,110 @@ func (v *termView) update() {
 			continue
 		}
 		line := &v.lines[vy+1]
-		rowDirty, _ := v.ri.Dirty()
-		if v.full || rowDirty || !line.valid {
+		needDraw := v.full || !line.valid
+		if !needDraw {
+			needDraw, _ = v.ri.Dirty()
+		}
+		if needDraw {
 			v.readRow(line)
+			h := hashCells(line.cells)
+			if canReuse && v.reuseRow(line, h) {
+				_ = v.ri.SetDirty(false)
+				continue
+			}
+			line.hash = h
 			v.drawRow(line)
 			_ = v.ri.SetDirty(false)
 		}
 	}
 	_ = v.rs.SetDirty(gh.RenderStateDirtyFalse)
 	v.full = false
+}
+
+func (v *termView) renderKey() termRenderKey {
+	return termRenderKey{
+		font:   v.font,
+		fontPx: v.fontPx,
+		fbGen:  v.fbGen,
+		cols:   v.cols,
+		cellW:  v.font.cellW,
+		cellH:  v.font.cellH,
+		bg:     rgbOf(v.colors.Background),
+	}
+}
+
+func (v *termView) prepareRowReuse() {
+	if len(v.prevLines) != len(v.lines) {
+		v.prevLines = make([]termLine, len(v.lines))
+	}
+	v.lines, v.prevLines = v.prevLines, v.lines
+	for i := range v.lines {
+		v.lines[i].valid = false
+	}
+	if v.rowHashHead == nil {
+		v.rowHashHead = make(map[uint64]int, len(v.prevLines))
+	} else {
+		clear(v.rowHashHead)
+	}
+	if cap(v.rowHashNext) < len(v.prevLines) {
+		v.rowHashNext = make([]int, len(v.prevLines))
+	} else {
+		v.rowHashNext = v.rowHashNext[:len(v.prevLines)]
+	}
+	for i := range v.prevLines {
+		if !v.prevLines[i].valid {
+			continue
+		}
+		h := v.prevLines[i].hash
+		v.rowHashNext[i] = v.rowHashHead[h]
+		v.rowHashHead[h] = i + 1
+	}
+}
+
+func (v *termView) reuseRow(line *termLine, h uint64) bool {
+	for cur := v.rowHashHead[h]; cur != 0; cur = v.rowHashNext[cur-1] {
+		prev := &v.prevLines[cur-1]
+		if prev.valid && slices.Equal(prev.cells, line.cells) {
+			prev.valid = false
+			line.buf, prev.buf = prev.buf, line.buf
+			line.cur = prev.cur
+			line.op = prev.op
+			line.hash = h
+			line.valid = true
+			return true
+		}
+	}
+	return false
+}
+
+func hashCells(cells []termCell) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	for _, c := range cells {
+		for i := 0; i < len(c.text); i++ {
+			h ^= uint64(c.text[i])
+			h *= prime64
+		}
+		h ^= uint64(c.style) | uint64(c.span)<<8 | uint64(c.ul)<<16
+		if c.skip {
+			h ^= 1 << 24
+		}
+		if c.strike {
+			h ^= 1 << 25
+		}
+		h *= prime64
+		h ^= uint64(c.fg.R) | uint64(c.fg.G)<<8 | uint64(c.fg.B)<<16 | uint64(c.fg.A)<<24 |
+			uint64(c.bg.R)<<32 | uint64(c.bg.G)<<40 | uint64(c.bg.B)<<48 | uint64(c.bg.A)<<56
+		h *= prime64
+		if c.ul != gh.UnderlineNone {
+			h ^= uint64(c.ulColor.R) | uint64(c.ulColor.G)<<8 | uint64(c.ulColor.B)<<16 | uint64(c.ulColor.A)<<24
+			h *= prime64
+		}
+	}
+	return h
 }
 
 func rgbOf(c gh.ColorRGB) color.NRGBA { return color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255} }
@@ -377,15 +531,7 @@ func (v *termView) readRow(line *termLine) {
 			}
 			c.strike = st.Strikethrough
 			if st.Underline {
-				c.ulColor = c.fg
-				if s, err := v.rc.Style(); err == nil && s != nil {
-					c.ul = s.Underline()
-					if uc := s.UnderlineColor(); uc.Tag == gh.StyleColorRGB {
-						c.ulColor = rgbOf(uc.RGB)
-					} else if uc.Tag == gh.StyleColorPalette {
-						c.ulColor = rgbOf(v.colors.Palette[uc.Palette])
-					}
-				}
+				c.ul, c.ulColor = v.styleReader.readUnderline(v.rc, c.fg, &v.colors.Palette)
 			}
 		}
 		if c.text != "" && c.fg != c.bg { // the same colour is hidden on purpose
@@ -770,16 +916,18 @@ func (v *termView) handlePointer(gtx layout.Context, size image.Point) {
 	if v.pane == nil || v.font == nil {
 		return
 	}
-	filters := []event.Filter{
-		pointer.Filter{
-			Target:  &v.tag,
-			Kinds:   pointer.Press | pointer.Release | pointer.Drag | pointer.Move | pointer.Scroll | pointer.Leave | pointer.Cancel,
-			ScrollY: pointer.ScrollRange{Min: -1 << 20, Max: 1 << 20},
-		},
-		transfer.TargetFilter{Target: &v.tag, Type: "application/text"},
+	if v.ptrFilters == nil {
+		v.ptrFilters = []event.Filter{
+			pointer.Filter{
+				Target:  &v.tag,
+				Kinds:   pointer.Press | pointer.Release | pointer.Drag | pointer.Move | pointer.Scroll | pointer.Leave | pointer.Cancel,
+				ScrollY: pointer.ScrollRange{Min: -1 << 20, Max: 1 << 20},
+			},
+			transfer.TargetFilter{Target: &v.tag, Type: "application/text"},
+		}
 	}
 	for {
-		ev, ok := gtx.Event(filters...)
+		ev, ok := gtx.Event(v.ptrFilters...)
 		if !ok {
 			return
 		}
@@ -964,7 +1112,7 @@ func (v *termView) scrollPixels(d float32) {
 	v.withTerminal(func(t *gh.Terminal) {
 		sb, err := t.Scrollbar()
 		if err != nil || sb.Total <= sb.Len {
-			v.sub = 0
+			v.sub, v.pending = 0, 0
 			return
 		}
 		limit := float32(sb.Total-sb.Len) * ch
@@ -978,10 +1126,10 @@ func (v *termView) scrollPixels(d float32) {
 		if v.sub < 0.01 {
 			v.sub = 0
 		}
+		if v.sub == 0 && d > 0 && uint64(row)+sb.Len >= sb.Total {
+			v.pending = 0 // reached the bottom
+		}
 	})
-	if v.sub == 0 && d > 0 && v.scrollbar.Offset+v.scrollbar.Len >= v.scrollbar.Total {
-		v.pending = 0 // reached the bottom
-	}
 }
 
 // scrollPage moves the view a screen up (-1) or down (1), keeping a line.

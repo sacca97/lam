@@ -41,7 +41,7 @@ func TestSessionShowsTheAgentInFront(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := nativeBackend{}
-	if err := b.Create("lam-fg", dir, "sleep 0.5; "+agent+"; sleep 30"); err != nil {
+	if err := b.Create("lam-fg", dir, "sleep 0.1; "+agent+"; sleep 30"); err != nil {
 		t.Fatal(err)
 	}
 	defer killAndWait(t, b, "lam-fg")

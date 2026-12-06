@@ -132,7 +132,7 @@ func nextTheme(name string, step int) string {
 func (t *guiTheme) applyLight() {
 	t.Dark = false
 	t.Scrim, t.Shadow = color.NRGBA{A: 90}, 0.3
-	t.Bg, t.Sidebar, t.Surface = rgb(0xffffff), rgb(0xf3f4f6), rgb(0xffffff)
+	t.Bg, t.Sidebar, t.Surface = rgb(0xffffff), rgb(0xf3f4f6), rgb(0xf4f5f7)
 	t.Selected, t.Hover = rgb(0xe3e6ea), rgb(0xebedf0)
 	t.Divider, t.Border = rgb(0xe1e3e7), rgb(0xcdd1d7)
 	t.Text, t.TextDim, t.TextFaint = rgb(0x1c1e22), rgb(0x4d525a), rgb(0x80858e)
@@ -156,7 +156,7 @@ func darkGUITheme() guiTheme {
 		Sidebar:    rgb(0x121316),
 		Surface:    rgb(0x1a1c20),
 		Selected:   rgb(0x23262b),
-		Hover:      rgb(0x1b1d21),
+		Hover:      rgb(0x262930),
 		Divider:    rgb(0x1e2024),
 		Border:     rgb(0x2b2e34),
 		Text:       rgb(0xe7e8eb),
@@ -182,7 +182,7 @@ func darkGUITheme() guiTheme {
 		HeaderH:    46,
 		Pad:        12,
 		TermPad:    14,
-		TitleSize:  16,
+		TitleSize:  18,
 		UISize:     16,
 		SmallSize:  14,
 		TinySize:   13,

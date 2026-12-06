@@ -42,3 +42,10 @@ private val Light = lightColorScheme(
 fun LamTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light, content = content)
 }
+
+/** Terminal emulator palette matching the dark theme. */
+internal object TerminalPalette {
+    const val bg = 0xFF111411.toInt()
+    const val text = 0xFFE6EBE6.toInt()
+    const val accent = 0xFF8CC88C.toInt()
+}

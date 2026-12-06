@@ -35,13 +35,7 @@ class SessionsViewModel : ViewModel() {
         loading = true
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val l = client.sessions()
-                    (0 until l.len().toInt()).map {
-                        val s = l.get(it.toLong())
-                        SessionItem(s.name, s.folder, s.command, s.active, s.unread)
-                    }
-                }
+                runCatching { client.sessionItems() }
             }
             loading = false
             result.onSuccess { list ->

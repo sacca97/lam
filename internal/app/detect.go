@@ -156,24 +156,34 @@ func (g *detectGate) compile() error {
 	return nil
 }
 
+type cachedRegion struct {
+	text     string
+	lower    string
+	lines    []string
+	hasLines bool
+}
+
 // matches is herdr's compiled_gate_matches: every needle, every regex, a line
 // for every line regex, every gate of all, one of any, none of not.
-func (g *detectGate) matches(text, lower string) bool {
+func (g *detectGate) matches(r *cachedRegion) bool {
 	for _, needle := range g.Contains {
-		if !strings.Contains(lower, needle) {
+		if !strings.Contains(r.lower, needle) {
 			return false
 		}
 	}
 	for _, re := range g.regex {
-		if !re.MatchString(text) {
+		if !re.MatchString(r.text) {
 			return false
 		}
 	}
 	if len(g.lineRegex) > 0 {
-		lines := detectLines(text)
+		if !r.hasLines {
+			r.lines = detectLines(r.text)
+			r.hasLines = true
+		}
 		for _, re := range g.lineRegex {
 			found := false
-			for _, line := range lines {
+			for _, line := range r.lines {
 				if re.MatchString(line) {
 					found = true
 					break
@@ -185,14 +195,14 @@ func (g *detectGate) matches(text, lower string) bool {
 		}
 	}
 	for i := range g.All {
-		if !g.All[i].matches(text, lower) {
+		if !g.All[i].matches(r) {
 			return false
 		}
 	}
 	if len(g.Any) > 0 {
 		found := false
 		for i := range g.Any {
-			if g.Any[i].matches(text, lower) {
+			if g.Any[i].matches(r) {
 				found = true
 				break
 			}
@@ -202,7 +212,7 @@ func (g *detectGate) matches(text, lower string) bool {
 		}
 	}
 	for i := range g.Not {
-		if g.Not[i].matches(text, lower) {
+		if g.Not[i].matches(r) {
 			return false
 		}
 	}
@@ -217,14 +227,21 @@ func detectAgentState(agent string, in detectInput) agentDetection {
 	if err != nil || !ok {
 		return agentDetection{}
 	}
+	screenLines, screenOffsets := detectLineOffsets(in.Screen)
+	regions := make(map[string]*cachedRegion)
 	var best *detectRule
 	for i := range rules {
 		r := &rules[i]
 		if best != nil && best.Priority >= r.Priority {
 			continue // herdr keeps the first of equal priorities
 		}
-		text := detectRegion(in, r.Region)
-		if r.matches(text, strings.ToLower(text)) {
+		reg, ok := regions[r.Region]
+		if !ok {
+			text := detectRegionWithLines(in, r.Region, screenLines, screenOffsets)
+			reg = &cachedRegion{text: text, lower: strings.ToLower(text)}
+			regions[r.Region] = reg
+		}
+		if r.matches(reg) {
 			best = r
 		}
 	}
@@ -259,22 +276,59 @@ func detectLines(text string) []string {
 	return lines
 }
 
-// fromLine is text from the start of line i.
-func fromLine(text string, lines []string, i int) string {
-	off := 0
-	for _, l := range lines[:min(i, len(lines))] {
-		off += len(l) + 1
+// detectLineOffsets splits text into lines like detectLines and records each
+// line's starting byte offset in text.
+func detectLineOffsets(text string) ([]string, []int) {
+	if text == "" {
+		return nil, nil
 	}
-	return text[min(off, len(text)):]
+	s := strings.TrimSuffix(text, "\n")
+	n := strings.Count(s, "\n") + 1
+	lines := make([]string, 0, n)
+	offsets := make([]int, 0, n)
+	off := 0
+	for {
+		offsets = append(offsets, off)
+		if idx := strings.IndexByte(s[off:], '\n'); idx >= 0 {
+			lines = append(lines, strings.TrimSuffix(s[off:off+idx], "\r"))
+			off += idx + 1
+		} else {
+			lines = append(lines, strings.TrimSuffix(s[off:], "\r"))
+			break
+		}
+	}
+	return lines, offsets
 }
 
-// untilLine is text up to the start of line i.
-func untilLine(text string, lines []string, i int) string {
-	return text[:len(text)-len(fromLine(text, lines, i))]
+// fromLineOffset is text from the start of line i.
+func fromLineOffset(text string, offsets []int, i int) string {
+	if i <= 0 {
+		return text
+	}
+	if i >= len(offsets) {
+		return ""
+	}
+	return text[offsets[i]:]
+}
+
+// untilLineOffset is text up to the start of line i.
+func untilLineOffset(text string, offsets []int, i int) string {
+	if i <= 0 {
+		return ""
+	}
+	if i >= len(offsets) {
+		return text
+	}
+	return text[:offsets[i]]
 }
 
 // detectRegion is the part of the input a rule looks at.
 func detectRegion(in detectInput, spec string) string {
+	lines, offsets := detectLineOffsets(in.Screen)
+	return detectRegionWithLines(in, spec, lines, offsets)
+}
+
+func detectRegionWithLines(in detectInput, spec string, lines []string, offsets []int) string {
 	spec = strings.TrimSpace(spec)
 	switch spec {
 	case "osc_title":
@@ -283,20 +337,19 @@ func detectRegion(in detectInput, spec string) string {
 		return in.Progress
 	}
 	text := in.Screen
-	lines := detectLines(text)
 	switch spec {
 	case "whole_recent":
 		return text
 	case "after_last_prompt_marker":
 		for i := len(lines) - 1; i >= 0; i-- {
 			if codexPromptLine(lines[i]) {
-				return fromLine(text, lines, i+1)
+				return fromLineOffset(text, offsets, i+1)
 			}
 		}
 		return text
 	case "before_current_prompt_marker":
 		if i := currentCodexPrompt(lines); i >= 0 {
-			return untilLine(text, lines, i)
+			return untilLineOffset(text, offsets, i)
 		}
 		return text
 	case "whole_recent_without_current_prompt_marker":
@@ -311,7 +364,7 @@ func detectRegion(in detectInput, spec string) string {
 				if spec == "current_prompt_block_marker" {
 					return lines[i]
 				}
-				return fromLine(text, lines, i)
+				return fromLineOffset(text, offsets, i)
 			}
 		}
 		return ""
@@ -327,11 +380,11 @@ func detectRegion(in detectInput, spec string) string {
 				break
 			}
 		}
-		return strings.TrimPrefix(untilLine(text, lines, end), untilLine(text, lines, top+1))
+		return strings.TrimPrefix(untilLineOffset(text, offsets, end), untilLineOffset(text, offsets, top+1))
 	case "above_prompt_box", "last_non_empty_above_prompt_box":
 		above := text
 		if top := promptBoxTop(lines); top >= 0 {
-			above = untilLine(text, lines, top)
+			above = untilLineOffset(text, offsets, top)
 		}
 		if spec == "above_prompt_box" {
 			return above
@@ -346,13 +399,13 @@ func detectRegion(in detectInput, spec string) string {
 	case "after_last_horizontal_rule":
 		for i := len(lines) - 1; i >= 0; i-- {
 			if isHorizontalRule(lines[i]) {
-				return fromLine(text, lines, i+1)
+				return fromLineOffset(text, offsets, i+1)
 			}
 		}
 		return text
 	}
 	if n, ok := regionCount(spec, "bottom_lines"); ok {
-		return fromLine(text, lines, max(0, len(lines)-n))
+		return fromLineOffset(text, offsets, max(0, len(lines)-n))
 	}
 	if n, ok := regionCount(spec, "bottom_non_empty_lines"); ok {
 		start, seen := -1, 0
@@ -364,7 +417,7 @@ func detectRegion(in detectInput, spec string) string {
 		if start < 0 {
 			return ""
 		}
-		return fromLine(text, lines, start)
+		return fromLineOffset(text, offsets, start)
 	}
 	if n, ok := regionCount(spec, "top_non_empty_lines"); ok && n > 0 {
 		end, seen := -1, 0
@@ -376,7 +429,7 @@ func detectRegion(in detectInput, spec string) string {
 		if end < 0 {
 			return ""
 		}
-		return untilLine(text, lines, end+1)
+		return untilLineOffset(text, offsets, end+1)
 	}
 	return ""
 }

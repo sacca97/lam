@@ -44,9 +44,11 @@ type keepAwake struct {
 	mu       sync.Mutex
 	cmd      *exec.Cmd
 	starting bool // a helper is being started; Touch must not start another
+	gen      uint64
 	timer    *time.Timer
 	last     time.Time // the last Touch that was not skipped
 	grace    time.Duration
+	throttle time.Duration
 	off      bool // LAM_KEEP_AWAKE=0, read once
 	command  func(pid int) *exec.Cmd
 	// still, when set, is asked at the end of each grace period whether the
@@ -55,7 +57,7 @@ type keepAwake struct {
 }
 
 func newKeepAwake() *keepAwake {
-	return &keepAwake{grace: keepAwakeGrace, off: os.Getenv("LAM_KEEP_AWAKE") == "0", command: keepAwakeCommand}
+	return &keepAwake{grace: keepAwakeGrace, throttle: time.Second, off: os.Getenv("LAM_KEEP_AWAKE") == "0", command: keepAwakeCommand}
 }
 
 // Touch records activity. Repeated calls within a second cost one comparison,
@@ -68,13 +70,18 @@ func (k *keepAwake) Touch() {
 	now := time.Now()
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if now.Sub(k.last) < time.Second {
+	throttle := k.throttle
+	if throttle == 0 {
+		throttle = time.Second
+	}
+	if now.Sub(k.last) < throttle {
 		return
 	}
 	k.last = now
 	if k.cmd == nil && !k.starting {
 		k.starting = true
-		go k.start()
+		gen := k.gen
+		go k.start(gen)
 	}
 	if k.timer == nil {
 		k.timer = time.AfterFunc(k.grace, k.expire)
@@ -84,7 +91,7 @@ func (k *keepAwake) Touch() {
 }
 
 // start launches the helper that holds the assertion.
-func (k *keepAwake) start() {
+func (k *keepAwake) start(gen uint64) {
 	cmd := k.command(os.Getpid())
 	if cmd != nil {
 		// Its own process group, so Release ends the helper and whatever it ran.
@@ -97,6 +104,12 @@ func (k *keepAwake) start() {
 	k.starting = false
 	if cmd == nil {
 		k.mu.Unlock()
+		return
+	}
+	if k.gen != gen {
+		k.mu.Unlock()
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Wait()
 		return
 	}
 	k.cmd = cmd
@@ -167,6 +180,7 @@ func (k *keepAwake) Release() {
 }
 
 func (k *keepAwake) releaseLocked() {
+	k.gen++
 	if k.cmd != nil {
 		_ = syscall.Kill(-k.cmd.Process.Pid, syscall.SIGKILL)
 		k.cmd = nil

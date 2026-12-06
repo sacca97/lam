@@ -9,6 +9,7 @@ import (
 )
 
 func TestClassifyActivity(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	recent := now.Add(-2 * time.Second)
 	stale := now.Add(-time.Minute)
@@ -36,6 +37,7 @@ func TestClassifyActivity(t *testing.T) {
 }
 
 func TestOutputMeterSlidesOffOldBytes(t *testing.T) {
+	t.Parallel()
 	var m outputMeter
 	t0 := time.Unix(1000, 0)
 	m.add(300, t0)
@@ -51,6 +53,7 @@ func TestOutputMeterSlidesOffOldBytes(t *testing.T) {
 }
 
 func TestCPUSamplerSeesBusyAndIdleProcesses(t *testing.T) {
+	t.Parallel()
 	if _, err := os.Stat("/proc/self/stat"); err != nil {
 		t.Skip("no /proc")
 	}
@@ -70,12 +73,12 @@ func TestCPUSamplerSeesBusyAndIdleProcesses(t *testing.T) {
 	now := time.Now()
 	busy.Busy(now)
 	idle.Busy(now)
-	time.Sleep(900 * time.Millisecond)
-	later := now.Add(activityCPUInterval + time.Second) // the sampler's own clock
+	time.Sleep(400 * time.Millisecond)
+	later := now.Add(activityCPUInterval) // the sampler's own clock
 	busy.Busy(later)
 	idle.Busy(later)
-	time.Sleep(900 * time.Millisecond)
-	later = later.Add(activityCPUInterval + time.Second)
+	time.Sleep(400 * time.Millisecond)
+	later = later.Add(activityCPUInterval)
 	if !busy.Busy(later) { // two busy samples in a row
 		t.Error("a spinning process was not seen as busy")
 	}
@@ -85,8 +88,8 @@ func TestCPUSamplerSeesBusyAndIdleProcesses(t *testing.T) {
 }
 
 func TestKeepAwakeStillAsksWhetherToContinue(t *testing.T) {
-	stubKeepAwake(t)
-	k := newKeepAwake()
+	t.Parallel()
+	k, _ := newStubKeepAwake()
 	k.grace = 60 * time.Millisecond
 	var working atomic.Bool
 	working.Store(true)
@@ -105,6 +108,7 @@ func TestKeepAwakeStillAsksWhetherToContinue(t *testing.T) {
 }
 
 func TestCPUSamplerDoesNotAverageOverALongGap(t *testing.T) {
+	t.Parallel()
 	if _, err := os.Stat("/proc/self/stat"); err != nil {
 		t.Skip("no /proc")
 	}
@@ -116,17 +120,17 @@ func TestCPUSamplerDoesNotAverageOverALongGap(t *testing.T) {
 	s := &cpuSampler{pid: spin.Process.Pid}
 	now := time.Now()
 	s.Busy(now)
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
 	// Five minutes later the old sample is worthless: start over rather than
 	// dividing a few CPU seconds by the whole gap.
 	if s.Busy(now.Add(5 * time.Minute)) {
 		t.Error("answered from an average over the gap")
 	}
-	time.Sleep(900 * time.Millisecond)
-	at := now.Add(5*time.Minute + activityCPUInterval + time.Second)
+	time.Sleep(400 * time.Millisecond)
+	at := now.Add(5*time.Minute + activityCPUInterval)
 	s.Busy(at)
-	time.Sleep(900 * time.Millisecond)
-	if !s.Busy(at.Add(activityCPUInterval + time.Second)) {
+	time.Sleep(400 * time.Millisecond)
+	if !s.Busy(at.Add(activityCPUInterval)) {
 		t.Error("the spinning process was not seen after the fresh baseline")
 	}
 }

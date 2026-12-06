@@ -9,12 +9,13 @@ package app
 // its own sessions back the same way, so a failed upgrade loses nothing.
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"os"
-	"strings"
+	"sync"
 	"time"
 
 	gh "go.mitchellh.com/libghostty"
@@ -74,6 +75,12 @@ func (s *lamServer) handOff(conn *net.UnixConn) {
 	}
 	s.handing = true
 	s.checkIdleLocked()
+	for s.starting > 0 {
+		if s.startCond == nil {
+			s.startCond = sync.NewCond(&s.mu)
+		}
+		s.startCond.Wait()
+	}
 	list := make([]*hostSession, 0, len(s.sessions))
 	for h := range s.sessions {
 		list = append(list, h)
@@ -217,6 +224,10 @@ func (h *hostSession) stop() error {
 	}
 
 	h.mu.Lock()
+	if h.floodTimer != nil {
+		h.floodTimer.Stop()
+		h.floodTimer = nil
+	}
 	clients := make([]*hostClient, 0, len(h.clients))
 	for cl := range h.clients {
 		clients = append(clients, cl)
@@ -248,8 +259,11 @@ func (h *hostSession) stop() error {
 		h.inMu.Lock()
 		busy := h.inWake
 		h.inMu.Unlock()
-		if !busy || time.Now().After(deadline) {
+		if !busy {
 			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("input writer did not stop")
 		}
 	}
 }
@@ -285,7 +299,7 @@ func (h *hostSession) collect(fds *[]int) (handoffSession, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	hs.Cols, hs.Rows = h.cols, h.rows
-	hs.Screen = h.dumpLocked()
+	hs.Screen = string(h.dumpLocked())
 	for cl := range h.clients {
 		if !cl.handable() {
 			continue
@@ -320,9 +334,10 @@ func (c *hostClient) handable() bool {
 func (h *hostSession) takeFrozenInput() []byte {
 	h.inMu.Lock()
 	defer h.inMu.Unlock()
-	data := h.inBuf
-	h.inBuf = nil
-	return data
+	if len(h.inBuf) == 0 {
+		return nil
+	}
+	return append([]byte(nil), h.inBuf...)
 }
 
 // releaseFrozen lets go of a frozen session's descriptors once another
@@ -344,43 +359,38 @@ func (h *hostSession) releaseFrozen() {
 
 // dumpLocked renders the scrollback and the screen as VT output that, written
 // to a new emulator of the same size, rebuilds them. h.mu must be held.
-func (h *hostSession) dumpLocked() string {
+func (h *hostSession) dumpLocked() []byte {
 	if h.termClosed {
-		return ""
+		return nil
 	}
-	f, err := gh.NewFormatter(h.term,
-		gh.WithFormatterFormat(gh.FormatterFormatVT),
-		gh.WithFormatterTrim(false),
-		gh.WithFormatterExtraModes(true),
-		gh.WithFormatterExtraCursor(true),
-		gh.WithFormatterExtraStyle(true),
-		gh.WithFormatterExtraScrollingRegion(true),
-		gh.WithFormatterExtraTabstops(true),
-		gh.WithFormatterExtraCharsets(true))
+	f, err := gh.NewFormatter(h.term, hostVTFormatterOpts...)
 	if err != nil {
-		return ""
+		return nil
 	}
 	defer f.Close()
 	s, err := f.FormatString()
 	if err != nil {
-		return ""
+		return nil
 	}
-	var b strings.Builder
+	var b bytes.Buffer
 	b.WriteString(s)
 	if visible, err := h.term.CursorVisible(); err == nil && !visible {
 		b.WriteString("\x1b[?25l")
 	}
-	return b.String()
+	return b.Bytes()
 }
 
 // historySnapshotLocked is the first frame for a client whose emulator
 // starts empty: what a snapshot resets, then the scrollback and the screen.
-func (h *hostSession) historySnapshotLocked() string {
+func (h *hostSession) historySnapshotLocked() []byte {
 	dump := h.dumpLocked()
-	if dump == "" {
+	if len(dump) == 0 {
 		return h.snapshotLocked()
 	}
-	return "\x1b[0m\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[H\x1b[2J" + dump
+	out := make([]byte, len(hostSnapshotReset)+len(dump))
+	copy(out, hostSnapshotReset)
+	copy(out[len(hostSnapshotReset):], dump)
+	return out
 }
 
 // --- The new server ---

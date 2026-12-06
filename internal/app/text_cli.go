@@ -28,11 +28,11 @@ type lsEntry struct {
 	Notice   string `json:"notice,omitempty"` // the last desktop notification it sent
 }
 
-func lsCmd(args []string) error {
+func runSessionListCmd(name string, args []string, write func(io.Writer, []sessionInfo, bool) error) error {
 	asJSON := false
 	for _, a := range args {
 		if a != "--json" {
-			return fmt.Errorf("usage: lam ls [--json]")
+			return fmt.Errorf("usage: lam %s [--json]", name)
 		}
 		asJSON = true
 	}
@@ -40,8 +40,10 @@ func lsCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	return writeLs(os.Stdout, sessions, asJSON)
+	return write(os.Stdout, sessions, asJSON)
 }
+
+func lsCmd(args []string) error { return runSessionListCmd("ls", args, writeLs) }
 
 func writeLs(w io.Writer, sessions []sessionInfo, asJSON bool) error {
 	if asJSON {
@@ -57,25 +59,13 @@ func writeLs(w io.Writer, sessions []sessionInfo, asJSON bool) error {
 	return nil
 }
 
-func psCmd(args []string) error {
-	asJSON := false
-	for _, a := range args {
-		if a != "--json" {
-			return fmt.Errorf("usage: lam ps [--json]")
-		}
-		asJSON = true
-	}
-	sessions, err := listSessionsWithError()
-	if err != nil {
-		return err
-	}
-	return writePs(os.Stdout, sessions, asJSON)
-}
+func psCmd(args []string) error { return runSessionListCmd("ps", args, writePs) }
 
 func writePs(w io.Writer, sessions []sessionInfo, asJSON bool) error {
 	if asJSON {
 		return writeLs(w, sessions, true)
 	}
+	home, _ := os.UserHomeDir()
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tSTATE\tPID\tAGE\tCWD")
 	for _, s := range sessions {
@@ -94,7 +84,7 @@ func writePs(w io.Writer, sessions []sessionInfo, asJSON bool) error {
 		if pid == "" || pid == "0" {
 			pid = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", name, state, pid, sessionAge(s.Created), psCWD(s))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", name, state, pid, sessionAge(s.Created), psCWDWithHome(s, home))
 	}
 	return tw.Flush()
 }
@@ -118,21 +108,18 @@ func sessionAge(t time.Time) string {
 // psCWD prefers the session's live working directory where /proc allows it,
 // else the directory it started in, with $HOME shortened to ~.
 func psCWD(s sessionInfo) string {
+	home, _ := os.UserHomeDir()
+	return psCWDWithHome(s, home)
+}
+
+func psCWDWithHome(s sessionInfo, home string) string {
 	dir := s.CWD
 	if pid, err := strconv.Atoi(s.PanePID); err == nil && pid > 0 {
 		if live := processWorkingDirectory(pid); live != "" {
 			dir = live
 		}
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" && home != "/" {
-		if dir == home {
-			return "~"
-		}
-		if rest, ok := strings.CutPrefix(dir, home+"/"); ok {
-			return "~/" + rest
-		}
-	}
-	return dir
+	return shortenHomeWithDir(dir, home)
 }
 
 func sameSessionDir(a, b string) bool {

@@ -57,7 +57,6 @@ dependencies {
     implementation(files("libs/lammobile.aar"))
     // Termux terminal emulator and view (Apache-2.0).
     implementation("com.github.termux.termux-app:terminal-view:v0.118.3")
-    implementation("androidx.drawerlayout:drawerlayout:1.2.0")
 
     val composeBom = platform("androidx.compose:compose-bom:2025.06.00")
     implementation(composeBom)

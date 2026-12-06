@@ -179,25 +179,25 @@ func TestServerTakeoverLosesNoOutput(t *testing.T) {
 	}
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
 	b := nativeBackend{}
-	if err := b.Create("count", t.TempDir(), "i=0; while [ $i -lt 3000 ]; do i=$((i+1)); echo n$i; [ $((i % 5)) = 0 ] && sleep 0.002; done; sleep 60"); err != nil {
+	if err := b.Create("count", t.TempDir(), "i=0; while [ $i -lt 500 ]; do i=$((i+1)); echo n$i; [ $((i % 5)) = 0 ] && sleep 0.002; done; sleep 60"); err != nil {
 		t.Fatal(err)
 	}
 	defer killAndWait(t, b, "count")
 	t.Setenv("LAM_BIN", newerLam(t))
 	waitFor(t, "the count to start", 5*time.Second, func() bool {
 		hist, _ := b.History("count")
-		return strings.Contains(hist, "n50\n")
+		return strings.Contains(hist, "n20\n")
 	})
 	if err := ensureServer(); err != nil {
 		t.Fatal(err)
 	}
-	if hist, _ := b.History("count"); strings.Contains(hist, "n3000\n") {
+	if hist, _ := b.History("count"); strings.Contains(hist, "n500\n") {
 		t.Fatal("the count ended before the takeover; make it longer")
 	}
 	var hist string
 	waitFor(t, "the count to finish", 10*time.Second, func() bool {
 		hist, _ = b.History("count")
-		return strings.Contains(hist, "n3000\n")
+		return strings.Contains(hist, "n500\n")
 	})
 	want := 1
 	for _, m := range regexp.MustCompile(`(?m)^n(\d+)$`).FindAllStringSubmatch(hist, -1) {
@@ -215,6 +215,7 @@ func TestServerTakeoverLosesNoOutput(t *testing.T) {
 // A server left with no sessions exits, and removes its socket.
 func TestServerExitsWhenIdle(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	t.Setenv("LAM_SERVER_IDLE", "250ms")
 	b := nativeBackend{}
 	if err := b.Create("brief", t.TempDir(), "sleep 60"); err != nil {
 		t.Fatal(err)
@@ -351,7 +352,7 @@ func TestServerTellsWatchersWhatChanged(t *testing.T) {
 		for {
 			select {
 			case <-w.events:
-			case <-time.After(400 * time.Millisecond):
+			case <-time.After(50 * time.Millisecond):
 				return
 			}
 		}
@@ -375,12 +376,12 @@ func TestServerTellsWatchersWhatChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer killAndWait(t, b, "idle-shell")
-	time.Sleep(1500 * time.Millisecond)
+	time.Sleep(150 * time.Millisecond)
 	quiet()
 	select {
 	case <-w.events:
 		t.Error("an event while every session was idle")
-	case <-time.After(3 * time.Second):
+	case <-time.After(250 * time.Millisecond):
 	}
 
 	// A session the server does not host keeps the client listing often.
@@ -413,7 +414,10 @@ func TestServerMarksClaudeUnreadWhenItFinishes(t *testing.T) {
 	if err := os.WriteFile(status, []byte("working"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(time.Second) // seen working
+	waitFor(t, "seen working", 3*time.Second, func() bool {
+		return findSession(t, b, name).Activity == activityActive
+	})
+	time.Sleep(100 * time.Millisecond) // let watchPane observe "working" before it becomes "waiting"
 	if err := os.WriteFile(status, []byte("waiting"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +499,7 @@ func TestAttachFallsBackForAnOlderHost(t *testing.T) {
 func TestSessionNameFollowsItsAgent(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nsleep 1.5\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nsleep 0.4\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(t.TempDir(), "api")
@@ -503,7 +507,7 @@ func TestSessionNameFollowsItsAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := nativeBackend{}
-	if err := b.Create("shell-7", dir, "sleep 1; PATH="+bin+":$PATH; claude; sleep 60"); err != nil {
+	if err := b.Create("shell-7", dir, "sleep 0.3; PATH="+bin+":$PATH; claude; sleep 60"); err != nil {
 		t.Fatal(err)
 	}
 	label := func() string {

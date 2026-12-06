@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -13,9 +12,20 @@ import (
 // notices on each look at the pane and tells its server, which tells every
 // window watching (server.go), so no one has to ask every second.
 
+type panePublishKey struct {
+	state   string
+	agent   string
+	program string
+	title   string
+	notice  string
+	unread  bool
+	clients int
+}
+
 // paneSeen is what was last published of a session.
 type paneSeen struct {
-	key          string
+	hasKey       bool
+	key          panePublishKey
 	claude       bool
 	claudeStatus string
 }
@@ -31,8 +41,17 @@ func (h *hostSession) publish(seen *paneSeen) {
 	h.mu.Unlock()
 	name := h.currentName()
 	h.markClaudeUnread(seen, name, snap.Program)
-	key := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%v\x00%d", snap.State, snap.Agent, snap.Program, snap.Title, snap.Notice, hasUnread(name), clients)
-	if key != seen.key {
+	key := panePublishKey{
+		state:   snap.State,
+		agent:   snap.Agent,
+		program: snap.Program,
+		title:   snap.Title,
+		notice:  snap.Notice,
+		unread:  hasUnread(name),
+		clients: clients,
+	}
+	if !seen.hasKey || key != seen.key {
+		seen.hasKey = true
 		seen.key = key
 		h.changed()
 	}
@@ -46,7 +65,7 @@ func (h *hostSession) markClaudeUnread(seen *paneSeen, name, program string) {
 		return
 	}
 	status := ""
-	if data, err := os.ReadFile(fmt.Sprintf("/tmp/claude-status-%s", name)); err == nil {
+	if data, err := os.ReadFile(claudeStatusPath(name)); err == nil {
 		status = strings.TrimSpace(string(data))
 	}
 	prev, had := seen.claudeStatus, seen.claude
@@ -60,7 +79,7 @@ func (h *hostSession) markClaudeUnread(seen *paneSeen, name, program string) {
 	case !prevIdle && nowIdle:
 		writeUnreadMarker(name)
 	case prevIdle && !nowIdle:
-		_ = os.Remove(fmt.Sprintf("/tmp/claude-unread-%s", name))
+		_ = os.Remove(claudeUnreadPath(name))
 	}
 }
 
@@ -92,7 +111,11 @@ func (h *hostSession) foreground() (int, string) {
 	c := &h.fg
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if group != 0 && group == c.group && time.Since(c.at) < foregroundReuse {
+	reuse := foregroundReuse
+	if d, ok := watchIntervalOverride(); ok && d < reuse {
+		reuse = d
+	}
+	if group != 0 && group == c.group && time.Since(c.at) < reuse {
 		return c.pid, c.name
 	}
 	pid, name := foregroundProgram(h.ptmx)

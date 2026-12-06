@@ -134,11 +134,54 @@ func (f *ftFace) draw(dst *image.Alpha, r rune, x, baseline int) bool {
 		return true // a blank glyph
 	}
 	pitch := int(bm.pitch)
-	if pitch < 0 {
+	flip := pitch < 0
+	if flip {
 		pitch = -pitch
 	}
 	src := unsafe.Slice((*byte)(unsafe.Pointer(bm.buffer)), pitch*h)
-	mask := &image.Alpha{Pix: src, Stride: pitch, Rect: image.Rect(0, 0, w, h)}
+	var mask *image.Alpha
+	switch bm.pixel_mode {
+	case C.FT_PIXEL_MODE_GRAY:
+		if !flip {
+			mask = &image.Alpha{Pix: src, Stride: pitch, Rect: image.Rect(0, 0, w, h)}
+		} else {
+			mask = image.NewAlpha(image.Rect(0, 0, w, h))
+			for y := 0; y < h; y++ {
+				srcRow := src[(h-1-y)*pitch : (h-1-y)*pitch+w]
+				copy(mask.Pix[y*mask.Stride:y*mask.Stride+w], srcRow)
+			}
+		}
+	case C.FT_PIXEL_MODE_MONO:
+		mask = image.NewAlpha(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			sy := y
+			if flip {
+				sy = h - 1 - y
+			}
+			srcRow := src[sy*pitch:]
+			dstRow := mask.Pix[y*mask.Stride:]
+			for x := 0; x < w; x++ {
+				if srcRow[x>>3]&(0x80>>(x&7)) != 0 {
+					dstRow[x] = 255
+				}
+			}
+		}
+	case C.FT_PIXEL_MODE_BGRA:
+		mask = image.NewAlpha(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			sy := y
+			if flip {
+				sy = h - 1 - y
+			}
+			srcRow := src[sy*pitch:]
+			dstRow := mask.Pix[y*mask.Stride:]
+			for x := 0; x < w; x++ {
+				dstRow[x] = srcRow[x*4+3]
+			}
+		}
+	default:
+		return false
+	}
 	at := image.Pt(x+int(slot.bitmap_left), baseline-int(slot.bitmap_top))
 	rect := mask.Rect.Add(at).Intersect(dst.Rect)
 	if !rect.Empty() {

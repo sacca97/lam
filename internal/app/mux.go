@@ -86,22 +86,6 @@ type muxOpen struct {
 	Watch bool `json:"watch,omitempty"`
 }
 
-func encodeMuxFrame(channel uint32, kind byte, payload []byte) []byte {
-	buf := make([]byte, muxHeaderSize+len(payload))
-	binary.BigEndian.PutUint32(buf[0:4], channel)
-	buf[4] = kind
-	binary.BigEndian.PutUint32(buf[5:9], uint32(len(payload)))
-	copy(buf[muxHeaderSize:], payload)
-	return buf
-}
-
-func writeMuxFrame(w io.Writer, mu *sync.Mutex, channel uint32, kind byte, payload []byte) error {
-	buf := encodeMuxFrame(channel, kind, payload)
-	mu.Lock()
-	defer mu.Unlock()
-	return writeAll(w, buf)
-}
-
 // muxWriter sends frames on a connection through one compressor that lives as
 // long as the connection. Screen redraws repeat themselves heavily from one
 // frame to the next, so what goes over the network is a fraction of the text,
@@ -477,6 +461,7 @@ type muxClient struct {
 	closeOnce sync.Once
 
 	lastRecv    atomic.Int64 // when anything last arrived, unix nanoseconds
+	pinging     atomic.Bool
 	releaseOnce sync.Once
 }
 
@@ -506,13 +491,20 @@ func (c *muxClient) heartbeat(interval, deadAfter time.Duration) {
 				c.fail(errors.New("connection timed out"))
 				return
 			case quiet >= interval:
-				c.mu.Lock()
-				c.nextID++
-				id := c.nextID
-				c.mu.Unlock()
-				data, _ := json.Marshal(remoteRequest{ID: id, Op: "ping"})
-				// The answer finds no waiting request and only proves the link works.
-				_ = c.w.send(0, muxFrameRPC, data)
+				if c.pinging.CompareAndSwap(false, true) {
+					c.mu.Lock()
+					c.nextID++
+					id := c.nextID
+					c.mu.Unlock()
+					data, _ := json.Marshal(remoteRequest{ID: id, Op: "ping"})
+					// The answer finds no waiting request and only proves the link works.
+					// Send in a goroutine so a blocked write cannot stop heartbeat from
+					// detecting quiet > deadAfter and closing the transport.
+					go func() {
+						defer c.pinging.Store(false)
+						_ = c.w.send(0, muxFrameRPC, data)
+					}()
+				}
 			}
 		case <-c.done:
 			return
@@ -665,14 +657,19 @@ func (c *muxClient) callFor(request remoteRequest, timeout time.Duration) (remot
 	c.mu.Unlock()
 
 	data, err := json.Marshal(request)
-	if err == nil {
-		err = c.w.send(0, muxFrameRPC, data)
-	}
 	if err != nil {
-		c.fail(fmt.Errorf("write remote request: %w", err))
+		c.mu.Lock()
+		delete(c.pending, request.ID)
+		c.mu.Unlock()
+		return remoteResponse{}, fmt.Errorf("marshal remote request: %w", err)
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+	go func() {
+		if err := c.w.send(0, muxFrameRPC, data); err != nil {
+			c.fail(fmt.Errorf("write remote request: %w", err))
+		}
+	}()
 	select {
 	case <-timer.C:
 		c.mu.Lock()

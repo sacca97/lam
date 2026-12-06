@@ -132,9 +132,8 @@ func nextUTF8(input []byte, at int) int {
 	return at
 }
 
-func shortenHomePath(path string, source sessionDirectorySource) string {
-	home, err := source.HomeDirectory()
-	if err != nil || home == "" {
+func shortenHomeWithDir(path, home string) string {
+	if home == "" || home == "/" {
 		return path
 	}
 	home = filepath.Clean(home)
@@ -147,6 +146,14 @@ func shortenHomePath(path string, source sessionDirectorySource) string {
 		return path
 	}
 	return filepath.Join("~", rel)
+}
+
+func shortenHomePath(path string, source sessionDirectorySource) string {
+	home, err := source.HomeDirectory()
+	if err != nil || home == "" {
+		return path
+	}
+	return shortenHomeWithDir(path, home)
 }
 
 func normalizedSessionDir(start string, source sessionDirectorySource) string {
@@ -169,18 +176,10 @@ func resolveSessionDir(input, base string) (string, error) {
 	if input == "" {
 		input = base
 	}
-	if input == "~" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		input = home
-	} else if strings.HasPrefix(input, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		input = filepath.Join(home, strings.TrimPrefix(input, "~/"))
+	var err error
+	input, err = expandHomePath(input)
+	if err != nil {
+		return "", err
 	}
 	if !filepath.IsAbs(input) {
 		if base == "" {

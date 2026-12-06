@@ -12,18 +12,20 @@ import (
 	"time"
 )
 
-func stubKeepAwake(t *testing.T) *atomic.Int32 {
-	t.Helper()
+func newStubKeepAwake() (*keepAwake, *atomic.Int32) {
 	var starts atomic.Int32
-	previous := keepAwakeCommand
-	keepAwakeCommand = func(int) *exec.Cmd { starts.Add(1); return exec.Command("sleep", "30") }
-	t.Cleanup(func() { keepAwakeCommand = previous })
-	return &starts
+	k := newKeepAwake()
+	k.command = func(int) *exec.Cmd { starts.Add(1); return exec.Command("sleep", "30") }
+	return k, &starts
 }
 
 // waitHeld waits for the background start to settle.
 func waitHeld(k *keepAwake, want bool) bool {
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	return waitHeldFor(k, want, 2*time.Second)
+}
+
+func waitHeldFor(k *keepAwake, want bool, d time.Duration) bool {
+	for deadline := time.Now().Add(d); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		if k.Held() == want {
 			return true
 		}
@@ -32,20 +34,21 @@ func waitHeld(k *keepAwake, want bool) bool {
 }
 
 func TestKeepAwakeHoldsWhileActiveAndReleasesAfterGrace(t *testing.T) {
-	starts := stubKeepAwake(t)
-	k := newKeepAwake()
+	t.Parallel()
+	k, starts := newStubKeepAwake()
 	k.grace = 80 * time.Millisecond
+	k.throttle = 50 * time.Millisecond
 	defer k.Release()
 
 	k.Touch()
-	k.Touch() // within a second: no second helper
+	k.Touch() // within throttle: no second helper
 	if !waitHeld(k, true) || starts.Load() != 1 {
 		t.Fatalf("held=%v starts=%d", k.Held(), starts.Load())
 	}
 	if !waitHeld(k, false) {
 		t.Fatal("assertion outlived the grace period")
 	}
-	time.Sleep(1100 * time.Millisecond) // past the once-a-second throttle
+	time.Sleep(60 * time.Millisecond) // past the throttle
 	k.Touch()
 	if !waitHeld(k, true) || starts.Load() != 2 {
 		t.Fatalf("not retaken: held=%v starts=%d", k.Held(), starts.Load())
@@ -53,9 +56,8 @@ func TestKeepAwakeHoldsWhileActiveAndReleasesAfterGrace(t *testing.T) {
 }
 
 func TestKeepAwakeCanBeDisabled(t *testing.T) {
-	starts := stubKeepAwake(t)
 	t.Setenv("LAM_KEEP_AWAKE", "0")
-	k := newKeepAwake()
+	k, starts := newStubKeepAwake()
 	k.Touch()
 	if k.Held() || starts.Load() != 0 {
 		t.Fatal("disabled keep-awake started a helper")
@@ -63,10 +65,9 @@ func TestKeepAwakeCanBeDisabled(t *testing.T) {
 }
 
 func TestKeepAwakeWithoutHelperIsHarmless(t *testing.T) {
-	previous := keepAwakeCommand
-	keepAwakeCommand = func(int) *exec.Cmd { return nil }
-	defer func() { keepAwakeCommand = previous }()
+	t.Parallel()
 	k := newKeepAwake()
+	k.command = func(int) *exec.Cmd { return nil }
 	k.Touch()
 	if k.Held() {
 		t.Fatal("held without a helper")
@@ -74,13 +75,12 @@ func TestKeepAwakeWithoutHelperIsHarmless(t *testing.T) {
 }
 
 func TestKeepAwakeReleaseEndsTheHelpersChildToo(t *testing.T) {
+	t.Parallel()
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	previous := keepAwakeCommand
-	keepAwakeCommand = func(int) *exec.Cmd {
+	k := newKeepAwake()
+	k.command = func(int) *exec.Cmd {
 		return exec.Command("sh", "-c", "sleep 30 & echo $! > "+pidFile+"; wait")
 	}
-	t.Cleanup(func() { keepAwakeCommand = previous })
-	k := newKeepAwake()
 	k.Touch()
 	waitHeld(k, true)
 	var child int
@@ -103,22 +103,22 @@ func TestKeepAwakeReleaseEndsTheHelpersChildToo(t *testing.T) {
 }
 
 func TestKeepAwakeRestartsAHelperThatEndedByItself(t *testing.T) {
+	t.Parallel()
 	var starts atomic.Int32
-	previous := keepAwakeCommand
-	keepAwakeCommand = func(int) *exec.Cmd {
+	k := newKeepAwake()
+	k.command = func(int) *exec.Cmd {
 		if starts.Add(1) == 1 {
 			return exec.Command("true") // refused: exits at once
 		}
 		return exec.Command("sleep", "30")
 	}
-	t.Cleanup(func() { keepAwakeCommand = previous })
-	k := newKeepAwake()
+	k.throttle = 50 * time.Millisecond
 	defer k.Release()
 	k.Touch()
 	if !waitHeld(k, false) {
 		t.Fatal("a helper that exited is still counted as holding")
 	}
-	time.Sleep(1100 * time.Millisecond)
+	time.Sleep(60 * time.Millisecond)
 	k.Touch()
 	if !waitHeld(k, true) || starts.Load() != 2 {
 		t.Fatalf("not restarted: held=%v starts=%d", k.Held(), starts.Load())
@@ -126,8 +126,8 @@ func TestKeepAwakeRestartsAHelperThatEndedByItself(t *testing.T) {
 }
 
 func TestKeepAwakeActivityDuringTheCheckKeepsTheAssertion(t *testing.T) {
-	stubKeepAwake(t)
-	k := newKeepAwake()
+	t.Parallel()
+	k, _ := newStubKeepAwake()
 	k.grace = 150 * time.Millisecond
 	k.still = func() bool {
 		// Fresh activity arrives while the host is being asked.
@@ -148,9 +148,10 @@ func TestKeepAwakeActivityDuringTheCheckKeepsTheAssertion(t *testing.T) {
 // An agent read from its screen keeps the machine awake while it works, even
 // silently, and its output does not once it is idle or waiting for an answer.
 func TestKeepAwakeFollowsTheAgentsScreenState(t *testing.T) {
-	stubKeepAwake(t)
-	k := newKeepAwake()
+	t.Parallel()
+	k, _ := newStubKeepAwake()
 	k.grace = 80 * time.Millisecond
+	k.throttle = 50 * time.Millisecond
 	defer k.Release()
 	h := &hostSession{termClosed: true, awake: k}
 
@@ -163,13 +164,13 @@ func TestKeepAwakeFollowsTheAgentsScreenState(t *testing.T) {
 	if !waitHeld(k, false) {
 		t.Fatal("the assertion outlived the agent's work")
 	}
-	time.Sleep(1100 * time.Millisecond) // past the once-a-second throttle
+	time.Sleep(60 * time.Millisecond) // past the throttle
 	h.output([]byte(strings.Repeat("x", 4*activityOutputBytes)))
 	for _, state := range []string{agentIdle, agentBlocked} {
 		h.paneAgent.Store(&paneAgentState{Agent: "claude", State: state})
 		h.keepAwakeWhileWorking()
 	}
-	if waitHeld(k, true) {
+	if waitHeldFor(k, true, 150*time.Millisecond) {
 		t.Fatal("an idle or blocked agent's redraws kept the machine awake")
 	}
 

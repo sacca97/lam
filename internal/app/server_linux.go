@@ -42,7 +42,10 @@ func watchExit(pid int, done func()) {
 			go func() {
 				defer f.Close()
 				exited := func(fd uintptr) bool {
-					n, _ := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 0)
+					n, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 0)
+					if n < 0 {
+						return err != unix.EINTR
+					}
 					return n > 0
 				}
 				if raw.Read(exited) == nil {

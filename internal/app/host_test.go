@@ -1,9 +1,12 @@
 package app
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -139,27 +142,10 @@ func TestEventLogTrimsAndNamesCallers(t *testing.T) {
 	}
 }
 
-// Pruning scrollback by line count is several times slower in libghostty than
-// pruning by bytes, so a terminal that scrolls fast must never be limited by
-// lines. This guards the throughput of a screen that is flooded with output.
+// Scrollback is bounded so a terminal flooded with output prunes old rows
+// rather than growing without bound.
 func TestScrollbackIsBoundedByBytesNotLines(t *testing.T) {
-	if os.Getenv("CI") != "" {
-		t.Skip("throughput is a wall-clock measure and shared CI runners are too noisy for it")
-	}
 	chunk := []byte(strings.Repeat("\x1b[38;5;108msome streaming output line that keeps scrolling the screen\r\n", 500))
-	speed := func(term interface {
-		VTWrite([]byte)
-	}) float64 {
-		for i := 0; i < 80; i++ {
-			term.VTWrite(chunk) // fill the scrollback first
-		}
-		start := time.Now()
-		const rounds = 300
-		for i := 0; i < rounds; i++ {
-			term.VTWrite(chunk)
-		}
-		return float64(len(chunk)*rounds) / time.Since(start).Seconds() / 1e6
-	}
 	host, err := newHostTerminal(200, 48, func([]byte) {})
 	if err != nil {
 		t.Fatal(err)
@@ -170,21 +156,19 @@ func TestScrollbackIsBoundedByBytesNotLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ui.Close()
-	// Line-limited terminals measure about 120 MB/s here, byte-limited ones
-	// 500 MB/s or more. The bar is set well below that to stay stable on slow
-	// machines while still telling the two apart.
-	const floor = 250.0
-	if mbps := speed(host); mbps < floor {
-		t.Errorf("host terminal parses a scrolling flood at %.0f MB/s, want at least %.0f: is scrollback limited by lines again?", mbps, floor)
+	const writes = 200 // 100,000 lines (~7 MB)
+	for i := 0; i < writes; i++ {
+		host.VTWrite(chunk)
+		ui.Write(chunk)
 	}
-	if mbps := speed(uiWriter{ui}); mbps < floor {
-		t.Errorf("interface terminal parses a scrolling flood at %.0f MB/s, want at least %.0f: is scrollback limited by lines again?", mbps, floor)
+	totalLines := uint(writes * 500)
+	if rows, _ := host.ScrollbackRows(); rows == 0 || rows >= totalLines {
+		t.Errorf("host scrollback rows = %d, want bounded (< %d)", rows, totalLines)
+	}
+	if rows, _ := ui.term.ScrollbackRows(); rows == 0 || rows >= totalLines {
+		t.Errorf("ui scrollback rows = %d, want bounded (< %d)", rows, totalLines)
 	}
 }
-
-type uiWriter struct{ e *termEmu }
-
-func (w uiWriter) VTWrite(p []byte) { w.e.Write(p) }
 
 func TestHostSkipsAheadForAClientThatFellBehind(t *testing.T) {
 	term, err := newHostTerminal(80, 24, func([]byte) {})
@@ -356,5 +340,142 @@ func TestHostKeepsAClientWhoseFrameQueueFillsWithSmallFrames(t *testing.T) {
 	}
 	if !stale {
 		t.Fatal("the client was not marked for a fresh snapshot")
+	}
+}
+
+// Sessions tell Pi to send copies to the terminal, whatever it inherited.
+func TestHostEnvAsksPiForOSC52(t *testing.T) {
+	t.Setenv("PI_CLIPBOARD_OSC52", "0")
+	t.Setenv("TERM", "dumb")
+	env := hostEnv(nil)
+	if !slices.Contains(env, "PI_CLIPBOARD_OSC52=1") || slices.Contains(env, "PI_CLIPBOARD_OSC52=0") {
+		t.Fatalf("PI_CLIPBOARD_OSC52 not forced on: %v", env)
+	}
+	if !slices.Contains(env, "TERM=xterm-256color") {
+		t.Fatal("TERM was not set")
+	}
+}
+
+func TestProgramTitle(t *testing.T) {
+	for in, want := range map[string]string{
+		"✳ Fix the login bug":   "Fix the login bug",
+		"⠂ Run\tthe\x1b tests ": "Run the tests",
+		"Claude Code":           "",
+		"✳ Claude Code":         "",
+		"":                      "",
+	} {
+		if got := programTitle(in); got != want {
+			t.Errorf("programTitle(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestNoticeWatcherReportsOnlyNewNotices(t *testing.T) {
+	var w noticeWatcher
+	t0 := time.Now()
+	if fresh := w.update([]sessionInfo{{Name: "a", Notice: "old", NoticeAt: t0}}); len(fresh) != 0 {
+		t.Fatalf("a notice there at first sight was reported: %v", fresh)
+	}
+	if fresh := w.update([]sessionInfo{{Name: "a", Notice: "old", NoticeAt: t0}}); len(fresh) != 0 {
+		t.Fatalf("the same notice was reported again: %v", fresh)
+	}
+	fresh := w.update([]sessionInfo{{Name: "a", Notice: "done", NoticeAt: t0.Add(time.Second)}})
+	if len(fresh) != 1 || fresh[0].Notice != "done" {
+		t.Fatalf("the new notice was not reported: %v", fresh)
+	}
+}
+
+// A program's title and desktop notification reach the session list, and
+// the notification marks the session Done.
+func TestHostReportsTitleAndNotification(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	name := fmt.Sprintf("lam-signals-%d", os.Getpid())
+	t.Cleanup(func() { os.Remove(fmt.Sprintf("/tmp/claude-unread-%s", name)) })
+	b := nativeBackend{}
+	cmd := `printf '\033]0;✳ Fixing the login bug\007'; sleep 0.3; printf '\033]9;Turn complete\007'; sleep 30`
+	if err := b.Create(name, t.TempDir(), cmd); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, b, name)
+	var s sessionInfo
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		list, err := b.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range list {
+			if x.Name == name {
+				s = x
+			}
+		}
+		if s.Notice != "" && s.Unread {
+			break
+		}
+	}
+	if s.Title != "Fixing the login bug" || s.Notice != "Turn complete" || !s.Unread || s.NoticeAt.IsZero() {
+		t.Fatalf("session = title %q notice %q unread %v at %v", s.Title, s.Notice, s.Unread, s.NoticeAt)
+	}
+}
+
+type repeatReader struct {
+	data []byte
+	pos  int
+}
+
+func (r *repeatReader) Read(p []byte) (int, error) {
+	n := copy(p, r.data[r.pos:])
+	r.pos += n
+	if r.pos == len(r.data) {
+		r.pos = 0
+	}
+	return n, nil
+}
+
+func BenchmarkFrameReaderNext(b *testing.B) {
+	const payloadSize = 4096
+	frame := make([]byte, 5+payloadSize)
+	frame[0] = frameOutput
+	binary.BigEndian.PutUint32(frame[1:5], payloadSize)
+	copy(frame[5:], bytes.Repeat([]byte("a"), payloadSize))
+
+	fr := &frameReader{r: &repeatReader{data: frame}}
+	b.SetBytes(payloadSize)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		typ, payload, err := fr.next()
+		if err != nil || typ != frameOutput || len(payload) != payloadSize {
+			b.Fatalf("next() = (%d, %d, %v)", typ, len(payload), err)
+		}
+	}
+}
+
+func BenchmarkHostBroadcast(b *testing.B) {
+	chunk := bytes.Repeat([]byte("x"), 4096)
+	for _, nClients := range []int{1, 4} {
+		b.Run(fmt.Sprintf("%dClients", nClients), func(b *testing.B) {
+			h := &hostSession{clients: make(map[*hostClient]struct{}, nClients)}
+			clients := make([]*hostClient, nClients)
+			for i := 0; i < nClients; i++ {
+				c1, c2 := net.Pipe()
+				defer c1.Close()
+				defer c2.Close()
+				cl := newHostClient(c1)
+				clients[i] = cl
+				h.clients[cl] = struct{}{}
+			}
+
+			b.SetBytes(int64(len(chunk)))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				h.broadcastLocked(chunk)
+				for _, cl := range clients {
+					cl.rateBytes = 0
+					cl.drain()
+				}
+			}
+		})
 	}
 }

@@ -55,12 +55,25 @@ const maxFramePayload = 16 << 20
 // detachKeys are the bytes that detach `lam attach` (Ctrl+Space, Ctrl+\).
 const detachKeys = "\x00\x1c"
 
+func encodeFrameHeader(typ byte, length int) [5]byte {
+	var hdr [5]byte
+	hdr[0] = typ
+	binary.BigEndian.PutUint32(hdr[1:5], uint32(length))
+	return hdr
+}
+
 func writeFrame(w io.Writer, typ byte, payload []byte) error {
-	buf := make([]byte, 5+len(payload))
-	buf[0] = typ
-	binary.BigEndian.PutUint32(buf[1:5], uint32(len(payload)))
-	copy(buf[5:], payload)
-	return writeAll(w, buf)
+	hdr := encodeFrameHeader(typ, len(payload))
+	if len(payload) <= 1024 {
+		var buf [5 + 1024]byte
+		copy(buf[:5], hdr[:])
+		copy(buf[5:], payload)
+		return writeAll(w, buf[:5+len(payload)])
+	}
+	if err := writeAll(w, hdr[:]); err != nil {
+		return err
+	}
+	return writeAll(w, payload)
 }
 
 func readFrame(r io.Reader) (byte, []byte, error) {
@@ -120,8 +133,10 @@ func socketDir() string {
 	return fmt.Sprintf("/tmp/lam-%d", os.Getuid())
 }
 
-func sessionSocket(name string) string   { return filepath.Join(socketDir(), name+".sock") }
-func sessionMetaFile(name string) string { return filepath.Join(socketDir(), name+".json") }
+func sessionSocket(name string) string    { return filepath.Join(socketDir(), name+".sock") }
+func sessionMetaFile(name string) string  { return filepath.Join(socketDir(), name+".json") }
+func claudeStatusPath(name string) string { return fmt.Sprintf("/tmp/claude-status-%s", name) }
+func claudeUnreadPath(name string) string { return fmt.Sprintf("/tmp/claude-unread-%s", name) }
 
 // sessionMeta is written by the host once it is listening.
 type sessionMeta struct {
@@ -178,13 +193,27 @@ func sessionGone(name string, err error) bool {
 	return syscall.Kill(meta.HostPID, 0) == syscall.ESRCH
 }
 
+func removeStaleSessionFiles(name string) {
+	_ = withSocketDirLock(func() error {
+		conn, err := connectSession(name, 100*time.Millisecond)
+		if err == nil {
+			conn.Close()
+			return nil
+		}
+		if sessionGone(name, err) {
+			removeSessionFiles(name)
+		}
+		return nil
+	})
+}
+
 func removeSessionFiles(name string) {
 	os.Remove(sessionMetaFile(name)) // first: a new session of this name may start once the socket is gone
 	os.Remove(sessionSocket(name))
 	// What the agent and the daemon left in /tmp for this session: a stale unread
 	// marker would also mark a later session of the same name.
-	os.Remove(fmt.Sprintf("/tmp/claude-status-%s", name))
-	os.Remove(fmt.Sprintf("/tmp/claude-unread-%s", name))
+	os.Remove(claudeStatusPath(name))
+	os.Remove(claudeUnreadPath(name))
 }
 
 // nativeBackend runs sessions under per-session host processes.
@@ -271,9 +300,11 @@ func attachWithHistory(name string, cols, rows int, dial func(string, time.Durat
 		typ, payload, err := readFrame(conn)
 		_ = conn.SetReadDeadline(time.Time{})
 		if err == nil {
-			var first bytes.Buffer
-			_ = writeFrame(&first, typ, payload)
-			return &prefixedConn{Conn: conn, prefix: first.Bytes()}, nil
+			return &prefixedConn{
+				Conn:    conn,
+				header:  encodeFrameHeader(typ, len(payload)),
+				payload: payload,
+			}, nil
 		}
 	}
 	conn.Close()
@@ -287,19 +318,27 @@ func attachWithHistory(name string, cols, rows int, dial func(string, time.Durat
 	return conn, nil
 }
 
-// prefixedConn reads prefix before what is left on the connection.
+// prefixedConn replays the first frame before reading from the connection.
 type prefixedConn struct {
 	net.Conn
-	prefix []byte
+	header       [5]byte
+	headerOffset int
+	payload      []byte
 }
 
 func (c *prefixedConn) Read(p []byte) (int, error) {
-	if len(c.prefix) > 0 {
-		n := copy(p, c.prefix)
-		c.prefix = c.prefix[n:]
-		return n, nil
+	if c.headerOffset == len(c.header) && len(c.payload) == 0 {
+		return c.Conn.Read(p)
 	}
-	return c.Conn.Read(p)
+	headerBytes := copy(p, c.header[c.headerOffset:])
+	c.headerOffset += headerBytes
+	payloadBytes := copy(p[headerBytes:], c.payload)
+	if payloadBytes == len(c.payload) {
+		c.payload = nil
+	} else {
+		c.payload = c.payload[payloadBytes:]
+	}
+	return headerBytes + payloadBytes, nil
 }
 
 // AttachCmd runs `lam attach <name>`, which needs a terminal on stdio.
@@ -365,7 +404,7 @@ func probeSession(name string) *sessionInfo {
 	conn, err := connectSession(name, 300*time.Millisecond)
 	if err != nil {
 		if sessionGone(name, err) {
-			removeSessionFiles(name)
+			removeStaleSessionFiles(name)
 		}
 		return nil
 	}

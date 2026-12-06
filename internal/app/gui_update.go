@@ -35,6 +35,12 @@ func (u *guiUpdate) available() (string, bool) {
 	return u.tag, u.tag != "" && u.done == ""
 }
 
+func (u *guiUpdate) isInstalling() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.installing
+}
+
 // versionStatus is the settings row's right side.
 func (u *guiUpdate) versionStatus() string {
 	u.mu.Lock()

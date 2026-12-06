@@ -20,9 +20,10 @@ import (
 //
 // All methods are safe for concurrent use.
 type termEmu struct {
-	mu   sync.Mutex
-	term *gh.Terminal
-	enc  *gh.MouseEncoder
+	mu      sync.Mutex
+	term    *gh.Terminal
+	enc     *gh.MouseEncoder
+	mouseEv *gh.MouseEvent
 
 	cols, rows int
 	modes      map[ansi.Mode]bool
@@ -66,6 +67,7 @@ var trackedModes = []ansi.Mode{
 }
 
 func newTermEmu(cols, rows int, cb termCallbacks) (*termEmu, error) {
+	cols, rows = max(1, cols), max(1, rows)
 	e := &termEmu{cols: cols, rows: rows, cb: cb, modes: make(map[ansi.Mode]bool)}
 	opts := []gh.TerminalOption{
 		gh.WithSize(uint16(cols), uint16(rows)),
@@ -104,8 +106,14 @@ func newTermEmu(cols, rows int, cb termCallbacks) (*termEmu, error) {
 		term.Close()
 		return nil, err
 	}
+	mouseEv, err := gh.NewMouseEvent()
+	if err != nil {
+		enc.Close()
+		term.Close()
+		return nil, err
+	}
 	enc.SetOptTrackLastCell(true) // motion inside one cell is not reported again
-	e.term, e.enc = term, enc
+	e.term, e.enc, e.mouseEv = term, enc, mouseEv
 	e.setEncoderSize()
 	return e, nil
 }
@@ -526,11 +534,7 @@ func (e *termEmu) SendMouse(ev uv.MouseEvent) {
 		action = gh.MouseActionPress
 	}
 	button, ok := ghMouseButton(m.Button)
-	event, err := gh.NewMouseEvent()
-	if err != nil {
-		return
-	}
-	defer event.Close()
+	event := e.mouseEv
 	event.SetAction(action)
 	if ok {
 		event.SetButton(button)
@@ -553,10 +557,6 @@ func (e *termEmu) SendMouse(ev uv.MouseEvent) {
 		Y: float32(m.Y*cellPixelsY + cellPixelsY/2),
 	})
 	e.enc.SetOptFromTerminal(e.term)
-	e.enc.SetOptSize(gh.MouseEncoderSize{
-		ScreenWidth: uint32(e.cols * cellPixelsX), ScreenHeight: uint32(e.rows * cellPixelsY),
-		CellWidth: cellPixelsX, CellHeight: cellPixelsY,
-	})
 	e.enc.SetOptAnyButtonPressed(action == gh.MouseActionMotion && ok)
 	if out, err := e.enc.Encode(event); err == nil && len(out) > 0 {
 		e.cb.WritePty(out)
@@ -597,6 +597,10 @@ func (e *termEmu) withTerminal(fn func(t *gh.Terminal)) {
 func (e *termEmu) Close() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.mouseEv != nil {
+		e.mouseEv.Close()
+		e.mouseEv = nil
+	}
 	if e.enc != nil {
 		e.enc.Close()
 		e.enc = nil

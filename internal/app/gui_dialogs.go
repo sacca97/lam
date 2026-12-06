@@ -44,19 +44,24 @@ const (
 )
 
 type dialog struct {
-	kind    dialogKind
-	opened  time.Time // when it first drew, for the fade-in
-	field   textField
-	err     string
-	target  sessionInfo
-	restore []manifestEntry
-	wizard  sessionWizard
-	row     int  // settings row
-	scroll  int  // pixels the content of a tall dialog is scrolled up
-	reveal  bool // bring the settings row into view
-	scrim   bool
-	cardTag bool // the card takes presses, so only the scrim around it dismisses
-	busy    bool // connecting
+	kind        dialogKind
+	opened      time.Time // when it first drew, for the fade-in
+	field       textField
+	err         string
+	target      sessionInfo
+	restore     []manifestEntry
+	wizard      sessionWizard
+	row         int  // settings row
+	scroll      int  // pixels the content of a tall dialog is scrolled up
+	reveal      bool // bring the settings row into view
+	scrim       bool
+	cardTag     bool // the card takes presses, so only the scrim around it dismisses
+	busy        bool // connecting or renaming
+	palCache    []paletteItem
+	palQuery    string
+	palSelected string
+	palVer      uint64
+	palValid    bool
 }
 
 // textField is a one-line editor using the TUI's editing helpers.
@@ -155,37 +160,46 @@ func (f *textField) key(ev key.Event) bool {
 // session selected and this machine's tab open, the session belongs here.
 func (g *guiApp) openNewSession() { g.openNewSessionOn(g.tabHost()) }
 
-// openNewSessionOn starts the dialog for a machine, in the folder of the
-// session being looked at when that is on the same machine.
+// openNewSessionOn starts the dialog for a machine, in its home folder.
 func (g *guiApp) openNewSessionOn(host string) {
-	g.openNewSessionIn(g.homeOf(host), host)
-}
-
-// homeOf is the home folder on a machine: every path a dialog asks for starts
-// there, and a relative one is read from there. Empty when it cannot be told.
-func (g *guiApp) homeOf(host string) string {
-	if home, err := g.sourceFor(host).HomeDirectory(); err == nil {
-		return home
-	}
-	return ""
+	g.openNewSessionIn("", host)
 }
 
 // openNewSessionIn starts the new session dialog with start as the directory,
 // for a session on host (empty for this machine).
 func (g *guiApp) openNewSessionIn(start, host string) {
 	src := g.sourceFor(host)
-	if start == "" {
-		if dir, err := src.WorkingDirectory(); err == nil {
-			start = dir
-		}
+	if start != "" {
+		dir := normalizedSessionDir(start, src)
+		g.dlg = dialog{kind: dlgNewSession, wizard: sessionWizard{
+			host:              host,
+			src:               src,
+			defaultDir:        dir,
+			defaultDirDisplay: shortenHomePath(dir, src),
+		}}
+		return
 	}
-	dir := normalizedSessionDir(start, src)
 	g.dlg = dialog{kind: dlgNewSession, wizard: sessionWizard{
-		host:              host,
-		src:               src,
-		defaultDir:        dir,
-		defaultDirDisplay: shortenHomePath(dir, src),
+		host: host,
+		src:  src,
 	}}
+	go func() {
+		dir := ""
+		if home, err := src.HomeDirectory(); err == nil && home != "" {
+			dir = home
+		} else if wd, err := src.WorkingDirectory(); err == nil {
+			dir = wd
+		}
+		dir = normalizedSessionDir(dir, src)
+		display := shortenHomePath(dir, src)
+		g.onUI(func() {
+			if g.dlg.kind != dlgNewSession || g.dlg.wizard.host != host || g.dlg.wizard.defaultDir != "" {
+				return
+			}
+			g.dlg.wizard.defaultDir = dir
+			g.dlg.wizard.defaultDirDisplay = display
+		})
+	}()
 }
 
 // sessionsOn are the names taken on one machine, as that machine knows them.
@@ -255,7 +269,7 @@ func (g *guiApp) dialogKey(gtx layout.Context, ev key.Event) {
 		switch {
 		case esc:
 			g.closeDialog()
-		case ev.Name == key.NameUpArrow:
+		case ev.Name == key.NameUpArrow, ev.Name == key.NameTab && ev.Modifiers.Contain(key.ModShift):
 			d.row, d.reveal = max(0, d.row-1), true
 		case ev.Name == key.NameDownArrow, ev.Name == key.NameTab:
 			d.row, d.reveal = min(guiSettingsRows-1, d.row+1), true
@@ -324,27 +338,36 @@ func (g *guiApp) completeWorkdir() {
 		w.error = "Directory completion is unavailable"
 		return
 	}
-	matches, err := completer.CompleteSessionDir(input, w.defaultDir)
-	switch {
-	case err != nil:
-		w.error, w.completionMatches, w.showCompletions = err.Error(), nil, false
-		return
-	case len(matches) == 0:
-		w.error, w.completionMatches, w.showCompletions = "No matching directories", nil, false
-		return
-	}
-	w.error, w.completionMatches = "", matches
-	if len(matches) == 1 {
-		g.dlg.field.set(matches[0])
-		w.lastCompletion, w.showCompletions = "", false
-		return
-	}
-	if prefix := commonCompletion(input, matches); prefix != input {
-		g.dlg.field.set(prefix)
-		w.lastCompletion, w.showCompletions = prefix, false
-		return
-	}
-	w.lastCompletion, w.showCompletions = input, true
+	defaultDir := w.defaultDir
+	go func() {
+		matches, err := completer.CompleteSessionDir(input, defaultDir)
+		g.onUI(func() {
+			if g.dlg.kind != dlgNewSession || g.dlg.field.String() != input {
+				return
+			}
+			w := &g.dlg.wizard
+			switch {
+			case err != nil:
+				w.error, w.completionMatches, w.showCompletions = err.Error(), nil, false
+				return
+			case len(matches) == 0:
+				w.error, w.completionMatches, w.showCompletions = "No matching directories", nil, false
+				return
+			}
+			w.error, w.completionMatches = "", matches
+			if len(matches) == 1 {
+				g.dlg.field.set(matches[0])
+				w.lastCompletion, w.showCompletions = "", false
+				return
+			}
+			if prefix := commonCompletion(input, matches); prefix != input {
+				g.dlg.field.set(prefix)
+				w.lastCompletion, w.showCompletions = prefix, false
+				return
+			}
+			w.lastCompletion, w.showCompletions = input, true
+		})
+	}()
 }
 
 // confirmDialog does what the dialog's primary button says.
@@ -360,6 +383,9 @@ func (g *guiApp) confirmDialog() {
 	case dlgUpdate:
 		g.startInstall()
 	case dlgRename:
+		if d.busy {
+			return
+		}
 		newName := strings.TrimSpace(d.field.String())
 		if err := validSessionName(newName); err != nil {
 			d.err = err.Error()
@@ -368,19 +394,34 @@ func (g *guiApp) confirmDialog() {
 		old := d.target.Name
 		unchanged := newName == displayName(d.target) // the name it goes by, left as it was: it keeps following its folder and agent
 		newName = hostPrefix(d.target.Host) + newName
-		if newName != old && !unchanged {
-			if err := renameSession(old, newName); err != nil {
-				d.err = err.Error()
-				return
-			}
-			g.layouts.rename(old, newName)
-			g.saveLayouts()
-			g.dropPane(old)
-			g.refreshSessions()
-			g.filter = ""
-			g.selectSession(newName)
+		if newName == old || unchanged {
+			g.closeDialog()
+			return
 		}
-		g.closeDialog()
+		d.busy, d.err = true, ""
+		go func() {
+			err := renameSession(old, newName)
+			if err == nil {
+				g.refreshSessions()
+			}
+			g.onUI(func() {
+				if err != nil {
+					if g.dlg.kind == dlgRename && g.dlg.target.Name == old {
+						g.dlg.busy = false
+						g.dlg.err = err.Error()
+					}
+					return
+				}
+				g.layouts.rename(old, newName)
+				g.saveLayouts()
+				g.dropPane(old)
+				g.filter = ""
+				g.selectSession(newName)
+				if g.dlg.kind == dlgRename && g.dlg.target.Name == old {
+					g.closeDialog()
+				}
+			})
+		}()
 	case dlgStop:
 		t := d.target
 		g.closeDialog()
@@ -399,12 +440,18 @@ func (g *guiApp) confirmDialog() {
 		}()
 	case dlgQuitAll:
 		g.closeDialog()
-		if failed := stopAllSessions(g.allSessions()); len(failed) > 0 {
-			g.say("Stop %s", strings.Join(failed, "; "))
-			g.refreshAsync()
-			return
-		}
-		g.win.Perform(system.ActionClose)
+		sessions := g.allSessions()
+		go func() {
+			failed := stopAllSessions(sessions)
+			g.onUI(func() {
+				if len(failed) > 0 {
+					g.say("Stop %s", strings.Join(failed, "; "))
+					g.refreshAsync()
+					return
+				}
+				g.win.Perform(system.ActionClose)
+			})
+		}()
 	case dlgRestore:
 		names := restoreEntryNames(d.restore)
 		g.closeDialog()
@@ -649,7 +696,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 		if !ok {
 			break
 		}
-		if _, ok := ev.(pointer.Event); ok && (d.kind == dlgHelp || d.kind == dlgSettings) {
+		if _, ok := ev.(pointer.Event); ok && (d.kind == dlgHelp || d.kind == dlgSettings || (d.kind == dlgUpdate && !g.upd.isInstalling())) {
 			g.closeDialog()
 			return
 		}
@@ -708,7 +755,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 	case dlgConnect:
 		contentH += gtx.Dp(44) + g.savedHostsHeight(gtx, d.busy)
 	case dlgNewSession:
-		contentH += gtx.Dp(70)
+		contentH += gtx.Dp(74)
 		if d.wizard.showCompletions {
 			contentH += min(len(d.wizard.completionMatches), 8) * lineH
 		}
@@ -724,8 +771,10 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 			errText = "Working…"
 		}
 	}
+	errH := 0
 	if errText != "" {
-		contentH += lineH
+		errH = lineH
+		contentH += errH
 	}
 	h := pad + gtx.Dp(34) + contentH + gtx.Dp(58)
 	// A card taller than the window keeps its title and buttons and scrolls
@@ -733,7 +782,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 	maxScroll := 0
 	if scrolls := d.kind == dlgSettings || d.kind == dlgHelp || d.kind == dlgNewSession; scrolls && h > size.Y-gtx.Dp(32) {
 		full := h
-		h = max(size.Y-gtx.Dp(32), pad+gtx.Dp(34)+gtx.Dp(58)+lineH)
+		h = max(size.Y-gtx.Dp(32), pad+gtx.Dp(34)+gtx.Dp(58)+errH+lineH)
 		maxScroll = full - h
 	}
 	d.scroll = max(0, min(d.scroll, maxScroll))
@@ -765,7 +814,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 	endView := func() {}
 	var view image.Rectangle // the part of a scrolling card the content shows in
 	if maxScroll > 0 {
-		view = image.Rect(0, y, w, h-gtx.Dp(58)+gtx.Dp(6))
+		view = image.Rect(0, y, w, h-gtx.Dp(58)-errH+gtx.Dp(6))
 		endView = clip.Rect(view).Push(gtx.Ops).Pop
 		y -= d.scroll
 	}
@@ -814,13 +863,19 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 			}
 			id := fmt.Sprintf("set-%d", i)
 			c := g.clickable(id)
-			if c.Clicked(gtx) {
+			cPrev := g.clickable(fmt.Sprintf("set-%d-prev", i))
+			cNext := g.clickable(fmt.Sprintf("set-%d-next", i))
+			switch {
+			case cPrev.Clicked(gtx):
+				d.row = i
+				g.changeSetting(i, -1)
+			case cNext.Clicked(gtx), c.Clicked(gtx):
 				d.row = i
 				g.changeSetting(i, 1)
 			}
 			func() {
 				defer clickAt(gtx, c, r, func(gtx layout.Context) {
-					g.rowBackground(gtx, r.Size(), i == d.row, c.Hovered())
+					g.rowBackground(gtx, r.Size(), i == d.row, c.Hovered() || cPrev.Hovered() || cNext.Hovered())
 					pointer.CursorPointer.Add(gtx.Ops)
 				}).Pop()
 				cy, right := r.Dy()/2, r.Dx()-gtx.Dp(rowInset)
@@ -835,9 +890,27 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 				default:
 					// One of several: the value between arrows that step it.
 					is := iconSizeSmall(gtx)
-					drawIcon(gtx, icChevronRight, image.Pt(right-is/2, cy), is, g.th.TextFaint)
+					padHit := gtx.Dp(4)
+					rightR := image.Rect(right-is-padHit, 0, right+padHit, r.Dy())
+					rc := g.th.TextFaint
+					if cNext.Hovered() {
+						rc = g.th.Text
+					}
+					clickAt(gtx, cNext, rightR, func(gtx layout.Context) {
+						pointer.CursorPointer.Add(gtx.Ops)
+					}).Pop()
+					drawIcon(gtx, icChevronRight, image.Pt(right-is/2, cy), is, rc)
 					vw := g.drawTextRightMid(gtx, image.Pt(right-is-gtx.Dp(4), cy), g.th.UISize, g.th.Text, row[1])
-					drawIcon(gtx, icChevronLeft, image.Pt(right-is-gtx.Dp(8)-vw-is/2, cy), is, g.th.TextFaint)
+					lx := right - is - gtx.Dp(8) - vw - is
+					leftR := image.Rect(lx-padHit, 0, lx+is+padHit, r.Dy())
+					lc := g.th.TextFaint
+					if cPrev.Hovered() {
+						lc = g.th.Text
+					}
+					clickAt(gtx, cPrev, leftR, func(gtx layout.Context) {
+						pointer.CursorPointer.Add(gtx.Ops)
+					}).Pop()
+					drawIcon(gtx, icChevronLeft, image.Pt(lx+is/2, cy), is, lc)
 				}
 			}()
 			y += gtx.Dp(settingRowPitch)
@@ -845,18 +918,36 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 	case dlgHelp:
 		keysW := inner * 9 / 20
 		for _, b := range guiShortcuts() {
+			st := clip.Rect(image.Rect(pad, y, pad+keysW-gtx.Dp(8), y+lineH)).Push(gtx.Ops)
 			g.keyChips(gtx, pad, y+lineH/2, b[0], false)
+			st.Pop()
 			g.drawTextMid(gtx, image.Pt(pad+keysW, y+lineH/2), g.th.SmallSize, font.Normal, g.th.Text, b[1], inner-keysW)
 			y += lineH
 		}
 	}
 	endView()
+	if maxScroll > 0 && view.Dy() > 0 {
+		totalH := view.Dy() + maxScroll
+		trackPad := gtx.Dp(4)
+		trackH := max(1, view.Dy()-2*trackPad)
+		thumbH := max(gtx.Dp(20), trackH*view.Dy()/totalH)
+		thumbH = min(thumbH, trackH)
+		thumbY := view.Min.Y + trackPad
+		if trackH > thumbH {
+			thumbY += (trackH - thumbH) * d.scroll / maxScroll
+		}
+		sbW := max(2, gtx.Dp(3))
+		sbX := w - gtx.Dp(6) - sbW
+		sbR := image.Rect(sbX, thumbY, sbX+sbW, thumbY+thumbH)
+		paint.FillShape(gtx.Ops, g.th.Border, clip.UniformRRect(sbR, sbW/2).Op(gtx.Ops))
+	}
 	if errText != "" {
-		col := g.th.Unread
+		col := g.th.Danger
 		if d.kind == dlgNewSession && d.wizard.busy {
 			col = g.th.TextDim
 		}
-		g.drawText(gtx, image.Pt(pad, y), g.th.SmallSize, font.Normal, col, errText, inner)
+		errY := h - gtx.Dp(58) - lineH
+		g.drawText(gtx, image.Pt(pad, errY), g.th.SmallSize, font.Normal, col, errText, inner)
 	}
 
 	// Buttons, right aligned.
@@ -883,9 +974,15 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 func (g *guiApp) drawField(gtx layout.Context, r image.Rectangle, f *textField, placeholder string) {
 	rr := clip.UniformRRect(r, gtx.Dp(8))
 	paint.FillShape(gtx.Ops, g.th.Surface, rr.Op(gtx.Ops))
-	paint.FillShape(gtx.Ops, g.th.Accent, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+	border := g.th.Accent
+	caret := true
+	if g.dlg.busy {
+		border = g.th.Border
+		caret = false
+	}
+	paint.FillShape(gtx.Ops, border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
 	cy := r.Min.Y + r.Dy()/2
-	g.fieldText(gtx, f, image.Rect(r.Min.X+gtx.Dp(10), r.Min.Y, r.Max.X-gtx.Dp(10), r.Max.Y), cy, g.th.UISize, g.th.Text, placeholder, true)
+	g.fieldText(gtx, f, image.Rect(r.Min.X+gtx.Dp(10), r.Min.Y, r.Max.X-gtx.Dp(10), r.Max.Y), cy, g.th.UISize, g.th.Text, placeholder, caret)
 }
 
 // fieldText draws a field's text inside area, scrolled so that the caret stays
@@ -977,7 +1074,8 @@ func (g *guiApp) layoutMenu(gtx layout.Context) {
 	itemH, w, pad := gtx.Dp(listRowH), gtx.Dp(250), gtx.Dp(5)
 	h := len(items)*itemH + 2*pad
 	size := gtx.Constraints.Max
-	at := image.Pt(min(m.at.X, size.X-w-gtx.Dp(4)), min(m.at.Y, size.Y-h-gtx.Dp(4)))
+	margin := gtx.Dp(4)
+	at := image.Pt(max(margin, min(m.at.X, size.X-w-margin)), max(margin, min(m.at.Y, size.Y-h-margin)))
 	m.at = at
 	m.rect = image.Rect(0, 0, w, h)
 	defer op.Offset(at).Push(gtx.Ops).Pop()

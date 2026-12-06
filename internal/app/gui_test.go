@@ -5,11 +5,13 @@ package app
 import (
 	"fmt"
 	"image"
-	"image/png"
+	"image/color"
+	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
-
 	"testing"
 	"time"
 
@@ -61,25 +63,13 @@ func TestKeyBytes(t *testing.T) {
 
 func testPane(t testing.TB, cols, rows int) *embedded {
 	t.Helper()
-	e, stop, err := newEmbedded("t", false, "", cols, rows, newDirtyFlag())
+	e, stop, err := newEmbedded("t", false, "", cols, rows, newDirtyFlag(), func([]byte) {})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(stop)
-	e.send = func([]byte) {}
 	return e
 }
-
-const demoScreen = "\x1b[1mBold\x1b[0m \x1b[3mItalic\x1b[0m \x1b[1;3mBoldItalic\x1b[0m \x1b[4mUnder\x1b[0m \x1b[4:3;58;5;203mcurly\x1b[0m \x1b[21mdouble\x1b[0m \x1b[7mInverse\x1b[0m \x1b[9mStrike\x1b[0m \x1b[2mFaint\x1b[0m\r\n" +
-	"\x1b[31mred\x1b[32m green\x1b[33m yellow\x1b[34m blue\x1b[35m magenta\x1b[36m cyan\x1b[0m \x1b[91mbright-red\x1b[0m \x1b[41;97m on red \x1b[0m\r\n" +
-	"256: \x1b[38;5;108mcolor108\x1b[0m \x1b[48;5;236;38;5;214m 214 on 236 \x1b[0m  true: \x1b[38;2;255;120;50mrgb(255,120,50)\x1b[0m \x1b[48;2;40;60;120m bg \x1b[0m\r\n" +
-	"wide: \u4f60\u597d\u4e16\u754c \u3053\u3093\u306b\u3061\u306f ok  braille: \u28ff\u2847\u28b8\u2809  blocks: \u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588 \u2591\u2592\u2593\r\n" +
-	"\u256d\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256e  \u250c\u2500\u252c\u2500\u2510 \u2554\u2550\u2566\u2550\u2557 \u250f\u2501\u2533\u2501\u2513\r\n" +
-	"\u2502 \x1b[1m\u273b Claude Code\x1b[0m   \u2502  \u251c\u2500\u253c\u2500\u2524 \u2560\u2550\u256c\u2550\u2563 \u2523\u2501\u254b\u2501\u252b\r\n" +
-	"\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256f  \u2514\u2500\u2534\u2500\u2518 \u255a\u2550\u2569\u2550\u255d \u2517\u2501\u253b\u2501\u251b\r\n" +
-	"\x1b[48;5;108;30m user \x1b[38;5;108;48;5;61m\ue0b0\x1b[97m ~/src/lam \x1b[0;38;5;61m\ue0b0\x1b[0m ls --color\r\n" +
-	"Makefile  \x1b[1;34mcmd\x1b[0m  go.mod  \x1b[1;34minternal\x1b[0m  README.md  \x1b[32mlam*\x1b[0m\r\n" +
-	"\x1b[38;5;108muser@host\x1b[0m:\x1b[34m~/src/lam\x1b[0m$ "
 
 func newTestApp(t testing.TB, e *embedded) *guiApp {
 	g := newGUIState()
@@ -126,43 +116,6 @@ func renderGUI(t *testing.T, g *guiApp, w, h int, scale float32) *image.RGBA {
 		t.Fatal(err)
 	}
 	return img
-}
-
-func TestRenderScreenshot(t *testing.T) {
-	e := testPane(t, 100, 30)
-	g := newTestApp(t, e)
-	e.em.Write([]byte(demoScreen))
-	renderGUI(t, g, 1240, 720, 1) // starts the fallback font lookups for CJK
-	time.Sleep(time.Second)
-	img := renderGUI(t, g, 1240, 720, 1)
-	dir := os.Getenv("GUI_SHOT_DIR")
-	if dir == "" {
-		dir = t.TempDir()
-	}
-	f, _ := os.Create(dir + "/gui.png")
-	png.Encode(f, img)
-	f.Close()
-	t.Logf("screenshot: %s/gui.png cell %v", dir, g.focusedPane().view.cellSize())
-	// The dialogs and the session menu, for a look.
-	for name, open := range map[string]func(){
-		"new":      g.openNewSession,
-		"stop":     func() { g.openStop(g.sessions[2]) },
-		"settings": func() { g.dlg = dialog{kind: dlgSettings} },
-		"connect":  func() { g.openConnect() },
-		"menu":     func() { g.dlg = dialog{}; g.menu = &rowMenu{s: g.sessions[2], at: image.Pt(120, 230)} },
-		"palette":  g.openPalette,
-		"help":     func() { g.dlg = dialog{kind: dlgHelp} },
-		"rename":   func() { g.openRename(g.sessions[2]) },
-		"quit":     func() { g.dlg = dialog{kind: dlgQuitAll} },
-	} {
-		g.dlg, g.menu = dialog{}, nil
-		open()
-		g.dlg.opened = time.Now().Add(-time.Second) // past its fade-in
-		img := renderGUI(t, g, 1240, 720, 1)
-		f, _ := os.Create(dir + "/gui-" + name + ".png")
-		png.Encode(f, img)
-		f.Close()
-	}
 }
 
 func TestEncodeKey(t *testing.T) {
@@ -314,9 +267,11 @@ func TestGUIAttachLive(t *testing.T) {
 		return sb.String()
 	}
 	ok := false
-	for i := 0; i < 50 && !ok; i++ {
+	for i := 0; i < 250 && !ok; i++ {
 		ok = strings.Contains(read(0), "hello-gui")
-		time.Sleep(100 * time.Millisecond)
+		if !ok {
+			time.Sleep(20 * time.Millisecond)
+		}
 	}
 	if !ok {
 		t.Fatalf("typed text never echoed; row0 = %q", read(0))
@@ -328,56 +283,6 @@ func TestGUIAttachLive(t *testing.T) {
 	if w := p.em.Width(); w != 90 {
 		t.Errorf("emulator width = %d, want 90", w)
 	}
-}
-
-// TestRenderCost measures the CPU cost per frame on a 200x50 screen: every
-// row changing, one row changing, and nothing changing.
-func TestRenderCost(t *testing.T) {
-	cols, rows := 200, 50
-	e := testPane(t, cols, rows)
-	g := newTestApp(t, e)
-	g.focusedPane().view.setFontPx(14)
-	var ops op.Ops
-	gtx := layout.Context{Ops: &ops, Now: time.Now(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
-	cw, ch := g.focusedPane().view.font.cellW, g.focusedPane().view.font.cellH
-	gtx.Constraints = layout.Exact(image.Pt(cols*cw, rows*ch))
-	frame := func() {
-		ops.Reset()
-		g.focusedPane().view.Layout(gtx, true)
-	}
-	fill := func(seed int) {
-		var sb strings.Builder
-		sb.WriteString("\x1b[H")
-		for y := 0; y < rows; y++ {
-			fmt.Fprintf(&sb, "\x1b[%dm", 31+(y+seed)%6)
-			for x := 0; x < cols/10; x++ {
-				fmt.Fprintf(&sb, "%09d ", (seed*7919+y*31+x)%1000000007)
-			}
-			sb.WriteString("\x1b[0m\r\n")
-		}
-		e.em.Write([]byte(sb.String()))
-	}
-	fill(0)
-	frame()
-	const n = 30
-	start := time.Now()
-	for i := 1; i <= n; i++ {
-		fill(i)
-		frame()
-	}
-	full := time.Since(start) / n
-	start = time.Now()
-	for i := 0; i < n; i++ {
-		e.em.Write([]byte(fmt.Sprintf("\x1b[10;1Hline %d", i)))
-		frame()
-	}
-	one := time.Since(start) / n
-	start = time.Now()
-	for i := 0; i < n; i++ {
-		frame()
-	}
-	steady := time.Since(start) / n
-	t.Logf("200x50 per frame (CPU, no GPU): all rows changed %v, one row changed %v, nothing changed %v", full, one, steady)
 }
 
 // guiDriver runs frames of the whole window through Gio's input router, so
@@ -436,8 +341,8 @@ func TestGUITypingReachesTheSession(t *testing.T) {
 		}
 		return sb.String()
 	}
-	for i := 0; i < 50 && strings.Count(screen(), "hello-gui") < 2; i++ {
-		time.Sleep(50 * time.Millisecond)
+	for i := 0; i < 150 && strings.Count(screen(), "hello-gui") < 2; i++ {
+		time.Sleep(15 * time.Millisecond)
 	}
 	if n := strings.Count(screen(), "hello-gui"); n < 2 {
 		t.Fatalf("typed text not echoed by cat (seen %d times):\n%s", n, screen())
@@ -445,8 +350,8 @@ func TestGUITypingReachesTheSession(t *testing.T) {
 	// Ctrl+C reaches the program: lam's shortcuts need Ctrl+Shift.
 	d.router.Queue(key.Event{Name: "C", Modifiers: key.ModCtrl, State: key.Press})
 	d.frame()
-	for i := 0; i < 50 && !g.focusedPane().p.done.Load(); i++ {
-		time.Sleep(50 * time.Millisecond)
+	for i := 0; i < 150 && !g.focusedPane().p.done.Load(); i++ {
+		time.Sleep(15 * time.Millisecond)
 	}
 	if !g.focusedPane().p.done.Load() {
 		t.Error("Ctrl+C did not end cat")
@@ -642,66 +547,716 @@ func TestGUIConnectLogsInInAPane(t *testing.T) {
 	if g.dlg.kind != dlgNone || g.selected != g.login.session {
 		t.Fatalf("the login pane is not in front: dialog %d, selected %q", g.dlg.kind, g.selected)
 	}
+
+	// autoConnect (lam ssh HOST) starts the same login flow once on the first frame.
+	g2 := newGUIState()
+	g2.settings = defaultSettings()
+	g2.windowFocused = true
+	g2.autoConnect = "tester@" + srv.addr
+	d2 := &guiDriver{t: t, g: g2}
+	d2.frame()
+	deadline = time.Now().Add(10 * time.Second)
+	for g2.login == nil && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		d2.frame()
+	}
+	if g2.login == nil {
+		t.Fatalf("autoConnect: no login pane: dialog %d, %q", g2.dlg.kind, g2.dlg.err)
+	}
+	if g2.autoConnect != "" {
+		t.Error("the connection must be started only once")
+	}
 }
 
-// A click inside the Help card stays in it; only a click outside dismisses it.
-func TestGUIDialogCardIgnoresInsideClicks(t *testing.T) {
-	e := testPane(t, 80, 24)
+// A circle drawn as two arcs comes back to where it started, through the far
+// side.
+func TestArcToCubics(t *testing.T) {
+	segs, err := parseSVGPath(lucideCircle(12, 12, 8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	minX := float32(math.MaxFloat32)
+	for _, s := range segs {
+		if s.op != 'Z' {
+			minX = min(minX, s.p.X)
+		}
+	}
+	if last := segs[len(segs)-2].p; math.Abs(float64(last.X-20)) > 1e-3 || math.Abs(float64(last.Y-12)) > 1e-3 {
+		t.Fatalf("the circle ends at %v", last)
+	}
+	if math.Abs(float64(minX-4)) > 1e-3 {
+		t.Fatalf("the circle reaches x=%v, want 4", minX)
+	}
+}
+
+// A font answer is asked once, reused at the next start, and asked again
+// when something it depends on changed.
+func TestFontCacheReusesAnswersUntilAChange(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("LAM_GUI_FONT", "")
+	calls := filepath.Join(t.TempDir(), "calls")
+	ask := func() string {
+		out, err := cachedFontTool("sh", "-c", "echo x >> "+calls+"; echo answer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	restart := func() {
+		saveFontCache()
+		fontCache.Lock()
+		fontCache.loaded = false
+		fontCache.Unlock()
+	}
+	ran := func() int {
+		data, _ := os.ReadFile(calls)
+		return strings.Count(string(data), "x")
+	}
+	t.Cleanup(restart)
+	restart()
+	if ask() != "answer" || ask() != "answer" || ran() != 1 {
+		t.Fatalf("asked %d times in one run", ran())
+	}
+	restart()
+	if ask() != "answer" || ran() != 1 {
+		t.Fatalf("the next start asked again (%d)", ran())
+	}
+	t.Setenv("LAM_GUI_FONT", "Other Mono") // part of what the answers depend on
+	restart()
+	if ask(); ran() != 2 {
+		t.Fatalf("a change did not ask again (%d)", ran())
+	}
+}
+
+// With no sessions at all the window starts a shell, once: when it is
+// stopped, the window stays empty rather than starting another.
+func TestGUIStartsOneShellOnAnEmptyMachine(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "lam-empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	t.Setenv("LAM_SOCKET_DIR", dir)
+	t.Setenv("XDG_STATE_HOME", dir)
+	g := newGUIState()
+	g.settings = defaultSettings()
+	g.listed = true
+	g.launchDir = dir
+	g.ensureShell()
+	var list []sessionInfo
+	for i := 0; i < 250 && len(list) == 0; i++ {
+		time.Sleep(20 * time.Millisecond)
+		list, _ = backend().List()
+	}
+	if len(list) != 1 || !list[0].Shell || list[0].CWD != dir {
+		t.Fatalf("sessions = %+v", list)
+	}
+	if err := killSession(list[0].Name); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 250; i++ {
+		if l, _ := backend().List(); len(l) == 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	g.runUITasks()
+	g.refreshSessions()
+	g.ensureShell()
+	time.Sleep(100 * time.Millisecond)
+	if l, _ := backend().List(); len(l) != 0 {
+		t.Fatalf("a stopped shell was replaced: %+v", l)
+	}
+}
+
+// A button at the bottom edge shows its tooltip above itself: below there is
+// no window left to draw it in.
+func TestTooltipAtTheBottomEdgeGoesAbove(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	const w, h = 300, 200
+	win, err := headless.NewWindow(w, h)
+	if err != nil {
+		t.Skipf("no headless GPU: %v", err)
+	}
+	defer win.Release()
+	var ops op.Ops
+	gtx := layout.Context{Ops: &ops, Now: time.Now(), Constraints: layout.Exact(image.Pt(w, h)), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
+	button := image.Rect(40, h-38, 70, h-8)
+	g.tooltip(gtx, button, "Settings")
+	if err := win.Frame(&ops); err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	if err := win.Screenshot(img); err != nil {
+		t.Fatal(err)
+	}
+	painted := func(r image.Rectangle) bool {
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			for x := r.Min.X; x < r.Max.X; x++ {
+				if img.RGBAAt(x, y).A != 0 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if !painted(image.Rect(30, button.Min.Y-40, 90, button.Min.Y-4)) {
+		t.Fatal("no tooltip above the button")
+	}
+}
+
+// A newer release shows as a button in the footer and a row in Settings, and
+// the dialog it opens asks before it replaces anything.
+func TestGUIUpdateIsOffered(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	if _, ok := g.upd.available(); ok {
+		t.Fatal("an update is offered before any check")
+	}
+	g.upd.tag = "v9.9.9"
+
+	g.settings.NoUpdateCheck = false
+	vals := g.settingValues()
+	if !strings.HasPrefix(vals[settingVersion][0], "lam ") || vals[settingVersion][1] != "Update to v9.9.9" {
+		t.Fatalf("version row = %q", vals[settingVersion])
+	}
+
+	g.openUpdate()
+	if g.dlg.kind != dlgUpdate {
+		t.Fatal("the update dialog did not open")
+	}
+	title, ok, _, body := g.updateDialogText()
+	if title != "Update lam" || ok != "Update" || !strings.Contains(body[0], "v9.9.9") {
+		t.Fatalf("dialog = %q %q %q", title, ok, body)
+	}
+}
+
+// Typing exit in a shell closes its pane at once, with nothing to say about
+// it: no attach error for the session that just ended.
+func TestGUIExitClosesThePaneQuietly(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	b := nativeBackend{}
+	if err := b.Create("bye", t.TempDir(), "sh"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, b, "bye")
+	g := newGUIState()
+	g.settings = defaultSettings()
+	g.settings.GUIFontSize = defaultGUIFontSize
+	g.applySessions(listSessionsWithError())
+	g.selected = "bye"
+	g.windowFocused = true
+	d := &guiDriver{t: t, g: g}
+	defer g.shutdown()
+	d.frame()
+	d.frame()
+	if g.focusedPane().p == nil {
+		t.Fatalf("session not attached: %q", g.message)
+	}
+	g.focusedPane().p.started = time.Now().Add(-paneRestartHold - time.Second) // an old pane, as one you have used a while
+	d.router.Queue(key.EditEvent{Text: "exit"})
+	d.router.Queue(key.Event{Name: key.NameReturn, State: key.Press})
+	start := time.Now()
+	for time.Since(start) < 3*time.Second {
+		d.frame()
+		if g.message != "" {
+			t.Fatalf("after exit the window says %q", g.message)
+		}
+		gone := true
+		for _, s := range g.allSessions() {
+			if s.Name == "bye" {
+				gone = false
+			}
+		}
+		if gone && g.panes["bye"] == nil {
+			t.Logf("pane closed %v after exit", time.Since(start))
+			if time.Since(start) > 500*time.Millisecond {
+				t.Errorf("closing took %v", time.Since(start))
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("the pane never closed")
+}
+
+func TestLinkAt(t *testing.T) {
+	cols := func(s string) []string { return strings.Split(s, "") }
+	for _, c := range []struct {
+		row  string
+		x    int
+		want string
+	}{
+		{"a  b", 2, ""},
+		{"wrote docs/plan.md.", 8, ""}, // paths are not links
+		{"see https://en.wikipedia.org/wiki/Foo_(bar). ok", 20, "https://en.wikipedia.org/wiki/Foo_(bar)"},
+		{"(see https://a.io/x)", 10, "https://a.io/x"},
+		{"open https://example.com/a?b=1. now", 10, "https://example.com/a?b=1"},
+		{"open https://example.com/a. now", 30, ""},
+		{"mail mailto:me@x.org", 8, "mailto:me@x.org"},
+	} {
+		if got, _ := linkAt(cols(c.row), c.x); got.tok != c.want {
+			t.Errorf("%q at %d = %q, want %q", c.row, c.x, got.tok, c.want)
+		}
+	}
+}
+
+func TestLinkAtColumns(t *testing.T) {
+	row := strings.Split("go to https://a.io/x. ok", "")
+	l, ok := linkAt(row, 8)
+	if !ok || l.lo != 6 || l.hi != 19 {
+		t.Fatalf("link = %+v %v", l, ok)
+	}
+	if isWebLink("https://") || !isWebLink("HTTP://a") || isWebLink("ftp://a") {
+		t.Fatal("isWebLink")
+	}
+}
+
+// The agent's pane underlines a link under the pointer, so Ctrl+click can open it.
+func TestAgentPaneHighlightsLinks(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	e.em.Write([]byte("\x1b[2J\x1b[Hsee https://example.com/page here\r\n"))
+	d := &guiDriver{t: t, g: g}
+	d.frame()
+	d.frame()
+	d.frame()
+	at := time.Duration(0)
+	found := false
+	for y := float32(50); y < 120 && !found; y += 6 {
+		for x := float32(300); x < 700 && !found; x += 6 {
+			at += time.Millisecond
+			d.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(x, y), Time: at})
+			d.frame()
+			found = g.focusedPane().view.linkOn
+		}
+	}
+	if !found {
+		t.Fatalf("no link was highlighted in the agent pane; rows: %v", len(g.focusedPane().view.lines))
+	}
+}
+
+// Every theme is complete and readable: body text, the terminal and
+// secondary text clear 7:1, the faint labels 4.5:1 and the state colours
+// 3:1, on the grounds they are drawn on.
+func TestGUIThemesAreReadable(t *testing.T) {
+	seen := map[string]bool{}
+	for _, e := range guiThemes {
+		th := themeNamed(e.name)
+		if th.Name != e.name || th.Title == "" || seen[e.name] {
+			t.Fatalf("theme %q: name %q title %q", e.name, th.Name, th.Title)
+		}
+		seen[e.name] = true
+		if luminance(th.Bg) < 0.2 != th.Dark {
+			t.Errorf("%s: Dark = %v on a ground of luminance %.2f", e.name, th.Dark, luminance(th.Bg))
+		}
+		for _, c := range []struct {
+			what   string
+			fg, bg color.NRGBA
+			min    float64
+		}{
+			{"text", th.Text, th.Bg, 7},
+			{"text on the sidebar", th.Text, th.Sidebar, 7},
+			{"terminal text", th.TermFg, th.TermBg, 7},
+			{"secondary text", th.TextDim, th.Sidebar, 7},
+			{"secondary text on a selected row", th.TextDim, th.Selected, 7},
+			{"faint labels", th.TextFaint, th.Sidebar, 4.5},
+			{"faint labels on the terminal", th.TextFaint, th.TermBg, 4.5},
+			{"working", th.Accent, th.Sidebar, 3},
+			{"done", th.Unread, th.Sidebar, 3},
+			{"danger", th.Danger, th.Surface, 3},
+			{"primary button label", th.AccentText, th.Accent, 4.5},
+		} {
+			if got := contrast(c.fg, c.bg); got < c.min {
+				t.Errorf("%s: %s contrast %.2f, want %.1f", e.name, c.what, got, c.min)
+			}
+		}
+	}
+	if nextTheme("dark", 1) != "light" || nextTheme("dark", -1) != guiThemes[len(guiThemes)-1].name || nextTheme("nope", 1) != "light" {
+		t.Error("Settings does not go round the themes")
+	}
+	if themeNamed("nope").Name != "dark" {
+		t.Error("an unknown theme should fall back to dark")
+	}
+}
+
+func TestFuzzyScore(t *testing.T) {
+	if fuzzyScore("set", "Settings") < 0 || fuzzyScore("stg", "Settings") < 0 || fuzzyScore("xyz", "Settings") >= 0 {
+		t.Fatal("matching")
+	}
+	if fuzzyScore("set", "Settings") >= fuzzyScore("stg", "Settings") {
+		t.Fatal("a substring should beat scattered letters")
+	}
+	if fuzzyScore("", "anything") != 0 {
+		t.Fatal("an empty query matches everything")
+	}
+}
+
+func TestPaletteRunsAnAction(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	d := &guiDriver{t: t, g: g}
+	g.openPalette()
+	d.frame()
+	d.frame()
+	if len(g.paletteMatches()) < 8 {
+		t.Fatalf("palette offers %d items", len(g.paletteMatches()))
+	}
+	g.dialogText("shortcuts")
+	if got := g.paletteMatches(); len(got) == 0 || got[0].label != "Keyboard shortcuts" {
+		t.Fatalf("matches for shortcuts = %v", got)
+	}
+	g.dialogKey(d.gtx(), key.Event{Name: key.NameReturn, State: key.Press})
+	if g.dlg.kind != dlgHelp {
+		t.Fatalf("dialog = %v after Enter", g.dlg.kind)
+	}
+}
+
+func TestPaletteGoesToASession(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	d := &guiDriver{t: t, g: g}
+	g.openPalette()
+	d.frame()
+	g.dialogText("opencode")
+	m := g.paletteMatches()
+	if len(m) == 0 || m[0].label != "opencode-notes" {
+		t.Fatalf("matches = %v", m)
+	}
+	g.dialogKey(d.gtx(), key.Event{Name: key.NameReturn, State: key.Press})
+	if g.selected != "opencode-notes" {
+		t.Fatalf("selected %q", g.selected)
+	}
+}
+
+func (d *guiDriver) gtx() layout.Context { return layout.Context{} }
+
+// Every pane is a session: another one can be put beside the one in front,
+// a split starts a shell next to it, and closing a pane closes the gap.
+func TestGUISplitsPanes(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	b := nativeBackend{}
+	for _, n := range []string{"gui-one", "gui-two"} {
+		if err := b.Create(n, t.TempDir(), "cat"); err != nil {
+			t.Fatal(err)
+		}
+		defer killAndWait(t, b, n)
+	}
+	g := newGUIState()
+	g.settings = defaultSettings()
+	g.settings.GUIFontSize = defaultGUIFontSize
+	g.applySessions(listSessionsWithError())
+	g.selected = "gui-one"
+	g.windowFocused = true
+	d := &guiDriver{t: t, g: g}
+	defer g.shutdown()
+	d.frame()
+	d.frame()
+	found := false
+	for _, it := range g.paletteAll() {
+		found = found || it.label == "Show gui-two beside"
+	}
+	if !found {
+		t.Fatal("the palette does not offer the other session")
+	}
+	g.placeBeside("gui-two", splitRight)
+	d.frame()
+	d.frame()
+	if g.panes["gui-one"] == nil || g.panes["gui-two"] == nil || g.selected != "gui-two" {
+		t.Fatalf("panes = %v, selected %q", g.panes, g.selected)
+	}
+	if len(loadSettings().Layouts) != 1 {
+		t.Fatal("the layout was not saved")
+	}
+	// Selecting either session shows the split; Ctrl+Alt+← goes back.
+	g.moveFocus(-1, 0)
+	if g.selected != "gui-one" {
+		t.Fatalf("focus went to %q", g.selected)
+	}
+	// A split starts a shell in the pane's folder, beside it.
+	g.splitPane(splitDown)
+	var shell string
+	for i := 0; i < 200 && shell == ""; i++ {
+		d.frame()
+		time.Sleep(20 * time.Millisecond)
+		if g.selected != "gui-one" {
+			shell = g.selected
+		}
+	}
+	if shell == "" {
+		t.Fatal("no shell was split off")
+	}
+	defer killAndWait(t, b, shell)
+	for i := 0; i < 200 && g.panes[shell] == nil; i++ {
+		g.refreshSessions()
+		d.frame()
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := g.currentLayout().names(); len(got) != 3 || g.panes[shell] == nil {
+		t.Fatalf("layout = %v", got)
+	}
+	g.dropFromLayouts("gui-two")
+	if got := g.currentLayout().names(); len(got) != 2 {
+		t.Fatalf("after taking one out: %v", got)
+	}
+	d.frame()
+	// A pane no longer shown stays attached for a while, so going back is
+	// instant; one hidden for long is let go.
+	if g.panes["gui-two"] == nil {
+		t.Fatal("a pane just hidden was let go")
+	}
+	g.panes["gui-two"].lastSeen = time.Now().Add(-hiddenPaneKeep - time.Second)
+	d.frame()
+	if g.panes["gui-two"] != nil {
+		t.Fatal("a pane hidden for long stayed attached")
+	}
+}
+
+// The sidebar is one list: with a host connected each machine's sessions
+// come under its heading, this machine's first, even when the same folder
+// is open on both. A folded machine keeps only its heading.
+func TestGUISidebarListsEveryMachine(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	local := len(g.sidebarRows(g.sessions))
+	for _, r := range g.sidebarRows(g.sessions)[2:] {
+		if r.machine {
+			t.Fatal("a second machine with no host connected")
+		}
+	}
+	g.mb.SetRemote(&fakeBackend{name: "ssh:build-box"})
+	g.remote.Store(true)
+	g.sessions = append(g.sessions,
+		sessionInfo{Name: "build-box/claude-api", Host: "build-box", CWD: "/home/user/src/api", Command: "claude", Activity: "active", Unread: true},
+		sessionInfo{Name: "build-box/shell-data", Host: "build-box", CWD: "/srv/data", Shell: true, Activity: "quiet"},
+	)
+	g.sessions = sortedCopy(g.sessions)
+	rows := g.sidebarRows(g.sessions)
+	var machines []guiRow
+	host := "?"
+	for _, r := range rows {
+		if r.machine {
+			machines, host = append(machines, r), r.host
+			continue
+		}
+		if r.isSession() && r.s.Host != host {
+			t.Fatalf("%s listed under machine %q", r.s.Name, host)
+		}
+	}
+	if len(machines) != 2 || machines[0].host != "" || machines[1].host != "build-box" {
+		t.Fatalf("machine rows = %+v", machines)
+	}
+	if rows[0].label != "Spaces" || len(rows) != local+1+2 { // the host's row and its two sessions
+		t.Fatalf("rows = %d, want %d", len(rows), local+3)
+	}
+	g.toggleProject(machineKey("build-box"))
+	if got := len(g.sidebarRows(g.sessions)); got != local+1 {
+		t.Fatalf("rows with the host folded = %d, want %d", got, local+1)
+	}
+	g.toggleProject(machineKey("build-box"))
+}
+
+// As herdr's window lists its spaces: under "Spaces", this computer and then
+// the hosts connected to before, each a machine row; a connected machine's
+// sessions are one row each under it, a host not connected has none.
+func TestGUISidebarListsMachinesAndTheirSessions(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	g.settings.GUIHosts = []string{"fedora"}
+	g.mu.Lock()
+	g.sessions = []sessionInfo{
+		{Name: "claude-a", CWD: "/x/a", Command: "claude", Activity: activityActive},
+		{Name: "codex-a", CWD: "/x/a", Command: "codex", Activity: activityBlocked},
+		{Name: "shell-b", CWD: "/x/b", Shell: true, Activity: activityQuiet},
+	}
+	g.mu.Unlock()
+	rows := g.sidebarRows(g.sessions)
+	if len(rows) != 6 || !rows[0].section || rows[0].label != "Spaces" {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if m := rows[1]; !m.machine || m.host != "" || !m.connected || m.label != "This computer" {
+		t.Fatalf("this computer = %+v", m)
+	}
+	for _, r := range rows[2:5] {
+		if !r.isSession() {
+			t.Fatalf("not a session row: %+v", r)
+		}
+	}
+	if m := rows[5]; !m.machine || m.host != "fedora" || m.connected {
+		t.Fatalf("a host connected to before = %+v", m)
+	}
+	g.toggleProject(machineKey(""))
+	if got := len(g.sidebarRows(g.sessions)); got != 3 { // folded: Spaces and the two machines
+		t.Fatalf("rows with this computer folded = %d", got)
+	}
+}
+
+func sortedCopy(list []sessionInfo) []sessionInfo {
+	out := append([]sessionInfo(nil), list...)
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && sessionLess(out[j], out[j-1]); j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out
+}
+
+// A host connected to before is kept for the connect dialog until it is
+// forgotten.
+func TestForgetHost(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	g.settings.GUIHosts = []string{"fedora", "lab-box"}
+	g.forgetHost("fedora")
+	if got := g.settings.GUIHosts; len(got) != 1 || got[0] != "lab-box" {
+		t.Fatalf("after forgetting: %v", got)
+	}
+}
+
+func TestGUINewSessionFollowsTheSelectedMachine(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	g.mb.SetRemote(&fakeBackend{name: "ssh:build-box"})
+	g.remote.Store(true)
+	g.mu.Lock()
+	g.sessions = append(g.sessions, sessionInfo{Name: "build-box/claude", Host: "build-box", CWD: "/srv/api", Command: "claude"})
+	g.mu.Unlock()
+	g.selectSession("build-box/claude")
+	if g.tabHost() != "build-box" {
+		t.Fatalf("tab host = %q", g.tabHost())
+	}
+	g.selectSession(g.sessions[0].Name) // a session of this machine
+	g.openNewSession()
+	if g.dlg.kind != dlgNewSession || g.dlg.wizard.host != "" {
+		t.Fatalf("the dialog is for host %q, want this machine", g.dlg.wizard.host)
+	}
+	g.closeDialog()
+	g.selectSession("build-box/claude")
+	g.openNewSession()
+	if g.dlg.wizard.host != "build-box" {
+		t.Fatalf("the dialog is for host %q, want build-box", g.dlg.wizard.host)
+	}
+}
+
+// A card taller than the window keeps its title and buttons and scrolls its
+// content: the last setting can be reached on a short window.
+func TestGUISettingsScrollOnAShortWindow(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	g.dlg = dialog{kind: dlgSettings}
+	renderGUI(t, g, 900, 330, 1)
+	if g.dlg.scroll != 0 {
+		t.Fatalf("scrolled before anything moved: %d", g.dlg.scroll)
+	}
+	g.dlg.row, g.dlg.reveal = guiSettingsRows-1, true
+	for range 3 {
+		renderGUI(t, g, 900, 330, 1)
+	}
+	if g.dlg.scroll == 0 {
+		t.Fatal("the last row was not scrolled into view")
+	}
+}
+
+// The sidebar's own button hides it, and the header's brings it back.
+func TestGUISidebarToggleButtons(t *testing.T) {
+	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
 	d := &guiDriver{t: t, g: g}
 	d.frame()
-	g.dlg = dialog{kind: dlgHelp}
+	d.frame()
+	if _, ok := g.buttons["side-toggle"]; !ok {
+		t.Fatal("no hide button in the sidebar")
+	}
+	g.hideSide = true
 	d.frame()
 	d.frame()
-	click := func(x, y float32) {
-		p := f32.Pt(x, y)
-		d.router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: p},
-			pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: p})
-		d.frame()
-		d.frame()
-	}
-	click(550, 120) // the card's title area
-	if g.dlg.kind != dlgHelp {
-		t.Fatalf("a click inside the card closed it (dialog %d)", g.dlg.kind)
-	}
-	click(700, 690) // below the card: the dimmed window
-	if g.dlg.kind != dlgNone {
-		t.Fatalf("a click outside left dialog %d open", g.dlg.kind)
+	if _, ok := g.buttons["side-show"]; !ok {
+		t.Fatal("no show button in the header")
 	}
 }
 
-// A split, for a look: the session, a shell below it and another beside.
-func TestRenderSplitScreenshot(t *testing.T) {
+// Messages stack, go by themselves, can be clicked away, and may carry an action.
+func TestGUIToastsStackAndAct(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
-	e.em.Write([]byte(demoScreen))
-	for _, n := range []int{3, 4} {
-		p := testPane(t, 60, 20)
-		p.name, p.identity = g.sessions[n].Name, sessionIdentity(g.sessions[n])
-		p.em.Write([]byte("\x1b[38;5;108muser@host\x1b[0m:\x1b[34m~/src/lam\x1b[0m$ go test ./...\r\nok  \tlam\t3.1s\r\n$ "))
-		g.adoptPane(g.sessions[n].Name, p)
+	d := &guiDriver{t: t, g: g}
+	ran := false
+	g.say("first")
+	g.say("first") // the same message is not stacked twice
+	g.sayAction("Retry", func() { ran = true }, "second")
+	if len(g.toasts) != 2 {
+		t.Fatalf("toasts = %d", len(g.toasts))
 	}
-	root := &paneNode{Name: "claude-lam"}
-	root.splitAt("claude-lam", "opencode-notes", splitRight)
-	root.splitAt("claude-lam", "shell-lam", splitDown)
-	g.layouts = paneLayouts{root}
-	g.windowFocused = true
-	img := renderGUI(t, g, 1240, 720, 1)
-	dir := os.Getenv("GUI_SHOT_DIR")
-	if dir == "" {
-		dir = t.TempDir()
+	d.frame()
+	d.frame()
+	g.hits["toast-act-1"] = true
+	d.frame()
+	if !ran || len(g.toasts) != 1 {
+		t.Fatalf("action ran %v, toasts left %d", ran, len(g.toasts))
 	}
-	f, _ := os.Create(dir + "/split.png")
-	png.Encode(f, img)
-	f.Close()
-	// And the sidebar by state, at twice the scale.
-	g.setGroupByState(true)
-	defer g.setGroupByState(false)
-	img = renderGUI(t, g, 1240, 720, 2)
-	f, _ = os.Create(dir + "/by-state.png")
-	png.Encode(f, img)
-	f.Close()
-	if g.panes["shell-lam"] == nil || g.panes["opencode-notes"] == nil {
-		t.Fatalf("panes = %v", g.panes)
+	g.toasts[0].until = time.Now().Add(-time.Second)
+	d.frame()
+	if len(g.toasts) != 0 {
+		t.Fatal("an expired toast stayed")
+	}
+}
+
+// By state the sessions are under the state they are in, the most pressing
+// first.
+func TestGUISidebarGroupsByState(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	g.settings.GUIGroup = "state"
+	g.mu.Lock()
+	g.sessions = []sessionInfo{
+		{Name: "a", CWD: "/x/a", Command: "claude", Activity: activityActive},
+		{Name: "b", CWD: "/x/a", Command: "codex", Activity: activityBlocked},
+		{Name: "c", CWD: "/x/b", Shell: true, Activity: activityQuiet},
+		{Name: "d", CWD: "/x/b", Command: "claude", Unread: true},
+	}
+	g.mu.Unlock()
+	var heads []sessionPhase
+	for _, r := range g.sidebarRows(g.sessions) {
+		if r.stateHead {
+			heads = append(heads, r.state)
+		}
+	}
+	if want := []sessionPhase{stateBlocked, stateUnread, stateWorking, stateIdle}; !slices.Equal(heads, want) {
+		t.Fatalf("state headings = %v, want %v", heads, want)
+	}
+}
+
+// Selecting a done session reads it, and it stays under Done until another
+// is selected, so stepping with the keys does not skip a neighbour.
+func TestGUISidebarStepsThroughDoneWithoutSkipping(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	g.settings.GUIGroup = "state"
+	g.mu.Lock()
+	g.sessions = []sessionInfo{
+		{Name: "a", CWD: "/x/a", Command: "claude", Unread: true},
+		{Name: "b", CWD: "/x/b", Command: "claude", Unread: true},
+		{Name: "c", CWD: "/x/c", Command: "claude"},
+	}
+	g.mu.Unlock()
+	g.rowsVer.Add(1)
+	order := func() (names []string) {
+		for _, r := range g.cachedRows() {
+			if r.isSession() {
+				names = append(names, r.s.Name)
+			}
+		}
+		return
+	}
+	g.selectSession("a")
+	if got := order(); len(got) != 3 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("order after reading a: %v", got)
+	}
+	g.stepSession(1)
+	if g.selected != "b" {
+		t.Fatalf("next from a went to %q, not b", g.selected)
 	}
 }

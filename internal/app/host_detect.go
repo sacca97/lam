@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"time"
 
 	gh "go.mitchellh.com/libghostty"
@@ -59,21 +60,40 @@ type paneWatch struct {
 	state       string    // as published
 	idleSince   time.Time // a working agent first looked idle; zero when not pending
 	idleLooks   int
-	lastOutput  int64 // what the last screen read saw, to skip reads of an unchanged pane
+	checked     bool
+	lastGen     uint64 // what the last screen read saw, to skip reads of an unchanged pane
 	lastTitle   *string
 	lastProg    *string
 	recordedCmd string // the agent command line in the restore list
+}
+
+func watchIntervalOverride() (time.Duration, bool) {
+	if s := os.Getenv("LAM_WATCH_INTERVAL"); s != "" {
+		if d, err := time.ParseDuration(s); err == nil && d > 0 {
+			return d, true
+		}
+	}
+	return 0, false
 }
 
 // watchPane looks at the pane until the session ends.
 func (h *hostSession) watchPane() {
 	var w paneWatch
 	var seen paneSeen
-	timer := time.NewTimer(paneWatchEvery)
+	every, quiet, recheck := paneWatchEvery, quietPaneEvery, pendingIdleRecheck
+	if d, ok := watchIntervalOverride(); ok {
+		every, quiet = d, d
+		if d < recheck {
+			recheck = d
+		}
+	}
+	timer := time.NewTimer(every)
 	defer timer.Stop()
 	for {
 		select {
 		case <-h.exited:
+			return
+		case <-h.handed:
 			return
 		case <-timer.C:
 		}
@@ -83,13 +103,13 @@ func (h *hostSession) watchPane() {
 		h.keepAwakeWhileWorking()
 		switch {
 		case !w.idleSince.IsZero():
-			timer.Reset(pendingIdleRecheck)
+			timer.Reset(recheck)
 		case w.agent == "" && now.Sub(time.Unix(0, h.lastOutputAt.Load())) > quietPaneAfter:
 			// A shell at rest: starting an agent prints first, so a look a
 			// second is soon enough, and twenty idle shells cost little.
-			timer.Reset(quietPaneEvery)
+			timer.Reset(quiet)
 		default:
-			timer.Reset(paneWatchEvery)
+			timer.Reset(every)
 		}
 	}
 }
@@ -126,11 +146,11 @@ func (h *hostSession) lookAtPane(w *paneWatch, now time.Time) {
 		return
 	}
 	// Nothing new on screen: the last reading stands.
-	out, title, prog := h.lastOutputAt.Load(), h.rawTitle.Load(), h.progress.Load()
-	if w.idleSince.IsZero() && w.state != "" && out == w.lastOutput && title == w.lastTitle && prog == w.lastProg {
+	gen, title, prog := h.termGen.Load(), h.rawTitle.Load(), h.progress.Load()
+	if w.idleSince.IsZero() && w.checked && gen == w.lastGen && title == w.lastTitle && prog == w.lastProg {
 		return
 	}
-	w.lastOutput, w.lastTitle, w.lastProg = out, title, prog
+	w.checked, w.lastGen, w.lastTitle, w.lastProg = true, gen, title, prog
 	in := detectInput{Screen: h.screenText()}
 	if title != nil {
 		in.Title = *title

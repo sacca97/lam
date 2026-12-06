@@ -335,7 +335,13 @@ type termFont struct {
 	// FreeType faces, when FreeType is available: hinted the way the
 	// desktop hints its own text. Nil entries use the x/image faces above.
 	ft         [4]*ftFace
-	ftFallback map[faceKey]*ftFace
+	ftFallback map[ftFaceKey]*ftFace
+}
+
+type ftFaceKey struct {
+	f     *fontFile
+	px    float64
+	style uint8
 }
 
 var termFontFiles struct {
@@ -379,7 +385,7 @@ func newTermFont(px float64, fallback *fallbackFonts) *termFont {
 	}
 	t.thin = max(1, int(math.Round(px/14)))
 	if r := t.ft[styleRegular]; r != nil {
-		t.ftFallback = map[faceKey]*ftFace{}
+		t.ftFallback = map[ftFaceKey]*ftFace{}
 		adv, ok := r.advance('M')
 		if !ok {
 			adv = px * 0.6
@@ -429,13 +435,13 @@ func (t *termFont) rasterizeFT(runes []rune, style uint8, w, h int) *glyphMask {
 		if f == nil {
 			return nil // looked up in the background; drawn once found
 		}
-		face = t.ftFallbackFace(f, t.px)
+		face = t.ftFallbackFace(f, t.px, style)
 		if face == nil {
 			return nil
 		}
 		// A glyph wider than its cells is drawn from a smaller size.
 		if adv, ok := face.advance(runes[0]); ok && adv > float64(w)+0.5 {
-			if small := t.ftFallbackFace(f, t.px*float64(w)/adv); small != nil {
+			if small := t.ftFallbackFace(f, t.px*float64(w)/adv, style); small != nil {
 				face = small
 			}
 		}
@@ -457,12 +463,20 @@ func (t *termFont) rasterizeFT(runes []rune, style uint8, w, h int) *glyphMask {
 	return &glyphMask{mask: dst, off: image.Pt(-pad, 0)}
 }
 
-func (t *termFont) ftFallbackFace(f *fontFile, px float64) *ftFace {
-	k := faceKey{f, math.Round(px*4) / 4}
+func (t *termFont) ftFallbackFace(f *fontFile, px float64, style uint8) *ftFace {
+	k := ftFaceKey{f, math.Round(px*4) / 4, style}
 	if face, ok := t.ftFallback[k]; ok {
 		return face
 	}
-	face := openFTFace(f, k.px, false, false)
+	if len(t.ftFallback) >= 64 {
+		for _, old := range t.ftFallback {
+			old.close()
+		}
+		clear(t.ftFallback)
+	}
+	bold := style == styleBold || style == styleBoldItalic
+	italic := style == styleItalic || style == styleBoldItalic
+	face := openFTFace(f, k.px, bold, italic)
 	t.ftFallback[k] = face
 	return face
 }

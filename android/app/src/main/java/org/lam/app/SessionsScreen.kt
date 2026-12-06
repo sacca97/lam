@@ -43,7 +43,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -125,7 +124,9 @@ fun SessionsScreen(onDisconnect: () -> Unit, vm: SessionsViewModel = viewModel()
         },
     ) { inner ->
         Box(Modifier.fillMaxSize().padding(inner)) {
-            val groups = state.sessions.groupBy { it.folder }.toList().sortedBy { project(it.first) }
+            val groups = remember(state.sessions) {
+                state.sessions.groupBy { it.folder }.toList().sortedBy { project(it.first) }
+            }
             LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 groups.forEach { (folder, items) ->
                     item(key = "h:$folder") {
@@ -176,8 +177,7 @@ internal fun SessionRow(s: SessionItem, selected: Boolean = false, onClick: () -
         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(10.dp).clip(CircleShape)
-                    .background(if (s.working || s.unread) color else Color.Transparent)
-                    .let { if (s.working || s.unread) it else it.background(scheme.outlineVariant) },
+                    .background(if (s.working || s.unread) color else scheme.outlineVariant),
             )
             Column(Modifier.padding(start = 14.dp)) {
                 Text(s.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (selected) scheme.primary else scheme.onSurface)
@@ -205,7 +205,8 @@ internal fun launcherLabel(launcher: String) = when (launcher) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun NewSessionDialog(vm: SessionsViewModel, onDismiss: () -> Unit, onCreated: (String) -> Unit) {
-    val prefs = LocalContext.current.getSharedPreferences("lam", android.content.Context.MODE_PRIVATE)
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("lam", android.content.Context.MODE_PRIVATE) }
     var choices by remember { mutableStateOf<List<String>?>(null) }
     var home by remember { mutableStateOf("") }
     var launcher by remember { mutableStateOf("") }

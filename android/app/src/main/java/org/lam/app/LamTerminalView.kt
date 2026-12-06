@@ -10,6 +10,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.view.View
+import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 
 /**
@@ -36,7 +37,40 @@ class LamTerminalView(context: Context, private val target: TerminalView) : View
     /** Called with the line being typed, empty once it is sent or cleared. */
     var onPending: (String, Int) -> Unit = { _, _ -> }
 
+    private data class PendingSubmission(val session: TerminalSession?, val text: String)
+
     private var connection: Connection? = null
+    private val pendingSubmissions = ArrayDeque<PendingSubmission>()
+    private var pendingEnter: Runnable? = null
+
+    /** Cancels any delayed Enter callback and queued submissions on this view. */
+    fun cancelPending() {
+        pendingEnter?.let { removeCallbacks(it) }
+        pendingEnter = null
+        pendingSubmissions.clear()
+    }
+
+    private fun enqueueSubmit(text: String) {
+        pendingSubmissions.addLast(PendingSubmission(currentSession, text))
+        if (pendingEnter == null) drainNextSubmission()
+    }
+
+    private fun drainNextSubmission() {
+        if (pendingEnter != null || pendingSubmissions.isEmpty()) return
+        val next = pendingSubmissions.removeFirst()
+        if (next.text.isNotEmpty()) {
+            val b = next.text.replace('\n', '\r').toByteArray()
+            next.session?.write(b, 0, b.size)
+        }
+        // Its own keypress, after the text: a program such as claude reads text that arrives in one burst as a paste.
+        val enter = Runnable {
+            pendingEnter = null
+            next.session?.write(byteArrayOf(13), 0, 1)
+            drainNextSubmission()
+        }
+        pendingEnter = enter
+        postDelayed(enter, if (next.text.isEmpty()) 0L else 80L)
+    }
 
     /**
      * The line being typed. It belongs to this view, not to one input connection: the
@@ -123,10 +157,7 @@ class LamTerminalView(context: Context, private val target: TerminalView) : View
         /** Enter: the line goes to the terminal. */
         private fun submit() {
             val text = editable!!.toString()
-            if (text.isNotEmpty()) write(PendingInput.lineToSend(text)) // in live mode, just what is still being composed
-            // Its own keypress, after the text: see PendingInput.lineToSend.
-            val session = currentSession // the one the line went to, even if the person switches meanwhile
-            postDelayed({ session?.write(byteArrayOf(13), 0, 1) }, PendingInput.enterDelayMs(text))
+            enqueueSubmit(text)
             empty()
         }
 
@@ -147,6 +178,20 @@ class LamTerminalView(context: Context, private val target: TerminalView) : View
         }
 
         override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
+            if (lineMode && text.contains('\n')) {
+                val parts = text.toString().split('\n')
+                for (i in 0 until parts.lastIndex) {
+                    val part = parts[i]
+                    if (part.isNotEmpty()) super.commitText(part, 1)
+                    submit()
+                }
+                val trailing = parts.last()
+                if (trailing.isNotEmpty()) {
+                    super.commitText(trailing, 1)
+                    changed()
+                }
+                return true
+            }
             val ok = super.commitText(text, newCursorPosition)
             changed()
             flushIfLive()
@@ -174,7 +219,7 @@ class LamTerminalView(context: Context, private val target: TerminalView) : View
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
             val held = Selection.getSelectionStart(editable!!).coerceAtLeast(0)
-            repeat(PendingInput.backspacesBeyondBuffer(held, beforeLength)) { write("\u007f") }
+            repeat(maxOf(0, beforeLength - held)) { write("\u007f") }
             val ok = super.deleteSurroundingText(minOf(beforeLength, held), afterLength)
             changed()
             return ok

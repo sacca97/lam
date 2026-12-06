@@ -62,7 +62,11 @@ func (g *guiApp) paletteAll() []paletteItem {
 		add(icPencil, "Rename "+displayName(s), mod+"R", func() { g.openRename(s) })
 		add(icStop, "Stop "+displayName(s), mod+"W", func() { g.openStop(s) })
 		add(icSplitRight, "Split right", mod+"D", func() { g.splitPane(splitRight) })
-		add(icSplitDown, "Split down", mod+"T", func() { g.splitPane(splitDown) })
+		splitDownKeys := mod + "T"
+		if guiMac {
+			splitDownKeys = "⌘⇧D"
+		}
+		add(icSplitDown, "Split down", splitDownKeys, func() { g.splitPane(splitDown) })
 		add(icZoomIn, "Zoom the pane", mod+"Z", func() { g.zoomed = !g.zoomed })
 		if g.layouts.of(s.Name) != nil {
 			add(icTakeOut, "Take "+displayName(s)+" out of the split", "", func() { g.dropFromLayouts(s.Name) })
@@ -114,7 +118,12 @@ func fuzzyScore(q, s string) int {
 
 // paletteMatches are the items that match the query, best first.
 func (g *guiApp) paletteMatches() []paletteItem {
-	q := g.dlg.field.String()
+	d := &g.dlg
+	q := d.field.String()
+	ver := g.rowsVer.Load()
+	if d.palValid && d.palQuery == q && d.palVer == ver && d.palSelected == g.selected {
+		return d.palCache
+	}
 	all := g.paletteAll()
 	type scored struct {
 		it    paletteItem
@@ -134,6 +143,7 @@ func (g *guiApp) paletteMatches() []paletteItem {
 	for i, h := range hits {
 		out[i] = h.it
 	}
+	d.palCache, d.palQuery, d.palVer, d.palSelected, d.palValid = out, q, ver, g.selected, true
 	return out
 }
 
@@ -243,18 +253,34 @@ func (g *guiApp) layoutPalette(gtx layout.Context) {
 			if it.s != nil {
 				g.stateDot(gtx, mark, g.rowPhase(*it.s))
 			} else {
-				drawIcon(gtx, it.icon, mark, is, g.th.TextDim)
+				drawIcon(gtx, it.icon, mark, is, col)
 			}
 			x := gtx.Dp(rowInset) + is + gtx.Dp(10)
 			right := r.Dx() - gtx.Dp(rowInset)
 			if it.keys != "" {
 				right -= g.keyChips(gtx, right, cy, it.keys, true) + gtx.Dp(12)
 			}
-			lw := g.drawTextMid(gtx, image.Pt(x, cy), g.th.UISize, font.Medium, col, it.label, right-x)
+			lw := g.drawTextMid(gtx, image.Pt(x, cy), g.th.UISize, font.Normal, col, it.label, right-x)
 			if it.detail != "" && right-x-lw > gtx.Dp(40) {
 				g.drawTextMid(gtx, image.Pt(x+lw+gtx.Dp(10), cy), g.th.TinySize, font.Normal, g.th.TextFaint, it.detail, right-x-lw-gtx.Dp(10))
 			}
 		}()
+	}
+	if len(items) > visible {
+		listH := visible * rowH
+		trackPad := gtx.Dp(4)
+		trackH := max(1, listH-2*trackPad)
+		thumbH := max(gtx.Dp(20), trackH*visible/len(items))
+		thumbH = min(thumbH, trackH)
+		maxPalScroll := len(items) - visible
+		thumbY := y + trackPad
+		if maxPalScroll > 0 && trackH > thumbH {
+			thumbY += (trackH - thumbH) * d.scroll / maxPalScroll
+		}
+		sbW := max(2, gtx.Dp(3))
+		sbX := w - gtx.Dp(3) - sbW
+		sbR := image.Rect(sbX, thumbY, sbX+sbW, thumbY+thumbH)
+		paint.FillShape(gtx.Ops, g.th.Border, clip.UniformRRect(sbR, sbW/2).Op(gtx.Ops))
 	}
 	if chosen != nil {
 		g.closeDialog()

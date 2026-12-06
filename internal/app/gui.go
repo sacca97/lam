@@ -59,26 +59,24 @@ const (
 )
 
 type guiApp struct {
-	watch               *sessionWatch // this machine's server, telling when its sessions change
-	copyMu              sync.Mutex
-	copyQueue           []string // text programs copied with OSC 52, for the next frame
-	copyHooked          bool
-	th                  guiTheme
-	win                 *app.Window
-	dirty               *dirtyFlag
-	shaper              *text.Shaper
-	fb                  *fallbackFonts
-	settings            uiSettings
-	launchDir           string
-	localHost           string // cached name of this machine
-	autoConnect         string // a host to connect to once the window is up (lam ssh HOST)
-	moreShown, moreNext string // the session whose three dots are shown, last frame and this one
-	plusShown, plusNext string // the same for the + on a project heading
-	pathSource          sessionDirectorySource
-	remote              atomic.Bool
-	mb                  *multiBackend // this machine's sessions and the connected host's
-	restorer            sessionRestorer
-	upd                 guiUpdate // the newer release, if any, and the install
+	watch       *sessionWatch // this machine's server, telling when its sessions change
+	copyMu      sync.Mutex
+	copyQueue   []string // text programs copied with OSC 52, for the next frame
+	copyHooked  bool
+	th          guiTheme
+	win         *app.Window
+	dirty       *dirtyFlag
+	shaper      *text.Shaper
+	fb          *fallbackFonts
+	settings    uiSettings
+	launchDir   string
+	localHost   string // cached name of this machine
+	autoConnect string // a host to connect to once the window is up (lam ssh HOST)
+	pathSource  sessionDirectorySource
+	remote      atomic.Bool
+	mb          *multiBackend // this machine's sessions and the connected host's
+	restorer    sessionRestorer
+	upd         guiUpdate // the newer release, if any, and the install
 
 	// Shared with the list refresher and notification callbacks.
 	mu            sync.Mutex
@@ -110,7 +108,6 @@ type guiApp struct {
 	collapsed map[string]bool
 	focus     guiFocus
 	rowCache  rowCache
-	nextAge   time.Time // the soonest a visible age label changes
 	shapes    map[shapeKey]shapedLine
 	shapesOld map[shapeKey]shapedLine
 
@@ -120,21 +117,23 @@ type guiApp struct {
 	pending    map[string]time.Time // panes whose session was started but is not listed yet
 	zoomed     bool                 // the selected pane fills the main area
 	probe      *termView            // measures the grid of a pane not attached yet
+	termFont   *termFont            // shared terminal font across panes
+	termFontPx float64
 	attachFail map[string]time.Time
 	attaching  map[string]bool // remote panes whose attach is under way
 	emptyTried bool            // a shell was started for an empty machine
 
-	dlg      dialog
-	message  string
-	msgUntil time.Time
+	dlg     dialog
+	message string
 
-	rowClicks map[string]*widget.Clickable
-	rowTags   map[string]*bool
-	headers   map[string]*widget.Clickable
-	buttons   map[string]*widget.Clickable
-	hits      map[string]bool // buttons clicked, read before they are laid out
-	list      layout.List
-	pruned    struct {
+	rowClicks  map[string]*widget.Clickable
+	rowTags    map[string]*bool
+	keyFilters []event.Filter
+	headers    map[string]*widget.Clickable
+	buttons    map[string]*widget.Clickable
+	hits       map[string]bool // buttons clicked, read before they are laid out
+	list       layout.List
+	pruned     struct {
 		ver   uint64
 		n     int
 		first *sessionInfo
@@ -152,11 +151,25 @@ type guiApp struct {
 	dragging  int    // 0 none, 1 sidebar edge
 	lastEdge  time.Time
 	menu      *rowMenu
+	ctxMenu   *contextMenu
 	pressTag  bool
 	lastPress image.Point // window position of the last pointer press
 	finishes  *finishWatcher
 	notices   noticeWatcher
 	maximized bool
+}
+
+// sharedTermFont returns the terminal font at px device pixels, recreating it
+// when px changes and closing the previous one.
+func (g *guiApp) sharedTermFont(px float64) *termFont {
+	if g.termFont != nil && g.termFontPx == px {
+		return g.termFont
+	}
+	if g.termFont != nil {
+		g.termFont.close()
+	}
+	g.termFont, g.termFontPx = newTermFont(px, g.fb), px
+	return g.termFont
 }
 
 // fontSize is the terminal text size in sp: the zoomed size, or 14. The
@@ -394,7 +407,9 @@ func (g *guiApp) clearSeen(name string) bool {
 	defer g.mu.Unlock()
 	for i := range g.sessions {
 		if g.sessions[i].Name == name && g.sessions[i].Unread {
-			g.sessions[i].Unread = false
+			sessions := slices.Clone(g.sessions)
+			sessions[i].Unread = false
+			g.sessions = sessions
 			g.holdName = name // it stays where it was in the list
 			g.rowsVer.Add(1)
 			go clearUnread(name)
@@ -527,6 +542,10 @@ func (g *guiApp) shutdown() {
 	for name := range g.panes {
 		g.dropPane(name)
 	}
+	if g.termFont != nil {
+		g.termFont.close()
+		g.termFont = nil
+	}
 	guiAwake.Release()
 }
 
@@ -591,8 +610,7 @@ const maxToasts = 4
 func (g *guiApp) sayAction(label string, act func(), format string, args ...any) {
 	text := fmt.Sprintf(format, args...)
 	g.message = text
-	g.msgUntil = time.Now().Add(6 * time.Second)
-	t := toast{text: text, until: g.msgUntil, action: label, run: act}
+	t := toast{text: text, until: time.Now().Add(6 * time.Second), action: label, run: act}
 	for i := range g.toasts {
 		if g.toasts[i].text == text { // the same thing again: keep one, refreshed
 			g.toasts[i] = t
@@ -617,8 +635,13 @@ func (g *guiApp) selectSession(name string) {
 	}
 	g.selected = name
 	g.revealSel = true
+	cloned := false
 	for i := range g.sessions {
 		if g.sessions[i].Name == name && g.sessions[i].Unread {
+			if !cloned {
+				g.sessions = slices.Clone(g.sessions)
+				cloned = true
+			}
 			g.sessions[i].Unread = false
 			hold = name // it stays where it was, so the list does not move under the pointer or the keys
 			g.rowsVer.Add(1)
@@ -779,6 +802,9 @@ func (g *guiApp) layout(gtx layout.Context) layout.Dimensions {
 			if g.menu != nil && !g.lastPress.In(g.menu.rect.Add(g.menu.at)) {
 				g.menu = nil // a press outside the menu closes it
 			}
+			if g.ctxMenu != nil && !g.lastPress.In(g.ctxMenu.rect.Add(g.ctxMenu.at)) {
+				g.ctxMenu = nil
+			}
 		}
 	}
 
@@ -830,9 +856,13 @@ func (g *guiApp) layout(gtx layout.Context) layout.Dimensions {
 	}()
 	if g.dlg.kind != dlgNone {
 		g.menu = nil // a dialog opened over it: nothing is to be picked from the menu
+		g.ctxMenu = nil
 	}
 	if g.menu != nil {
 		g.layoutMenu(gtx)
+	}
+	if g.ctxMenu != nil {
+		g.layoutContextMenu(gtx)
 	}
 	g.layoutToasts(gtx, size)
 	if g.dlg.kind != dlgNone {
@@ -881,41 +911,34 @@ func (g *guiApp) edgeHandle(gtx layout.Context, r image.Rectangle, tag *bool, cu
 // handleDrags moves the sidebar edge. The dividers between panes are
 // dragged in layoutNode.
 func (g *guiApp) handleDrags(gtx layout.Context) {
-	for _, h := range []struct {
-		tag  *bool
-		kind int
-	}{{&g.sideTag, 1}} {
-		for {
-			ev, ok := gtx.Event(pointer.Filter{Target: h.tag, Kinds: pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel})
-			if !ok {
-				break
-			}
-			pe, ok := ev.(pointer.Event)
-			if !ok {
-				continue
-			}
-			switch pe.Kind {
-			case pointer.Press:
-				g.dragging = h.kind
-				if h.kind == 1 {
-					if time.Since(g.lastEdge) < multiClick {
-						g.settings.GUISidebarWidth = 0 // double click: back to the default width
-						saveSettings(g.settings)
-						g.dragging = 0
-					}
-					g.lastEdge = time.Now()
-				}
-			case pointer.Drag:
-				if g.dragging == 1 {
-					g.settings.GUISidebarWidth = max(minSidebarDp, pe.Position.X/gtx.Metric.PxPerDp)
-				}
-				gtx.Execute(op.InvalidateCmd{})
-			case pointer.Release, pointer.Cancel:
-				if g.dragging != 0 {
-					saveSettings(g.settings)
-				}
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: &g.sideTag, Kinds: pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel})
+		if !ok {
+			return
+		}
+		pe, ok := ev.(pointer.Event)
+		if !ok {
+			continue
+		}
+		switch pe.Kind {
+		case pointer.Press:
+			g.dragging = 1
+			if time.Since(g.lastEdge) < multiClick {
+				g.settings.GUISidebarWidth = 0 // double click: back to the default width
+				saveSettings(g.settings)
 				g.dragging = 0
 			}
+			g.lastEdge = time.Now()
+		case pointer.Drag:
+			if g.dragging == 1 {
+				g.settings.GUISidebarWidth = max(minSidebarDp, pe.Position.X/gtx.Metric.PxPerDp)
+			}
+			gtx.Execute(op.InvalidateCmd{})
+		case pointer.Release, pointer.Cancel:
+			if g.dragging != 0 {
+				saveSettings(g.settings)
+			}
+			g.dragging = 0
 		}
 	}
 }
@@ -988,7 +1011,7 @@ func (g *guiApp) layoutToasts(gtx layout.Context, size image.Point) {
 		aw := 0
 		if t.action != "" {
 			_, aw, _ = g.shape(gtx, g.th.SmallSize, font.Medium, t.action, 1<<20)
-			aw += gtx.Dp(40)
+			aw += gtx.Dp(32)
 		}
 		r := image.Rect(size.X/2-(w+aw)/2-padX, y-h, size.X/2+(w+aw)/2+padX, y)
 		y -= h + gap
@@ -1013,7 +1036,7 @@ func (g *guiApp) layoutToasts(gtx layout.Context, size image.Point) {
 		}
 		if t.action != "" {
 			bid := "toast-act-" + fmt.Sprint(i)
-			g.buttonStyled(gtx, bid, t.action, image.Pt(r.Max.X-gtx.Dp(8), r.Min.Y+h/2), true, false, false)
+			g.toastActionButton(gtx, bid, t.action, image.Pt(r.Max.X-gtx.Dp(6), r.Min.Y+h/2))
 			if g.clicked(gtx, bid) {
 				act = i
 			}
@@ -1112,7 +1135,11 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 	if btn("rename", "Rename  "+mod+"R", color.NRGBA{}, icon(icPencil)) {
 		g.openRename(s)
 	}
-	if btn("split-down", "Split down  "+mod+"T", color.NRGBA{}, icon(icSplitDown)) {
+	splitDownKey := mod + "T"
+	if guiMac {
+		splitDownKey = "⌘⇧D"
+	}
+	if btn("split-down", "Split down  "+splitDownKey, color.NRGBA{}, icon(icSplitDown)) {
 		g.splitPane(splitDown)
 	}
 	if btn("split-right", "Split right  "+mod+"D", color.NRGBA{}, icon(icSplitRight)) {
@@ -1149,26 +1176,60 @@ func (g *guiApp) buttonStyled(gtx layout.Context, id, label string, pt image.Poi
 	bg, fg, border := color.NRGBA{}, g.th.TextDim, g.th.Border
 	switch {
 	case primary && danger:
-		bg, fg, border = g.th.Danger, g.th.Text, color.NRGBA{}
+		bg, fg, border = g.th.Danger, g.th.AccentText, color.NRGBA{}
 		if hov {
-			bg = mix(g.th.Danger, g.th.Text, 0.15)
+			bg = mix(g.th.Danger, g.th.AccentText, 0.15)
 		}
 	case primary:
 		bg, fg, border = g.th.Accent, g.th.AccentText, color.NRGBA{}
 		if hov {
 			bg = mix(g.th.Accent, g.th.Text, 0.2)
 		}
+	case danger:
+		fg, border = g.th.Danger, g.th.Danger
+		if hov {
+			bg, fg = g.th.Danger, g.th.AccentText
+		}
 	case hov:
 		bg, fg = g.th.Hover, g.th.Text
 	}
 	clickArea(gtx, c, r, func(gtx layout.Context) {
-		rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(7))
+		rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(g.th.ItemRadius))
 		if bg.A > 0 {
 			paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
 		}
 		if border.A > 0 {
 			paint.FillShape(gtx.Ops, border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
 		}
+		pointer.CursorPointer.Add(gtx.Ops)
+	})
+	if len(gl) > 0 {
+		asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
+		g.paintGlyphs(gtx, gl, image.Pt(r.Min.X+padX, pt.Y+(asc-desc)/2), fg)
+	}
+	return w
+}
+
+// toastActionButton draws a compact 24dp pill button inside a 34dp pill toast.
+func (g *guiApp) toastActionButton(gtx layout.Context, id, label string, pt image.Point) int {
+	gl, tw, _ := g.shape(gtx, g.th.SmallSize, font.Medium, label, 1<<20)
+	padX, h := gtx.Dp(10), gtx.Dp(24)
+	w := tw + 2*padX
+	r := image.Rect(pt.X-w, pt.Y-h/2, pt.X, pt.Y-h/2+h)
+	c := g.clickable(id)
+	if c.Clicked(gtx) {
+		g.hits[id] = true
+	}
+	bg, fg := color.NRGBA{}, g.th.TextDim
+	if c.Hovered() {
+		bg, fg = g.th.Hover, g.th.Text
+	}
+	clickArea(gtx, c, r, func(gtx layout.Context) {
+		rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, h/2)
+		if bg.A > 0 {
+			paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
+		}
+		paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
 		pointer.CursorPointer.Add(gtx.Ops)
 	})
 	if len(gl) > 0 {
@@ -1207,15 +1268,17 @@ func (g *guiApp) handleKeys(gtx layout.Context) {
 	area.Pop()
 	gtx.Execute(key.FocusCmd{Tag: tag})
 
-	mods := key.ModCtrl | key.ModAlt | key.ModShift | key.ModSuper | key.ModCommand
-	filters := []event.Filter{
-		transfer.TargetFilter{Target: tag, Type: "application/text"}, // pasted into a dialog or the filter
-		key.FocusFilter{Target: tag},                                 // typed text arrives as EditEvents through this
-		key.Filter{Focus: tag, Optional: mods},
-		key.Filter{Focus: tag, Name: key.NameTab, Optional: mods},
+	if g.keyFilters == nil {
+		mods := key.ModCtrl | key.ModAlt | key.ModShift | key.ModSuper | key.ModCommand
+		g.keyFilters = []event.Filter{
+			transfer.TargetFilter{Target: tag, Type: "application/text"}, // pasted into a dialog or the filter
+			key.FocusFilter{Target: tag},                                 // typed text arrives as EditEvents through this
+			key.Filter{Focus: tag, Optional: mods},
+			key.Filter{Focus: tag, Name: key.NameTab, Optional: mods},
+		}
 	}
 	for {
-		ev, ok := gtx.Event(filters...)
+		ev, ok := gtx.Event(g.keyFilters...)
 		if !ok {
 			return
 		}
@@ -1247,6 +1310,8 @@ func (g *guiApp) handleKeys(gtx layout.Context) {
 				g.dialogKey(gtx, ev)
 			case g.menu != nil && ev.Name == key.NameEscape:
 				g.menu = nil
+			case g.ctxMenu != nil && ev.Name == key.NameEscape:
+				g.ctxMenu = nil
 			case g.shortcut(gtx, ev):
 			case g.focus == focusFilter:
 				g.filterKey(ev)
@@ -1467,7 +1532,10 @@ type rowCache struct {
 	n            int
 	filter       string
 	selected     string
-	host         string
+	hostLabel    string
+	remoteHost   string
+	tabHost      string
+	guiGroup     string
 	ver          uint64
 	collapsedVer int
 	seenCollapse int
@@ -1483,13 +1551,16 @@ func (g *guiApp) cachedRows() []guiRow {
 		first = &all[0]
 	}
 	_, rhost := g.mb.Remote()
-	host, ver := g.hostLabel()+"|"+rhost+"|"+g.tabHost()+"|"+g.settings.GUIGroup, g.rowsVer.Load()
+	hostLabel, tabHost, guiGroup, ver := g.hostLabel(), g.tabHost(), g.settings.GUIGroup, g.rowsVer.Load()
 	if c.valid && c.first == first && c.n == len(all) && c.filter == g.filter && c.selected == g.selected &&
-		c.host == host && c.ver == ver && c.seenCollapse == c.collapsedVer {
+		c.hostLabel == hostLabel && c.remoteHost == rhost && c.tabHost == tabHost && c.guiGroup == guiGroup &&
+		c.ver == ver && c.seenCollapse == c.collapsedVer {
 		return c.rows
 	}
-	c.rows = g.sidebarRows(filteredSessions(all, g.filter))
-	c.first, c.n, c.filter, c.selected, c.host, c.ver, c.valid = first, len(all), g.filter, g.selected, host, ver, true
+	c.rows = g.sidebarRowsInto(c.rows[:0], filteredSessions(all, g.filter))
+	c.first, c.n, c.filter, c.selected = first, len(all), g.filter, g.selected
+	c.hostLabel, c.remoteHost, c.tabHost, c.guiGroup = hostLabel, rhost, tabHost, guiGroup
+	c.ver, c.valid = ver, true
 	c.seenCollapse = c.collapsedVer
 	return c.rows
 }
@@ -1524,9 +1595,14 @@ func (g *guiApp) setGroupByState(on bool) {
 // "Spaces", each machine (this computer, the host connected, then hosts
 // connected to before) with its sessions under it, by folder or by state.
 func (g *guiApp) sidebarRows(list []sessionInfo) []guiRow {
-	rows := []guiRow{{section: true, label: "Spaces"}}
+	return g.sidebarRowsInto(nil, list)
+}
+
+func (g *guiApp) sidebarRowsInto(dst []guiRow, list []sessionInfo) []guiRow {
 	_, remote := g.mb.Remote()
-	hosts := []string{""}
+	var hostBuf [8]string
+	hosts := hostBuf[:0]
+	hosts = append(hosts, "")
 	if remote != "" {
 		hosts = append(hosts, remote)
 	}
@@ -1535,6 +1611,13 @@ func (g *guiApp) sidebarRows(list []sessionInfo) []guiRow {
 			hosts = append(hosts, h)
 		}
 	}
+	want := 1 + len(hosts) + len(list) + len(sessionPhaseNames)
+	rows := dst[:0]
+	if cap(rows) < want {
+		rows = make([]guiRow, 0, want)
+	}
+	rows = append(rows, guiRow{section: true, label: "Spaces"})
+	groupByState := g.groupByState()
 	for _, host := range hosts {
 		connected := host == "" || host == remote
 		label := host
@@ -1546,18 +1629,14 @@ func (g *guiApp) sidebarRows(list []sessionInfo) []guiRow {
 		if !connected || folded {
 			continue
 		}
-		var here []sessionInfo
-		for _, s := range list {
-			if s.Host == host {
-				here = append(here, s)
-			}
-		}
-		if g.groupByState() {
-			rows = append(rows, g.stateRows(here)...)
+		if groupByState {
+			rows = g.appendStateRows(rows, list, host)
 			continue
 		}
-		for _, s := range here {
-			rows = append(rows, guiRow{s: s})
+		for i := range list {
+			if list[i].Host == host {
+				rows = append(rows, guiRow{s: list[i]})
+			}
 		}
 	}
 	return rows
@@ -1566,32 +1645,36 @@ func (g *guiApp) sidebarRows(list []sessionInfo) []guiRow {
 // machineKey is a machine's entry in the folded set, apart from any folder.
 func machineKey(host string) string { return "\x01machine\x00" + host }
 
-// stateRows lists the sessions under their state, the most pressing first,
-// and the ones that changed last first within each.
-func (g *guiApp) stateRows(list []sessionInfo) []guiRow {
-	var buckets [len(sessionPhaseNames)][]sessionInfo
+// appendStateRows appends the sessions for host under their state, the most
+// pressing first, and the ones that changed last first within each.
+func (g *guiApp) appendStateRows(rows []guiRow, list []sessionInfo, host string) []guiRow {
+	var buckets [len(sessionPhaseNames)][]int
 	g.mu.Lock()
 	hold := g.holdName
-	for _, s := range list {
-		st := s.Phase()
-		if s.Name == hold && st == stateIdle {
+	for i := range list {
+		if list[i].Host != host {
+			continue
+		}
+		st := list[i].Phase()
+		if list[i].Name == hold && st == stateIdle {
 			st = stateUnread // read by selecting it: it stays until another is selected, or it works again
 		}
-		buckets[st] = append(buckets[st], s)
+		buckets[st] = append(buckets[st], i)
 	}
 	for _, b := range buckets {
-		slices.SortStableFunc(b, func(x, y sessionInfo) int { return g.statusSince[y.Name].Compare(g.statusSince[x.Name]) })
+		slices.SortStableFunc(b, func(x, y int) int { return g.statusSince[list[y].Name].Compare(g.statusSince[list[x].Name]) })
 	}
 	g.mu.Unlock()
-	var rows []guiRow
+	first := true
 	for i, b := range buckets {
 		if len(b) == 0 {
 			continue
 		}
 		st := sessionPhase(i)
-		rows = append(rows, guiRow{stateHead: true, state: st, label: st.Label(), first: len(rows) == 0})
-		for _, s := range b {
-			rows = append(rows, guiRow{s: s})
+		rows = append(rows, guiRow{stateHead: true, state: st, label: st.Label(), first: first})
+		first = false
+		for _, idx := range b {
+			rows = append(rows, guiRow{s: list[idx]})
 		}
 	}
 	return rows
@@ -1732,9 +1815,16 @@ func (g *guiApp) pruneGone() {
 		g.pruned.ver, g.pruned.n, g.pruned.first = ver, len(list), first
 	}
 	live := make(map[string]bool, len(list))
-	cwds := make(map[string]bool, len(list))
+	machines := map[string]bool{machineKey(""): true}
+	if _, remote := g.mb.Remote(); remote != "" {
+		machines[machineKey(remote)] = true
+	}
+	for _, h := range g.settings.GUIHosts {
+		machines[machineKey(h)] = true
+	}
 	for _, s := range list {
-		live[s.Name], cwds[groupKey(s)] = true, true
+		live[s.Name] = true
+		machines[machineKey(s.Host)] = true
 	}
 	for n := range g.rowClicks {
 		if !live[n] {
@@ -1742,9 +1832,9 @@ func (g *guiApp) pruneGone() {
 			delete(g.rowTags, n)
 		}
 	}
-	for c := range g.headers {
-		if !cwds[c] {
-			delete(g.headers, c)
+	for k := range g.headers {
+		if !machines[k] {
+			delete(g.headers, k)
 		}
 	}
 	for n := range g.attachFail {

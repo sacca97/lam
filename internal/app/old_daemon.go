@@ -64,7 +64,7 @@ func oldDaemonCmd() {
 // writeUnreadMarker creates the unread marker without following a link someone
 // left at that path in /tmp.
 func writeUnreadMarker(name string) {
-	f, err := os.OpenFile(fmt.Sprintf("/tmp/claude-unread-%s", name), os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0600)
+	f, err := os.OpenFile(claudeUnreadPath(name), os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0600)
 	if err == nil {
 		f.Close()
 	}

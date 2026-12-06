@@ -47,7 +47,7 @@ func parseSessionStartArgs(args []string) (cliSessionRequest, error) {
 			if strings.HasPrefix(arg, "-") {
 				return request, fmt.Errorf("unknown option %q", arg)
 			}
-			if isSessionProvider(arg) {
+			if isAgentProgram(arg) {
 				if request.Provider != "" {
 					return request, fmt.Errorf("provider specified more than once")
 				}
@@ -61,15 +61,6 @@ func parseSessionStartArgs(args []string) (cliSessionRequest, error) {
 		}
 	}
 	return request, nil
-}
-
-func isSessionProvider(value string) bool {
-	for _, provider := range supportedLaunchers {
-		if value == provider {
-			return true
-		}
-	}
-	return false
 }
 
 func startSessionCmd(args []string) {
@@ -109,7 +100,7 @@ func createCLISession(request cliSessionRequest) (sessionInfo, error) {
 
 	commandArgs := make([]string, 0, len(request.Command)+1)
 	if request.Provider != "" {
-		if !isSessionProvider(request.Provider) {
+		if !isAgentProgram(request.Provider) {
 			return sessionInfo{}, fmt.Errorf("unsupported provider %q", request.Provider)
 		}
 		commandArgs = append(commandArgs, request.Provider)

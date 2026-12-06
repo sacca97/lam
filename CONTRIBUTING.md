@@ -18,3 +18,6 @@ dependency build downloads pinned sources and can take several minutes.
 Add tests for behavior changes and update the README when user-facing commands or
 keyboard controls change. Keep generated binaries, downloaded dependencies, and local
 session data out of the repository.
+
+Use the [performance harness](docs/performance.md) to compare a baseline and
+candidate when changing terminal rendering, session hosting, or attach latency.
