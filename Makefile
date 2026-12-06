@@ -22,7 +22,7 @@ APP_DIR     ?= $(HOME)/Applications
 APP_BUNDLE  := $(APP_DIR)/lam.app
 
 .DEFAULT_GOAL := build
-.PHONY: build gui macapp cross-mac-gui install release uninstall test test-race vet fmt fmt-check check clean help deps
+.PHONY: build gui macapp cross-mac-gui install release uninstall test test-race vet lint fmt fmt-check check clean help deps
 
 help: ## Show targets
 	@grep -E '^[a-z][a-z0-9-]*:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -104,6 +104,9 @@ test-race: deps ## Run tests with the race detector
 
 vet: deps ## Run go vet
 	go vet ./...
+
+lint: deps ## Lint with .golangci.yml (golangci-lint v2.13 or newer)
+	golangci-lint run ./...
 
 fmt: ## Format Go code
 	find cmd internal -name '*.go' -print0 | xargs -0 gofmt -w

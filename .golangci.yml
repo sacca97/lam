@@ -1,0 +1,89 @@
+# Lint rules for lam. Most of the code is written with AI agents; these
+# rules keep it simple and strictly typed. A clean run is part of "done".
+version: "2"
+run:
+  go: "1.26"
+  build-tags: [gui, nox11]
+linters:
+  default: none
+  enable:
+    # correctness
+    - govet
+    - staticcheck
+    - errcheck
+    - ineffassign
+    - nilnil
+    - nilerr
+    - errorlint
+    - forcetypeassert
+    # dead code and leftovers
+    - unused
+    - unparam
+    - wastedassign
+    - unconvert
+    - dupword
+    # size and branching
+    - gocognit
+    - cyclop
+    - nestif
+    - funlen
+    - maintidx
+    # types: every case of an enum or sealed interface handled, no escape hatch
+    - exhaustive
+    - gochecksumtype
+    # over-abstraction and copy-paste
+    - iface
+    - interfacebloat
+    - dupl
+    - goconst
+    - revive
+    - gocritic
+    - modernize
+    - nakedret
+    # a finding is fixed, not hidden
+    - nolintlint
+  settings:
+    gocognit: {min-complexity: 20}
+    cyclop: {max-complexity: 15}
+    nestif: {min-complexity: 4}
+    funlen: {lines: 100, statements: 60, ignore-comments: true}
+    maintidx: {under: 20}
+    exhaustive:
+      default-signifies-exhaustive: false
+      check: [switch, mapliteral, typeswitch]
+    gochecksumtype: {default-signifies-exhaustive: false}
+    nakedret: {max-func-lines: 0}
+    dupl: {threshold: 120}
+    goconst: {min-len: 3, min-occurrences: 3}
+    interfacebloat: {max: 6}
+    iface: {enable: [identical, unused, opaque]}
+    nolintlint: {require-explanation: true, require-specific: true}
+    gocritic:
+      enabled-tags: [diagnostic, style]
+      disabled-checks: [hugeParam, commentedOutCode, whyNoLint]
+    revive:
+      rules:
+        - name: unused-parameter
+        - name: unused-receiver
+        - name: early-return
+        - name: indent-error-flow
+        - name: superfluous-else
+        - name: unnecessary-stmt
+        - name: redundant-import-alias
+        - name: confusing-results
+        - name: deep-exit
+        - name: use-any
+        - name: argument-limit
+          arguments: [5]
+        - name: function-result-limit
+          arguments: [3]
+        - name: max-control-nesting
+          arguments: [4]
+  exclusions:
+    generated: lax
+    presets: [std-error-handling]
+    rules:
+      - path: _test\.go
+        linters: [funlen, dupl, goconst, gocognit, cyclop, maintidx, forcetypeassert]
+formatters:
+  enable: [gofumpt, goimports]
