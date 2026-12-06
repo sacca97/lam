@@ -67,6 +67,8 @@ type guiApp struct {
 	win         *app.Window
 	dirty       *dirtyFlag
 	shaper      *text.Shaper
+	shapes      [2]map[shapeKey]shapedLine // this generation and the last: see shape
+	rowBuf      rowBuffers                 // reused by sidebarRows every frame
 	fb          *fallbackFonts
 	settings    uiSettings
 	launchDir   string
@@ -1333,11 +1335,12 @@ func (g *guiApp) sidebarRows() []guiRow {
 			machines = append(machines, machineRow{host: h, kind: machineSaved})
 		}
 	}
-	rows := make([]guiRow, 0, 1+len(machines)+len(list)+len(sessionPhaseNames))
-	rows = append(rows, &spacesRow{})
+	b := &g.rowBuf
+	b.reset(len(machines), len(list))
+	rows := append(b.rows, &spacesRow{})
 	for _, m := range machines {
 		m.folded = g.foldedHosts[m.host]
-		rows = append(rows, &m)
+		rows = append(rows, b.machine(m))
 		switch {
 		case m.kind == machineSaved || m.folded:
 		case g.groupByState():
@@ -1345,18 +1348,64 @@ func (g *guiApp) sidebarRows() []guiRow {
 		default:
 			for i := range list {
 				if list[i].Host == m.host {
-					rows = append(rows, &sessionRow{&list[i]})
+					rows = append(rows, b.session(&list[i]))
 				}
 			}
 		}
 	}
+	b.rows = rows
 	return rows
+}
+
+// rowBuffers hold the sidebar's rows between frames, so laying the sidebar out
+// again allocates nothing while the list stays the same size. The rows of a
+// frame are only valid until the next sidebarRows.
+type rowBuffers struct {
+	rows     []guiRow
+	machines []machineRow
+	states   []stateRow
+	sessions []sessionRow
+	buckets  [len(sessionPhaseNames)][]int
+}
+
+// reset empties the buffers, sized so no append moves the rows handed out.
+func (b *rowBuffers) reset(machines, sessions int) {
+	grow := func(n int) int { return max(n, 8) * 2 }
+	if cap(b.machines) < machines {
+		b.machines = make([]machineRow, 0, grow(machines))
+	}
+	if cap(b.states) < machines*len(sessionPhaseNames) {
+		b.states = make([]stateRow, 0, grow(machines*len(sessionPhaseNames)))
+	}
+	if cap(b.sessions) < sessions {
+		b.sessions = make([]sessionRow, 0, grow(sessions))
+	}
+	b.rows, b.machines, b.states, b.sessions = b.rows[:0], b.machines[:0], b.states[:0], b.sessions[:0]
+}
+
+func (b *rowBuffers) machine(m machineRow) *machineRow {
+	b.machines = append(b.machines, m)
+	return &b.machines[len(b.machines)-1]
+}
+
+func (b *rowBuffers) state(r stateRow) *stateRow {
+	b.states = append(b.states, r)
+	return &b.states[len(b.states)-1]
+}
+
+func (b *rowBuffers) session(s *sessionInfo) *sessionRow {
+	b.sessions = append(b.sessions, sessionRow{s})
+	return &b.sessions[len(b.sessions)-1]
 }
 
 // appendStateRows appends the sessions for host under their state, the most
 // pressing first, and the ones that changed last first within each.
 func (g *guiApp) appendStateRows(rows []guiRow, list []sessionInfo, host string) []guiRow {
-	var buckets [len(sessionPhaseNames)][]int
+	b := &g.rowBuf
+	buckets := &b.buckets
+	for i := range buckets {
+		buckets[i] = buckets[i][:0]
+	}
 	g.mu.Lock()
 	hold := g.holdName
 	for i := range list {
@@ -1365,19 +1414,19 @@ func (g *guiApp) appendStateRows(rows []guiRow, list []sessionInfo, host string)
 			buckets[st] = append(buckets[st], i)
 		}
 	}
-	for _, b := range buckets {
-		slices.SortStableFunc(b, func(x, y int) int { return g.statusSince[list[y].ref()].Compare(g.statusSince[list[x].ref()]) })
+	for _, bucket := range buckets {
+		slices.SortStableFunc(bucket, func(x, y int) int { return g.statusSince[list[y].ref()].Compare(g.statusSince[list[x].ref()]) })
 	}
 	g.mu.Unlock()
 	first := true
-	for i, b := range buckets {
-		if len(b) == 0 {
+	for i, bucket := range buckets {
+		if len(bucket) == 0 {
 			continue
 		}
-		rows = append(rows, &stateRow{sessionPhase(i), first})
+		rows = append(rows, b.state(stateRow{sessionPhase(i), first}))
 		first = false
-		for _, idx := range b {
-			rows = append(rows, &sessionRow{&list[idx]})
+		for _, idx := range bucket {
+			rows = append(rows, b.session(&list[idx]))
 		}
 	}
 	return rows
@@ -1395,15 +1444,42 @@ func textParams(gtx layout.Context, size unit.Sp, weight font.Weight, maxW int) 
 }
 
 // shape lays out one line and returns its glyphs, width and ascent. The
-// shaper keeps the lines it laid out recently.
+// shape lays out one line of UI text, keeping the lines it laid out recently.
 func (g *guiApp) shape(gtx layout.Context, size unit.Sp, weight font.Weight, s string, maxW int) (gl []text.Glyph, width, asc int) {
-	g.shaper.LayoutString(textParams(gtx, size, weight, maxW), s)
+	p := textParams(gtx, size, weight, maxW)
+	key := shapeKey{s: s, px: p.PxPerEm, weight: weight, maxW: p.MaxWidth}
+	if l, ok := g.shapes[0][key]; ok {
+		return l.gl, l.width, l.asc
+	}
+	if l, ok := g.shapes[1][key]; ok { // still in use: it survives the turnover
+		g.shapes[0][key] = l
+		return l.gl, l.width, l.asc
+	}
+	g.shaper.LayoutString(p, s)
 	for gg, ok := g.shaper.NextGlyph(); ok; gg, ok = g.shaper.NextGlyph() {
 		gl = append(gl, gg)
 		width = max(width, (gg.X + gg.Advance).Ceil())
 		asc = gg.Ascent.Ceil()
 	}
+	if g.shapes[0] == nil || len(g.shapes[0]) >= 2048 {
+		g.shapes = [2]map[shapeKey]shapedLine{{}, g.shapes[0]}
+	}
+	g.shapes[0][key] = shapedLine{gl, width, asc}
 	return gl, width, asc
+}
+
+// shapeKey is a line of UI text as laid out: the sidebar and dialogs show
+// the same few hundred lines every frame.
+type shapeKey struct {
+	s      string
+	px     fixed.Int26_6
+	weight font.Weight
+	maxW   int
+}
+
+type shapedLine struct {
+	gl         []text.Glyph
+	width, asc int
 }
 
 func (g *guiApp) paintGlyphs(gtx layout.Context, gl []text.Glyph, at image.Point, c color.NRGBA) {

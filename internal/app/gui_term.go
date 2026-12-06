@@ -41,6 +41,9 @@ type termView struct {
 	font  *termFont
 	fbGen uint64
 
+	cursorImg paint.ImageOp // the block cursor, as cursorKey describes it
+	cursorKey cursorKey
+
 	pane *embedded
 	rs   *gh.RenderState
 	ri   *gh.RenderStateRowIterator
@@ -831,18 +834,34 @@ func (v *termView) blinkOff(gtx layout.Context) bool {
 
 // blockCursor is a block, with the character under it drawn in the
 // background color.
+// blockCursor draws the cursor as a block with the character under it in
+// the background colour. The image is made again only when what it shows
+// changes, so a still cursor costs neither memory nor a texture upload.
 func (v *termView) blockCursor(gtx layout.Context, r image.Rectangle, col color.NRGBA, cell termCell) {
-	img := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
-	fillRGBA(img, img.Rect, col)
-	if g := v.font.glyph(cell.text, cell.style, max(1, int(cell.span))); g != nil {
-		stamp(img, g, 0, rgbOf(v.colors.Background))
+	key := cursorKey{size: r.Size(), col: col, bg: rgbOf(v.colors.Background), cell: cell, font: v.font, gen: v.fbGen}
+	if v.cursorImg == (paint.ImageOp{}) || key != v.cursorKey {
+		img := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+		fillRGBA(img, img.Rect, col)
+		if g := v.font.glyph(cell.text, cell.style, max(1, int(cell.span))); g != nil {
+			stamp(img, g, 0, key.bg)
+		}
+		v.cursorImg, v.cursorKey = paint.NewImageOp(img), key
+		v.cursorImg.Filter = paint.FilterNearest
 	}
-	im := paint.NewImageOp(img)
-	im.Filter = paint.FilterNearest
 	defer op.Offset(r.Min).Push(gtx.Ops).Pop()
 	defer clip.Rect{Max: r.Size()}.Push(gtx.Ops).Pop()
-	im.Add(gtx.Ops)
+	v.cursorImg.Add(gtx.Ops)
 	paint.PaintOp{}.Add(gtx.Ops)
+}
+
+// cursorKey is everything the block cursor's image depends on; gen counts
+// the fallback fonts loaded, after which a missing glyph may draw.
+type cursorKey struct {
+	size    image.Point
+	col, bg color.NRGBA
+	cell    termCell
+	font    *termFont
+	gen     uint64
 }
 
 // The scrollbar is a thin overlay that shows while scrolled back, just after
