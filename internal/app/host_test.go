@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -410,39 +409,6 @@ func TestHostReportsTitleAndNotification(t *testing.T) {
 	}
 	if s.Title != "Fixing the login bug" || s.Notice != "Turn complete" || !s.Unread || s.NoticeAt.IsZero() {
 		t.Fatalf("session = title %q notice %q unread %v at %v", s.Title, s.Notice, s.Unread, s.NoticeAt)
-	}
-}
-
-type repeatReader struct {
-	data []byte
-	pos  int
-}
-
-func (r *repeatReader) Read(p []byte) (int, error) {
-	n := copy(p, r.data[r.pos:])
-	r.pos += n
-	if r.pos == len(r.data) {
-		r.pos = 0
-	}
-	return n, nil
-}
-
-func BenchmarkFrameReaderNext(b *testing.B) {
-	const payloadSize = 4096
-	frame := make([]byte, 5+payloadSize)
-	frame[0] = byte(frameOutput)
-	binary.BigEndian.PutUint32(frame[1:5], payloadSize)
-	copy(frame[5:], bytes.Repeat([]byte("a"), payloadSize))
-
-	fr := &frameReader{r: &repeatReader{data: frame}}
-	b.SetBytes(payloadSize)
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		typ, payload, err := fr.next()
-		if err != nil || typ != frameOutput || len(payload) != payloadSize {
-			b.Fatalf("next() = (%d, %d, %v)", typ, len(payload), err)
-		}
 	}
 }
 

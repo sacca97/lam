@@ -139,12 +139,15 @@ ends when its command exits or you stop it from LAM. A red `●` marks an agent 
 finished since you last attached.
 
 A newer lam takes the server over without restarting anything. That happens when you update, or
-when you open a newer lam's window or `lam ssh`. The old server stops between
-two reads and passes every PTY, socket and attached window to the new one over a Unix socket
-(`SCM_RIGHTS`), along with each screen and its scrollback, then exits. The programs in the
-sessions never notice. Open panes redraw and stay attached, and output printed meanwhile waits
-in the PTY. If the handover fails, the old server keeps every session. Sessions started by a lam from before the server run in a
-process of their own and keep working until they end.
+when you open a newer lam's window or `lam ssh`. The old server finishes the requests it is
+answering, and answers new ones that would change a session with "busy", so clients ask again
+and the new server answers them. It hangs up on attached windows, writes the input they and
+`lam send` gave it to each PTY, and stops reading. Then it passes every PTY and its listening
+socket to the new server over a Unix socket (`SCM_RIGHTS`), along with each screen and its
+scrollback, and exits. The programs in the sessions never notice. Open panes and `lam attach`
+attach again by themselves and redraw, and output printed meanwhile waits in the PTY. If the
+handover fails, the old server goes on serving every session as before. This works on Linux;
+on macOS a newer lam uses the running server until it exits.
 
 When an agent finishes something it worked on for at least 15 seconds, LAM shows a desktop
 notification through the system's own mechanism: Notification Center on macOS (`osascript`),

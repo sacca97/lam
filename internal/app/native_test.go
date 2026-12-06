@@ -149,7 +149,7 @@ func TestRunAttachConnectionReportsStdoutWriteError(t *testing.T) {
 		_ = writeFrame(server, frameOutput, []byte("screen output"))
 	}()
 
-	err = runAttachConnection("test", client)
+	err = runAttachConnection("test", newAttachment(localClient, "test", client, 80, 24))
 	if !errors.Is(err, syscall.ENOSPC) {
 		t.Fatalf("runAttachConnection() error = %v, want ENOSPC", err)
 	}

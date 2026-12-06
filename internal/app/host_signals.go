@@ -89,8 +89,8 @@ func (h *hostSession) needsAttention(text string) {
 }
 
 func (h *hostSession) metaSnapshot() sessionMeta {
-	h.renameMu.Lock()
-	defer h.renameMu.Unlock()
+	h.metaMu.Lock()
+	defer h.metaMu.Unlock()
 	return h.meta
 }
 

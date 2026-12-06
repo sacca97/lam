@@ -1,10 +1,8 @@
 package app
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
-	"io"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,9 +21,9 @@ const paneRestartHold = 3 * time.Second
 type embedded struct {
 	name           string
 	identity       string
-	stream         io.ReadWriteCloser // the connection to the session's server
-	out            chan []byte        // frames for the writer goroutine
-	send           func([]byte)       // how the interface's own reports (mouse) reach the session
+	stream         *attachment    // the session's stream from its server
+	out            chan hostFrame // frames for the writer goroutine
+	send           func([]byte)   // how the interface's own reports (mouse) reach the session
 	em             *termEmu
 	terminalMu     sync.RWMutex
 	mouseModes     mouseModeTracker
@@ -37,7 +35,7 @@ type embedded struct {
 }
 
 func startEmbedded(c *lamClient, name string, cols, rows int, dirty *dirtyFlag) (*embedded, error) {
-	stream, err := c.Attach(name, cols, rows, true)
+	stream, err := c.attachStream(name, cols, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -101,23 +99,23 @@ func newEmbedded(name string, cols, rows int, dirty *dirtyFlag, send func([]byte
 
 // startStreamPane attaches a pane to a session. The stream carries the
 // session host's frames: a snapshot of the screen, then its output.
-func startStreamPane(name string, stream io.ReadWriteCloser, cols, rows int, dirty *dirtyFlag) (*embedded, error) {
+func startStreamPane(name string, stream *attachment, cols, rows int, dirty *dirtyFlag) (*embedded, error) {
 	var e *embedded
 	e, stop, err := newEmbedded(name, cols, rows, dirty, func(data []byte) { _ = e.writeInput(data) })
 	if err != nil {
-		stream.Close()
+		stream.close()
 		return nil, err
 	}
 	e.stream = stream
 	readerDone := make(chan struct{})
 	// Writes to a stalled link block, so the interface only queues frames; this
 	// goroutine ends when the stream is closed, which fails its write.
-	e.out = make(chan []byte, 1024)
+	e.out = make(chan hostFrame, 1024)
 	go func() {
 		for {
 			select {
-			case frame := <-e.out:
-				if writeAll(stream, frame) != nil {
+			case f := <-e.out:
+				if stream.writeFrame(f.typ, f.payload) != nil {
 					return
 				}
 			case <-readerDone:
@@ -128,9 +126,8 @@ func startStreamPane(name string, stream io.ReadWriteCloser, cols, rows int, dir
 	go func() {
 		defer stop()
 		defer close(readerDone)
-		reader := bufio.NewReaderSize(stream, 64<<10)
 		for {
-			typ, payload, err := readFrame(reader)
+			typ, payload, err := stream.readFrame()
 			if err != nil {
 				e.done.Store(true)
 				dirty.Store(true)
@@ -155,12 +152,8 @@ func (e *embedded) writeInput(data []byte) error {
 // queueFrame hands a frame to the writer goroutine without ever waiting on the
 // link. A full queue means the link is stalled: the frame is refused.
 func (e *embedded) queueFrame(typ frameType, payload []byte) error {
-	hdr := encodeFrameHeader(typ, len(payload))
-	frame := make([]byte, len(hdr)+len(payload))
-	copy(frame, hdr[:])
-	copy(frame[len(hdr):], payload)
 	select {
-	case e.out <- frame:
+	case e.out <- hostFrame{typ: typ, payload: append([]byte(nil), payload...)}:
 		return nil
 	default:
 		return errors.New("connection is not accepting input")
@@ -187,7 +180,7 @@ func (e *embedded) sendMouse(mouse uv.MouseEvent) {
 }
 
 func (e *embedded) close() {
-	e.stream.Close()
+	e.stream.close()
 	e.terminalMu.Lock()
 	e.em.Close()
 	e.terminalMu.Unlock()

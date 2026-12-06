@@ -8,10 +8,10 @@ package app
 //
 // A newer lam takes the server over without restarting anything: it starts
 // `lam server --takeover`, which asks the running server for its sessions.
-// The old server stops reading, hands over every pty, its listening socket
-// and every attached connection (SCM_RIGHTS), with each screen and what it had not
-// passed on yet, and exits once the new server has them. The programs in the
-// sessions never notice; attached windows get a fresh screen.
+// The old server finishes what it was asked, hands over every pty and its
+// listening socket (SCM_RIGHTS) with each screen (handoff.go), and exits
+// once the new server has them. The programs in the sessions never notice;
+// attached windows attach again and get a fresh screen.
 
 import (
 	"encoding/json"
@@ -34,7 +34,6 @@ const (
 	handoffFDsPerMsg = 64 // as herdr: well under the kernel's limit per message
 	handoffTimeout   = 30 * time.Second
 	serverIdleExit   = time.Minute // a server with no sessions exits after this
-	errServerBusy    = "lam server is busy, try again"
 )
 
 func serverSocket() string { return filepath.Join(socketDir(), ".server.sock") }
@@ -57,17 +56,28 @@ func binaryBuilt(path string) int64 {
 	return st.ModTime().UnixNano()
 }
 
+// serverPhase is where the server is in its life.
+type serverPhase uint8
+
+const (
+	serverServing    serverPhase = iota
+	serverHandingOff             // requests that change sessions are refused as busy
+	serverHanded                 // a newer server has the sessions; this one exits
+	serverStopping               // told to stop: it exits once its sessions have ended
+)
+
 type lamServer struct {
 	mu        sync.Mutex
-	startCond *sync.Cond // signaled when starting empties (guarded by mu)
+	phase     serverPhase
+	answering int       // requests changing sessions being answered, which a handoff waits for
+	answered  sync.Cond // signaled, with mu, when answering drops to zero
 	ln        *net.UnixListener
 	built     int64
 	sessions  map[*hostSession]struct{}
 	starting  map[string]struct{} // names of sessions being created, which keep the server from exiting
-	handing   bool                // a handoff is under way: no new sessions
-	stopping  bool
 	idle      *time.Timer
 	done      chan struct{}
+	exit      func(code int) // how a server that handed its sessions over goes
 
 	watchMu  sync.Mutex
 	watchers map[chan struct{}]struct{}
@@ -75,7 +85,31 @@ type lamServer struct {
 }
 
 func newLamServer() *lamServer {
-	return &lamServer{sessions: map[*hostSession]struct{}{}, starting: map[string]struct{}{}, done: make(chan struct{})}
+	s := &lamServer{sessions: map[*hostSession]struct{}{}, starting: map[string]struct{}{}, done: make(chan struct{}), exit: os.Exit}
+	s.answered.L = &s.mu
+	return s
+}
+
+// enter admits a request that changes sessions, unless a handoff is under
+// way or the server is stopping: then it is refused as busy, and the client
+// asks again. leave ends it.
+func (s *lamServer) enter() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.phase != serverServing {
+		return false
+	}
+	s.answering++
+	return true
+}
+
+func (s *lamServer) leave() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answering--
+	if s.answering == 0 {
+		s.answered.Broadcast()
+	}
 }
 
 // runServer is the body of `lam server`.
@@ -181,14 +215,16 @@ func (s *lamServer) acceptLoop() {
 		conn, err := s.ln.Accept()
 		if err != nil {
 			s.mu.Lock()
-			stopping := s.stopping
+			phase := s.phase
 			s.mu.Unlock()
-			if stopping || !isTimeout(err) && !errors.Is(err, syscall.ECONNABORTED) {
+			if phase == serverStopping || phase == serverHanded || !isTimeout(err) && !errors.Is(err, syscall.ECONNABORTED) {
 				return
 			}
 			continue
 		}
-		go s.handle(conn.(*net.UnixConn))
+		if uc, ok := conn.(*net.UnixConn); ok {
+			go s.handle(uc)
+		}
 	}
 }
 
@@ -201,9 +237,7 @@ func (s *lamServer) handle(conn *net.UnixConn) {
 	}
 	switch req := request(typ); req {
 	case reqAttach:
-		if s.attach(conn, payload) {
-			return // handed over with the session, still open
-		}
+		s.attach(conn, payload)
 	case reqHandoff:
 		_ = conn.SetDeadline(time.Time{})
 		s.handOff(conn)
@@ -212,17 +246,30 @@ func (s *lamServer) handle(conn *net.UnixConn) {
 		s.watch(conn)
 	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqSend, reqStatus, reqClearUnread,
 		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable:
-		resp, err := s.answer(req, payload)
-		switch {
-		case errors.Is(err, errNoSession):
-			_ = writeFrame(conn, answerNoSession, nil)
-		case err != nil:
-			_ = writeFrame(conn, answerFailed, []byte(err.Error()))
-		default:
-			_ = writeFrame(conn, answerOK, resp)
-		}
+		s.respond(conn, req, payload)
 	}
 	conn.Close()
+}
+
+// respond answers a request that is answered once. One that changes
+// sessions is done and answered before a handoff begins, or refused as busy.
+func (s *lamServer) respond(conn *net.UnixConn, req request, payload []byte) {
+	if req.changesSessions() {
+		if !s.enter() {
+			_ = writeFrame(conn, answerBusy, nil)
+			return
+		}
+		defer s.leave()
+	}
+	resp, err := s.answer(req, payload)
+	switch {
+	case errors.Is(err, errNoSession):
+		_ = writeFrame(conn, answerNoSession, nil)
+	case err != nil:
+		_ = writeFrame(conn, answerFailed, []byte(err.Error()))
+	default:
+		_ = writeFrame(conn, answerOK, resp)
+	}
 }
 
 // answer serves a request that is answered once.
@@ -308,24 +355,30 @@ func answerAboutMachine(req request, payload []byte) ([]byte, error) {
 	return nil, fmt.Errorf("request %d is not about the machine", req)
 }
 
-// attach makes conn the stream of the session it names. It reports true
-// when the session is handed to another server with the client still
-// connected.
-func (s *lamServer) attach(conn *net.UnixConn, payload []byte) bool {
+// attach makes conn the stream of the session it names, until the client
+// goes, the session ends or it is handed to another server.
+func (s *lamServer) attach(conn *net.UnixConn, payload []byte) {
 	var r attachRequest
 	if err := json.Unmarshal(payload, &r); err != nil {
 		_ = writeFrame(conn, answerFailed, []byte(err.Error()))
-		return false
+		return
+	}
+	if !s.enter() {
+		_ = writeFrame(conn, answerBusy, nil)
+		return
 	}
 	h := s.find(r.Name)
-	if h == nil {
+	var cl *hostClient
+	switch {
+	case h == nil || h.currentState() == hostEnding:
 		_ = writeFrame(conn, answerNoSession, nil)
-		return false
+	case writeFrame(conn, answerOK, nil) == nil:
+		cl = h.register(conn, r.Cols, r.Rows, r.History)
 	}
-	if writeFrame(conn, answerOK, nil) != nil {
-		return false
+	s.leave()
+	if cl != nil {
+		h.serve(cl)
 	}
-	return h.attach(conn, r.Cols, r.Rows, r.History)
 }
 
 // find is the session of that name, or nil.
@@ -349,7 +402,7 @@ func (s *lamServer) list() []sessionInfo {
 	s.mu.Lock()
 	hosts := make([]*hostSession, 0, len(s.sessions))
 	for h := range s.sessions {
-		if h.state.Load() != hostEnding {
+		if h.currentState() != hostEnding {
 			hosts = append(hosts, h)
 		}
 	}
@@ -380,10 +433,6 @@ func (s *lamServer) create(req createRequest) error {
 		return fmt.Errorf("directory %q does not exist", req.CWD)
 	}
 	s.mu.Lock()
-	if s.stopping || s.handing {
-		s.mu.Unlock()
-		return errors.New(errServerBusy)
-	}
 	if s.nameTakenLocked(req.Name) {
 		s.mu.Unlock()
 		return fmt.Errorf("session %q already exists", req.Name)
@@ -395,9 +444,6 @@ func (s *lamServer) create(req createRequest) error {
 	delete(s.starting, req.Name)
 	if err == nil {
 		s.addLocked(h)
-	}
-	if len(s.starting) == 0 && s.startCond != nil {
-		s.startCond.Broadcast()
 	}
 	s.checkIdleLocked()
 	s.mu.Unlock()
@@ -581,14 +627,14 @@ func (w *sessionWatch) listEvery() time.Duration {
 // checkIdleLocked arms the exit of a server left with no sessions, or exits
 // one that was told to stop once its last session ended.
 func (s *lamServer) checkIdleLocked() {
-	if len(s.sessions) > 0 || len(s.starting) > 0 || s.handing {
+	if len(s.sessions) > 0 || len(s.starting) > 0 || s.phase == serverHandingOff {
 		if s.idle != nil {
 			s.idle.Stop()
 			s.idle = nil
 		}
 		return
 	}
-	if s.stopping {
+	if s.phase == serverStopping {
 		s.exitLocked()
 		return
 	}
@@ -604,8 +650,8 @@ func (s *lamServer) checkIdleLocked() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.idle = nil
-			if len(s.sessions) == 0 && len(s.starting) == 0 && s.watching == 0 && !s.handing && !s.stopping {
-				s.stopping = true
+			if len(s.sessions) == 0 && len(s.starting) == 0 && s.watching == 0 && s.phase == serverServing {
+				s.phase = serverStopping
 				s.exitLocked()
 			}
 		})
@@ -636,7 +682,7 @@ func (s *lamServer) exitLocked() {
 // shutdown): they stay in the restore list, as with a host of their own.
 func (s *lamServer) stopAll(sig os.Signal) {
 	s.mu.Lock()
-	s.stopping = true
+	s.phase = serverStopping
 	list := make([]*hostSession, 0, len(s.sessions))
 	for h := range s.sessions {
 		list = append(list, h)
@@ -749,11 +795,10 @@ func serverCreate(name, cwd, command string) error {
 		}
 		_, err := localClient.ask(reqCreate, req, time.Second)
 		var refusal serverRefusal
-		if err == nil || errors.As(err, &refusal) && string(refusal) != errServerBusy {
+		if err == nil || errors.As(err, &refusal) {
 			return err
 		}
-		// Busy (a handoff, or a server on its way out) or gone between the
-		// hello and the request: ask again.
+		// Gone between the hello and the request, or on its way out: ask again.
 		lastErr = err
 		time.Sleep(20 * time.Millisecond)
 	}

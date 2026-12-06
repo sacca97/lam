@@ -93,8 +93,6 @@ func (h *hostSession) watchPane() {
 		select {
 		case <-h.exited:
 			return
-		case <-h.handed:
-			return
 		case <-timer.C:
 		}
 		now := time.Now()

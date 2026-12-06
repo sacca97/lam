@@ -6,12 +6,11 @@ package app
 // number of attached clients. It ends when the command exits or is killed.
 
 import (
+	"bufio"
 	"bytes"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -68,16 +67,11 @@ type hostFrame struct {
 type hostClient struct {
 	conn    net.Conn
 	out     chan hostFrame
-	pending atomic.Int64 // bytes queued in out and not yet taken by the writer
-	done    chan struct{}
+	pending atomic.Int64  // bytes queued in out and not yet taken by the writer
+	done    chan struct{} // closed once the client is gone
 	once    sync.Once
-
-	// For a handoff: pause stops the writer after the frame it is writing,
-	// and writerDone is closed once it has stopped.
-	pause      chan struct{}
-	writerDone chan struct{}
-	reader     *frameReader // set under the session's mu
-	stopped    atomic.Bool  // its reader stopped for a handoff
+	bye     chan struct{} // closed to end the stream for a handoff
+	byeOnce sync.Once
 
 	// Guarded by the session's mu.
 	rateStart time.Time // start of the current flood-measuring interval
@@ -117,18 +111,30 @@ func (c *hostClient) close() {
 	})
 }
 
+// hangUp ends the stream toward the client, for a handoff. The client then
+// stops sending and closes the connection, and attaches again; its reader
+// goes on until it has passed on everything the client sent.
+func (c *hostClient) hangUp() {
+	c.byeOnce.Do(func() { close(c.bye) })
+	_ = c.conn.SetWriteDeadline(time.Now()) // a write stuck on a slow client gives up
+}
+
 // writeLoop is the only writer on the client connection, so a slow client
-// stalls only its own queue.
+// stalls only its own queue. When it stops, the client is told the stream
+// ended; a client that is gone makes its reader stop too.
 func (c *hostClient) writeLoop() {
-	defer close(c.writerDone)
+	defer func() {
+		if cw, ok := c.conn.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+	}()
 	for {
 		select {
-		case <-c.pause:
+		case <-c.bye:
 			return
 		case f := <-c.out:
 			c.pending.Add(-frameSize(f))
-			if err := writeFrame(c.conn, f.typ, f.payload); err != nil {
-				c.close()
+			if writeFrame(c.conn, f.typ, f.payload) != nil {
 				return
 			}
 		case <-c.done:
@@ -141,8 +147,7 @@ func newHostClient(conn net.Conn) *hostClient {
 	if uc, ok := conn.(*net.UnixConn); ok {
 		_ = uc.SetWriteBuffer(hostSendBuffer)
 	}
-	return &hostClient{conn: conn, out: make(chan hostFrame, hostOutQueue), done: make(chan struct{}),
-		pause: make(chan struct{}), writerDone: make(chan struct{})}
+	return &hostClient{conn: conn, out: make(chan hostFrame, hostOutQueue), done: make(chan struct{}), bye: make(chan struct{})}
 }
 
 type hostSession struct {
@@ -155,9 +160,10 @@ type hostSession struct {
 	snap        sessionActivitySnapshot
 	snapAt      time.Time
 	cpu         cpuSampler
-	renameMu    sync.Mutex  // guards meta and closing
+	metaMu      sync.Mutex  // guards meta and state
 	meta        sessionMeta // meta.Name is the session's name
-	closing     bool
+	state       hostState
+	stateCond   sync.Cond   // signaled on every change of state, with metaMu
 	unread      atomic.Bool // it finished something nobody has looked at yet
 	ptmx        *os.File
 	inMu        sync.Mutex // guards inBuf and inWake
@@ -165,16 +171,8 @@ type hostSession struct {
 	inWake      bool
 	pid         int // the session command, also its process group
 
-	// Set when the session is being handed to a new server: its loops stop
-	// without closing anything, and run returns without cleaning up.
-	frozen   atomic.Bool
 	onChange atomic.Pointer[func()] // set by the server: tells watching clients
 	fg       foregroundCache
-	state    atomic.Int32  // hostLive, hostEnding or hostHanded
-	handed   chan struct{} // closed once the session belongs to another server
-	inFrozen bool          // guarded by inMu: input is kept, not written
-	// readers is every attached client's frame reader, for its unread bytes.
-	readers sync.WaitGroup
 
 	// mu guards the emulator, the pty size and the client set. Pty output is
 	// written to the emulator and broadcast under it, so a client's snapshot
@@ -201,6 +199,35 @@ type hostSession struct {
 	killOnce sync.Once
 	signaled atomic.Bool  // the host was told to stop by a signal, not by a kill request or the command exiting
 	reason   atomic.Value // string: why the session is ending, for the event log
+}
+
+// hostState is where a session is in its life.
+type hostState uint8
+
+const (
+	hostLive       hostState = iota // served by this server
+	hostHandingOff                  // being handed to a newer server, which may fail
+	hostHanded                      // another server has it: this one touches nothing
+	hostEnding                      // its command exited or was killed: being cleaned up
+)
+
+// setState moves the session from one state to another, and reports
+// whether it was in from.
+func (h *hostSession) setState(from, to hostState) bool {
+	h.metaMu.Lock()
+	defer h.metaMu.Unlock()
+	if h.state != from {
+		return false
+	}
+	h.state = to
+	h.stateCond.Broadcast()
+	return true
+}
+
+func (h *hostSession) currentState() hostState {
+	h.metaMu.Lock()
+	defer h.metaMu.Unlock()
+	return h.state
 }
 
 // setReason records why the session is ending; the first reason wins.
@@ -319,8 +346,8 @@ func newHostSessionState(meta sessionMeta, ptmx *os.File, cols, rows int) *hostS
 		clients: make(map[*hostClient]struct{}),
 		exited:  make(chan struct{}),
 		ptyDone: make(chan struct{}),
-		handed:  make(chan struct{}),
 	}
+	h.stateCond.L = &h.metaMu
 	h.cpu.pid = meta.PID
 	h.awake.still = func() bool { return h.activitySnapshot().State == activityActive }
 	return h
@@ -332,17 +359,11 @@ func (h *hostSession) openTerminal(screen string) error {
 	// The terminal answers the program's queries (cursor position, device
 	// attributes, colors, ...) through this callback; it runs inside VTWrite,
 	// under mu. Every attached client sees the same stream but must not answer
-	// it again, so this is the one place queries are answered.
-	answer := func(data []byte) { h.writeInput(append([]byte(nil), data...)) }
-	if screen != "" {
-		answer = func([]byte) {} // the old screen asks nothing a program waits on
-	}
-	var live atomic.Bool
+	// it again, so this is the one place queries are answered. The old screen
+	// written first asks nothing a program waits on: h.term is set after it.
 	term, err := newHostTerminal(h.cols, h.rows, func(data []byte) {
-		if live.Load() {
+		if h.term != nil {
 			h.writeInput(append([]byte(nil), data...))
-		} else {
-			answer(data)
 		}
 	}, h.signalOptions()...)
 	if err != nil {
@@ -352,7 +373,6 @@ func (h *hostSession) openTerminal(screen string) error {
 		term.VTWrite([]byte(screen))
 		h.termGen.Add(1)
 	}
-	live.Store(true)
 	h.term = term
 	return nil
 }
@@ -371,25 +391,27 @@ func (h *hostSession) startLoops() {
 	go h.watchPane()
 }
 
-// run serves the session until its command exits, then cleans up. It returns
-// early, touching nothing, if the session is handed to another server.
+// run waits for the session's command to exit, then cleans up, unless the
+// session was handed to another server: that one cleans up.
 func (h *hostSession) run() {
-	select {
-	case <-h.exited:
-	case <-h.handed:
+	<-h.exited
+	h.metaMu.Lock()
+	for h.state == hostHandingOff {
+		h.stateCond.Wait()
+	}
+	if h.state == hostHanded {
+		h.metaMu.Unlock()
 		return
 	}
-	if !h.state.CompareAndSwap(hostLive, hostEnding) {
-		return // handed over as it ended: the next server cleans up
-	}
+	h.state = hostEnding
+	h.stateCond.Broadcast()
+	name := h.meta.Name
+	ptyDone := h.ptyDone
+	h.metaMu.Unlock()
 	select { // let the output reader drain what the command wrote before exiting
-	case <-h.ptyDone:
+	case <-ptyDone:
 	case <-time.After(time.Second):
 	}
-	h.renameMu.Lock()
-	h.closing = true
-	name := h.meta.Name
-	h.renameMu.Unlock()
 	reason, _ := h.reason.Load().(string)
 	logEvent("host %s ended: %s", name, reason)
 	if !h.signaled.Load() {
@@ -410,7 +432,7 @@ func (h *hostSession) run() {
 	h.mu.Unlock()
 	h.ptmx.Close()
 	select { // the reader stops once the pty is closed; free the emulator after it
-	case <-h.ptyDone:
+	case <-ptyDone:
 	case <-time.After(2 * time.Second):
 	}
 	h.closeTerminal()
@@ -420,8 +442,8 @@ func (h *hostSession) run() {
 func (h *hostSession) readPty() {
 	defer close(h.ptyDone)
 	buf := make([]byte, 32*1024)
-	// A deadline only stops the reader for a handoff; the output it has not
-	// read stays in the pty for the next server.
+	// A deadline stops the reader for a handoff; the output it has not read
+	// stays in the pty for the next server.
 	for {
 		n, err := h.ptmx.Read(buf)
 		if n > 0 {
@@ -616,17 +638,17 @@ func (h *hostSession) info() sessionInfo {
 }
 
 func (h *hostSession) currentName() string {
-	h.renameMu.Lock()
-	defer h.renameMu.Unlock()
+	h.metaMu.Lock()
+	defer h.metaMu.Unlock()
 	return h.meta.Name
 }
 
 // rename changes the session's name; the server makes sure no other session
 // has it.
 func (h *hostSession) rename(newName string) error {
-	h.renameMu.Lock()
-	defer h.renameMu.Unlock()
-	if h.closing {
+	h.metaMu.Lock()
+	defer h.metaMu.Unlock()
+	if h.state == hostEnding {
 		return fmt.Errorf("session is shutting down")
 	}
 	oldName := h.meta.Name
@@ -645,26 +667,19 @@ func (h *hostSession) rename(newName string) error {
 	return nil
 }
 
-// attach registers a client and streams the screen to it. It returns when the
-// client disconnects or the session ends, or reports true when the session is
-// handed to another server with the client still connected.
-func (h *hostSession) attach(conn net.Conn, cols, rows int, history bool) bool {
-	conn.SetDeadline(time.Time{})
+// register adds a client and queues the screen for it, the scrollback too
+// with history. It returns nil when the session is ending.
+func (h *hostSession) register(conn net.Conn, cols, rows int, history bool) *hostClient {
+	_ = conn.SetDeadline(time.Time{})
 	cl := newHostClient(conn)
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.termClosed || h.clients == nil {
+		cl.close()
+		return nil
+	}
 	if cols > 0 && rows > 0 {
 		h.resizeLocked(cols, rows)
-	}
-	return h.serveClient(cl, &frameReader{r: conn}, history)
-}
-
-// serveClient sends the client the screen, then everything after it, and
-// reads its input. h.mu is held on entry and released.
-func (h *hostSession) serveClient(cl *hostClient, fr *frameReader, history bool) bool {
-	if h.frozen.Load() || h.termClosed || h.clients == nil { // too late: the client reconnects to the next server
-		h.mu.Unlock()
-		cl.close()
-		return false
 	}
 	var first []byte
 	if history {
@@ -674,19 +689,17 @@ func (h *hostSession) serveClient(cl *hostClient, fr *frameReader, history bool)
 	}
 	cl.send(hostFrame{typ: frameSnapshot, payload: first})
 	h.clients[cl] = struct{}{}
-	cl.reader = fr
-	h.readers.Add(1)
-	h.mu.Unlock()
+	return cl
+}
 
+// serve sends the client what the session prints and passes on its input
+// until it goes.
+func (h *hostSession) serve(cl *hostClient) {
 	go cl.writeLoop()
+	r := bufio.NewReaderSize(cl.conn, 32<<10)
 	for {
-		typ, payload, err := fr.next()
+		typ, payload, err := readFrame(r)
 		if err != nil {
-			if h.frozen.Load() && isTimeout(err) {
-				cl.stopped.Store(true)
-				h.readers.Done() // the bytes it has not used yet go with it
-				return true
-			}
 			break
 		}
 		switch typ {
@@ -704,42 +717,7 @@ func (h *hostSession) serveClient(cl *hostClient, fr *frameReader, history bool)
 	h.mu.Lock()
 	delete(h.clients, cl)
 	h.mu.Unlock()
-	h.readers.Done()
 	cl.close()
-	return false
-}
-
-// frameReader reads frames and keeps the bytes of one it has not finished, so
-// a connection handed to another server mid-frame loses nothing.
-type frameReader struct {
-	r   io.Reader
-	buf []byte
-	tmp [32 << 10]byte
-}
-
-func (f *frameReader) next() (frameType, []byte, error) {
-	for {
-		if len(f.buf) >= 5 {
-			n := binary.BigEndian.Uint32(f.buf[1:5])
-			if n > maxFramePayload {
-				return 0, nil, fmt.Errorf("frame too large: %d bytes", n)
-			}
-			if len(f.buf) >= 5+int(n) {
-				typ := frameType(f.buf[0])
-				payload := append([]byte(nil), f.buf[5:5+n]...)
-				f.buf = f.buf[5+n:]
-				if len(f.buf) == 0 {
-					f.buf = f.buf[:0]
-				}
-				return typ, payload, nil
-			}
-		}
-		n, err := f.r.Read(f.tmp[:])
-		f.buf = append(f.buf, f.tmp[:n]...)
-		if err != nil {
-			return 0, nil, err
-		}
-	}
 }
 
 func isTimeout(err error) bool {
@@ -947,10 +925,6 @@ func (h *hostSession) drainInput() {
 		h.inMu.Lock()
 		data := h.inBuf
 		h.inBuf = nil
-		if h.inFrozen {
-			h.inBuf = data // goes with the session to the next server
-			data = nil
-		}
 		if len(data) == 0 {
 			h.inWake = false
 			h.inMu.Unlock()

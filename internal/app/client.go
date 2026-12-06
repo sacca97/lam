@@ -7,6 +7,7 @@ package app
 // (mobile.go). Local and remote sessions are reached the same way.
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,12 +84,26 @@ func (c *lamClient) askOnce(req request, payload []byte, timeout time.Duration) 
 // hanging up without one is older than this lam and does not know the
 // request: it is taken over, and asked again.
 func (c *lamClient) ask(req request, payload []byte, timeout time.Duration) ([]byte, error) {
-	resp, err := c.askOnce(req, payload, timeout)
+	try := func() ([]byte, error) { return c.askOnce(req, payload, timeout) }
+	resp, err := whileBusy(try)
 	if c.local() && errors.Is(err, io.EOF) && req != reqHello {
 		upgradeServerIfOlder()
-		resp, err = c.askOnce(req, payload, timeout)
+		resp, err = whileBusy(try)
 	}
 	return resp, err
+}
+
+// whileBusy calls try again while the server is busy handing its sessions
+// to a newer one, for as long as that may take: the newer one answers.
+func whileBusy[T any](try func() (T, error)) (T, error) {
+	deadline := time.Now().Add(handoffTimeout)
+	for {
+		v, err := try()
+		if !errors.Is(err, errServerBusy) || time.Now().After(deadline) {
+			return v, err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // askAbout sends a request about the named session. With no server running
@@ -228,6 +243,10 @@ func (c *lamClient) ClearUnread(name string) error {
 // With history the first frame holds the scrollback too, so a pane shows
 // the session's history however long it was away.
 func (c *lamClient) Attach(name string, cols, rows int, history bool) (net.Conn, error) {
+	return whileBusy(func() (net.Conn, error) { return c.attachOnce(name, cols, rows, history) })
+}
+
+func (c *lamClient) attachOnce(name string, cols, rows int, history bool) (net.Conn, error) {
 	conn, err := c.dial(5 * time.Second)
 	if err != nil {
 		if c.local() {
@@ -249,6 +268,136 @@ func (c *lamClient) Attach(name string, cols, rows int, history bool) (net.Conn,
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return conn, nil
+}
+
+// attachment is a session's stream that outlives its server: when the server
+// hangs up (a newer lam takes it over), it attaches again, and the next
+// frame is the screen. One goroutine reads frames all along (it is the one
+// that notices the server hung up); any writes them.
+type attachment struct {
+	c     *lamClient
+	name  string
+	r     *bufio.Reader // the reading goroutine's own
+	tries int           // attached again with no frame since, the reader's own
+
+	wmu sync.Mutex // held while writing a frame, so one is never cut in two
+
+	mu         sync.Mutex // guards what follows; never held while waiting on the link
+	ready      sync.Cond  // signaled when conn is set again or the attachment closed
+	conn       net.Conn   // nil while attaching again
+	cols, rows int        // the size last asked for
+	closed     bool
+}
+
+// attachStream attaches to a session with its history, to stay attached.
+func (c *lamClient) attachStream(name string, cols, rows int) (*attachment, error) {
+	conn, err := c.Attach(name, cols, rows, true)
+	if err != nil {
+		return nil, err
+	}
+	return newAttachment(c, name, conn, cols, rows), nil
+}
+
+func newAttachment(c *lamClient, name string, conn net.Conn, cols, rows int) *attachment {
+	a := &attachment{c: c, name: name, r: bufio.NewReaderSize(conn, 64<<10), conn: conn, cols: cols, rows: rows}
+	a.ready.L = &a.mu
+	return a
+}
+
+// readFrame returns the next frame from the session. Its error means the
+// session ended, its machine cannot be reached or the attachment was closed.
+func (a *attachment) readFrame() (frameType, []byte, error) {
+	for {
+		typ, payload, err := readFrame(a.r)
+		if err == nil {
+			a.tries = 0
+			return typ, payload, nil
+		}
+		a.tries++
+		if a.tries > 3 {
+			a.close()
+			return 0, nil, err
+		}
+		if err := a.reattach(); err != nil {
+			return 0, nil, err
+		}
+	}
+}
+
+// reattach closes the connection the server hung up on, once the frame
+// being written is out (the server reads all a client sent before it lets
+// go), and attaches again. Writes wait meanwhile.
+func (a *attachment) reattach() error {
+	a.wmu.Lock()
+	a.mu.Lock()
+	old, cols, rows := a.conn, a.cols, a.rows
+	a.conn = nil
+	closed := a.closed
+	a.mu.Unlock()
+	a.wmu.Unlock()
+	if old != nil {
+		old.Close()
+	}
+	if closed {
+		return net.ErrClosed
+	}
+	conn, err := a.c.Attach(a.name, cols, rows, false)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err == nil && a.closed {
+		conn.Close()
+		err = net.ErrClosed
+	}
+	if err != nil {
+		a.closed = true
+	} else {
+		a.conn = conn
+		a.r.Reset(conn)
+	}
+	a.ready.Broadcast()
+	return err
+}
+
+// writeFrame sends a frame to the session. One the server did not take,
+// because it hung up, goes again once the reader has attached again.
+func (a *attachment) writeFrame(typ frameType, payload []byte) error {
+	for {
+		a.wmu.Lock()
+		a.mu.Lock()
+		for a.conn == nil && !a.closed {
+			a.ready.Wait()
+		}
+		conn, closed := a.conn, a.closed
+		if cols, rows, ok := parseResize(payload); ok && typ == frameResize {
+			a.cols, a.rows = cols, rows
+		}
+		a.mu.Unlock()
+		if closed {
+			a.wmu.Unlock()
+			return net.ErrClosed
+		}
+		err := writeFrame(conn, typ, payload)
+		a.wmu.Unlock()
+		if err == nil {
+			return nil
+		}
+		a.mu.Lock()
+		for a.conn == conn && !a.closed {
+			a.ready.Wait()
+		}
+		a.mu.Unlock()
+	}
+}
+
+// close detaches.
+func (a *attachment) close() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.closed = true
+	if a.conn != nil {
+		a.conn.Close()
+	}
+	a.ready.Broadcast()
 }
 
 // watch has the server say when its sessions change: event gets the

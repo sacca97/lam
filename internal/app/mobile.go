@@ -1,14 +1,12 @@
 package app
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -126,28 +124,26 @@ func (l *MobileLink) Close() { l.ssh.Close() }
 
 // MobileAttach is a session attached over a link.
 type MobileAttach struct {
-	stream io.ReadWriteCloser
-	reader *bufio.Reader
-	wmu    sync.Mutex
+	stream *attachment
 }
 
 // Attach attaches to a session at the given terminal size. The first output is
 // a redraw of the current screen.
 func (l *MobileLink) Attach(name string, cols, rows int) (*MobileAttach, error) {
-	stream, err := l.c.Attach(name, cols, rows, true)
+	stream, err := l.c.attachStream(name, cols, rows)
 	if err != nil {
 		return nil, err
 	}
-	return &MobileAttach{stream: stream, reader: bufio.NewReaderSize(stream, 64<<10)}, nil
+	return &MobileAttach{stream: stream}, nil
 }
 
 // ReadOutput blocks until the session has terminal output and returns it. It
 // returns an error when the session or the connection ends.
 func (a *MobileAttach) ReadOutput() ([]byte, error) {
 	for {
-		typ, payload, err := readFrame(a.reader)
+		typ, payload, err := a.stream.readFrame()
 		if err != nil {
-			if errors.Is(err, io.EOF) {
+			if errors.Is(err, io.EOF) || errors.Is(err, errNoSession) {
 				err = errors.New("session closed")
 			}
 			return nil, err
@@ -158,17 +154,11 @@ func (a *MobileAttach) ReadOutput() ([]byte, error) {
 	}
 }
 
-func (a *MobileAttach) send(typ frameType, payload []byte) error {
-	a.wmu.Lock()
-	defer a.wmu.Unlock()
-	return writeFrame(a.stream, typ, payload)
-}
-
 // WriteInput sends bytes to the session as if typed.
 func (a *MobileAttach) WriteInput(data []byte) error {
 	for len(data) > 0 {
 		n := min(len(data), 4096)
-		if err := a.send(frameInput, data[:n]); err != nil {
+		if err := a.stream.writeFrame(frameInput, data[:n]); err != nil {
 			return err
 		}
 		data = data[n:]
@@ -181,8 +171,8 @@ func (a *MobileAttach) Resize(cols, rows int) error {
 	if cols < 1 || rows < 1 || cols > 0xffff || rows > 0xffff {
 		return fmt.Errorf("invalid size %dx%d", cols, rows)
 	}
-	return a.send(frameResize, resizePayload(cols, rows))
+	return a.stream.writeFrame(frameResize, resizePayload(cols, rows))
 }
 
 // Close detaches.
-func (a *MobileAttach) Close() { _ = a.stream.Close() }
+func (a *MobileAttach) Close() { a.stream.close() }

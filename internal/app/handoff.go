@@ -1,12 +1,15 @@
 package app
 
 // Handing the sessions to a newer server (see server.go). The old server
-// freezes each session: it stops accepting, stops reading the pty (what the
-// program writes meanwhile waits in the pty for the new server), stops
-// reading and writing its clients between frames, and renders the screen with
-// its scrollback. It sends that, with a duplicate of every descriptor, and
-// exits once the new server says it has them; if anything goes wrong it takes
-// its own sessions back the same way, so a failed upgrade loses nothing.
+// first lets every request that changes something finish, and refuses new
+// ones as busy (clients ask again, and the new server answers). It hangs up
+// on attached clients, which attach again, and lets each one finish sending
+// what was typed; it writes all pending input to the pty and stops reading
+// it, so what the program prints meanwhile waits in the pty. Then it sends
+// each session's pty, process and screen with its scrollback, with the
+// listening socket, and exits once the new server says it has them. If
+// anything fails before that, every session simply goes on in the old
+// server: nothing it had was given away.
 
 import (
 	"bytes"
@@ -15,7 +18,7 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	gh "go.mitchellh.com/libghostty"
@@ -35,10 +38,8 @@ type handoffSession struct {
 	Cols         int             `json:"cols"`
 	Rows         int             `json:"rows"`
 	Screen       string          `json:"screen"` // scrollback and screen as VT, with modes and cursor
-	Input        []byte          `json:"input,omitempty"`
 	PTY          int             `json:"pty"`
 	Unread       bool            `json:"unread,omitempty"`
-	Clients      []handoffClient `json:"clients,omitempty"`
 	Title        *string         `json:"title,omitempty"`
 	RawTitle     *string         `json:"rawTitle,omitempty"`
 	Progress     *string         `json:"progress,omitempty"`
@@ -49,232 +50,155 @@ type handoffSession struct {
 	LastOutputAt int64           `json:"lastOutputAt,omitempty"`
 }
 
-type handoffClient struct {
-	FD     int    `json:"fd"`
-	Unread []byte `json:"unread,omitempty"` // the start of a frame it had not finished sending
-}
-
-const freezeWait = 2 * time.Second
-
-var errSessionEnding = errors.New("session is ending")
+// handoffWait bounds each wait of a handoff on a session: for its clients to
+// finish sending, and for its program to take the input queued for it.
+const handoffWait = 2 * time.Second
 
 // handOff gives every session to the server on conn, or keeps them all.
 func (s *lamServer) handOff(conn *net.UnixConn) {
-	s.mu.Lock()
+	refuse := func(err error) {
+		data, _ := json.Marshal(handoffState{Version: handoffVersion, Error: err.Error()})
+		_ = writeFrame(conn, answerState, data)
+	}
 	if !handoffSupported {
-		s.mu.Unlock()
-		data, _ := json.Marshal(handoffState{Version: handoffVersion, Error: "this server cannot hand its sessions over"})
-		_ = writeFrame(conn, answerState, data)
+		refuse(errors.New("this server cannot hand its sessions over"))
 		return
 	}
-	if s.handing || s.stopping {
-		s.mu.Unlock()
-		data, _ := json.Marshal(handoffState{Version: handoffVersion, Error: errServerBusy})
-		_ = writeFrame(conn, answerState, data)
+	list, ok := s.beginHandoff()
+	if !ok {
+		refuse(errServerBusy)
 		return
 	}
-	s.handing = true
-	s.checkIdleLocked()
-	for len(s.starting) > 0 {
-		if s.startCond == nil {
-			s.startCond = sync.NewCond(&s.mu)
-		}
-		s.startCond.Wait()
-	}
-	list := make([]*hostSession, 0, len(s.sessions))
-	for h := range s.sessions {
-		list = append(list, h)
-	}
-	s.mu.Unlock()
-
-	st := handoffState{Version: handoffVersion}
 	var fds []int
 	defer func() {
 		for _, fd := range fds {
 			unix.Close(fd)
 		}
 	}()
-	fd, err := dupFD(s.ln)
+	err := s.sendSessions(conn, list, &fds)
 	if err != nil {
-		s.abortHandoff(conn, nil, err)
-		return
-	}
-	st.ServerFD, fds = len(fds), append(fds, fd)
-	var frozen []*hostSession
-	for _, h := range list {
-		hs, err := h.freeze(&fds)
-		if errors.Is(err, errSessionEnding) {
-			continue // it ends here: its own run cleans it up before we exit
+		logEvent("server %d keeps its sessions: %v", os.Getpid(), err)
+		refuse(err)
+		for _, h := range list {
+			h.resume()
 		}
-		if err != nil {
-			frozen = append(frozen, h)
-			s.abortHandoff(conn, frozen, fmt.Errorf("session %s: %w", h.currentName(), err))
-			return
-		}
-		frozen = append(frozen, h)
-		st.Sessions = append(st.Sessions, hs)
-	}
-	st.FDs = len(fds)
-
-	data, err := json.Marshal(st)
-	if err == nil {
-		err = writeFrame(conn, answerState, data)
-	}
-	if err == nil {
-		err = sendFDs(conn, fds)
-	}
-	if err == nil {
-		_ = conn.SetReadDeadline(time.Now().Add(handoffTimeout))
-		var typ byte
-		var ack []byte
-		typ, ack, err = readRawFrame(conn)
-		if err == nil && (answer(typ) != answerAck || len(ack) > 0) {
-			err = fmt.Errorf("the new server refused: %s", ack)
-		}
-	}
-	if err != nil {
-		s.abortHandoff(conn, frozen, err)
-		return
-	}
-	// The new server has everything. Let sessions that were ending finish
-	// their cleanup, then go without touching anything else.
-	logEvent("server %d handed %d sessions over", os.Getpid(), len(frozen))
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		s.mu.Lock()
-		left := 0
-		for h := range s.sessions {
-			if h.state.Load() == hostEnding {
-				left++
-			}
+		if s.phase == serverHandingOff {
+			s.phase = serverServing
 		}
+		s.checkIdleLocked()
 		s.mu.Unlock()
-		if left == 0 {
+		return
+	}
+	// The new server has everything: stop accepting, so what comes now waits
+	// for it, let sessions that were ending finish their cleanup, and go
+	// without touching anything else.
+	logEvent("server %d handed %d sessions over", os.Getpid(), len(list))
+	s.mu.Lock()
+	s.phase = serverHanded
+	s.mu.Unlock()
+	_ = s.ln.SetDeadline(time.Now())
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if !s.anyEnding() {
 			break
 		}
 	}
-	os.Exit(0)
+	s.exit(0)
 }
 
-// abortHandoff takes back the sessions frozen for a handoff that failed.
-// Each is adopted again from duplicates of its own descriptors, exactly as
-// the new server would have, so there is one way back to a live session.
-func (s *lamServer) abortHandoff(conn *net.UnixConn, frozen []*hostSession, cause error) {
-	logEvent("server %d keeps its sessions: %v", os.Getpid(), cause)
-	data, _ := json.Marshal(handoffState{Version: handoffVersion, Error: cause.Error()})
-	_ = writeFrame(conn, answerState, data)
-	for _, h := range frozen {
-		var fds []int
-		hs, err := h.collect(&fds)
-		var a *adoption
-		if err == nil {
-			a, err = prepareAdoption(hs, fds)
-		}
-		for _, fd := range fds {
-			unix.Close(fd)
-		}
-		s.mu.Lock()
-		delete(s.sessions, h)
-		if err == nil {
-			a.start()
-			s.addLocked(a.h)
-		} else {
-			logEvent("server %d lost session %s taking it back: %v", os.Getpid(), h.currentName(), err)
-		}
-		s.mu.Unlock()
-		h.releaseFrozen()
-	}
+// beginHandoff refuses requests that change sessions from now on, waits for
+// those being answered, and returns the sessions to hand over.
+func (s *lamServer) beginHandoff() ([]*hostSession, bool) {
 	s.mu.Lock()
-	s.handing = false
+	defer s.mu.Unlock()
+	if s.phase != serverServing {
+		return nil, false
+	}
+	s.phase = serverHandingOff
 	s.checkIdleLocked()
-	s.mu.Unlock()
+	for s.answering > 0 {
+		s.answered.Wait()
+	}
+	var list []*hostSession
+	for h := range s.sessions {
+		if h.setState(hostLive, hostHandingOff) {
+			list = append(list, h)
+		}
+	}
+	return list, true
 }
 
-// Lifecycle of a hosted session, so a session that is ending is not handed
-// over and one handed over is not cleaned up.
-const (
-	hostLive int32 = iota
-	hostEnding
-	hostHanded
-)
-
-// freeze stops the session and adds what the next server needs to fds.
-func (h *hostSession) freeze(fds *[]int) (handoffSession, error) {
-	if !h.state.CompareAndSwap(hostLive, hostHanded) {
-		return handoffSession{}, errSessionEnding
+// sendSessions sends list to the new server on conn and waits for it to
+// take them.
+func (s *lamServer) sendSessions(conn *net.UnixConn, list []*hostSession, fds *[]int) error {
+	st := handoffState{Version: handoffVersion} // ServerFD 0: the listener goes first
+	fd, err := dupFD(s.ln)
+	if err != nil {
+		return err
 	}
-	if err := h.stop(); err != nil {
+	*fds = append(*fds, fd)
+	for _, h := range list {
+		hs, err := h.handOver(fds)
+		if err != nil {
+			return fmt.Errorf("session %s: %w", h.currentName(), err)
+		}
+		st.Sessions = append(st.Sessions, hs)
+	}
+	st.FDs = len(*fds)
+	data, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	if err := writeFrame(conn, answerState, data); err != nil {
+		return err
+	}
+	if err := sendFDs(conn, *fds); err != nil {
+		return err
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(handoffTimeout))
+	typ, ack, err := readRawFrame(conn)
+	if err == nil && (answer(typ) != answerAck || len(ack) > 0) {
+		err = fmt.Errorf("the new server refused: %s", ack)
+	}
+	if err == nil {
+		for _, h := range list {
+			h.setState(hostHandingOff, hostHanded)
+		}
+	}
+	return err
+}
+
+func (s *lamServer) anyEnding() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for h := range s.sessions {
+		if h.currentState() == hostEnding {
+			return true
+		}
+	}
+	return false
+}
+
+// handOver quiets the session and describes it for the next server, with a
+// duplicate of its pty added to fds. The session's own state is left as it
+// was, but for its clients, which attach again, and its pty reader, which
+// resume starts again.
+func (h *hostSession) handOver(fds *[]int) (handoffSession, error) {
+	h.hangUpClients()
+	if err := h.ptmx.SetReadDeadline(time.Now()); err != nil {
+		return handoffSession{}, fmt.Errorf("stop reading the pty: %w", err)
+	}
+	<-h.ptyDone // what the program prints from now on waits in the pty
+	if err := h.flushInput(); err != nil {
 		return handoffSession{}, err
 	}
-	return h.collect(fds)
-}
-
-// stop ends every loop of the session between two steps, leaving its
-// descriptors open.
-func (h *hostSession) stop() error {
-	h.frozen.Store(true)
-	close(h.handed)
-	if err := h.ptmx.SetReadDeadline(time.Now()); err != nil {
-		return fmt.Errorf("stop reading the pty: %w", err)
+	pfd, err := dupFD(h.ptmx)
+	if err != nil {
+		return handoffSession{}, err
 	}
-	select {
-	case <-h.ptyDone:
-	case <-time.After(freezeWait):
-		return errors.New("the pty reader did not stop")
-	}
-
-	h.mu.Lock()
-	if h.floodTimer != nil {
-		h.floodTimer.Stop()
-		h.floodTimer = nil
-	}
-	clients := make([]*hostClient, 0, len(h.clients))
-	for cl := range h.clients {
-		clients = append(clients, cl)
-	}
-	h.mu.Unlock()
-	for _, cl := range clients {
-		_ = cl.conn.SetReadDeadline(time.Now())
-		close(cl.pause)
-	}
-	readers := make(chan struct{})
-	go func() { h.readers.Wait(); close(readers) }()
-	select {
-	case <-readers:
-	case <-time.After(freezeWait):
-		return errors.New("a client reader did not stop")
-	}
-	for _, cl := range clients {
-		select {
-		case <-cl.writerDone:
-		case <-time.After(freezeWait):
-			// Stuck mid-frame: not handed over, and it reconnects.
-		}
-	}
-
-	h.inMu.Lock()
-	h.inFrozen = true
-	h.inMu.Unlock()
-	for deadline := time.Now().Add(freezeWait); ; time.Sleep(time.Millisecond) {
-		h.inMu.Lock()
-		busy := h.inWake
-		h.inMu.Unlock()
-		if !busy {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return errors.New("input writer did not stop")
-		}
-	}
-}
-
-// collect is the stopped session as the next server takes it, with
-// duplicates of its descriptors added to fds.
-func (h *hostSession) collect(fds *[]int) (handoffSession, error) {
-	h.renameMu.Lock()
-	meta := h.meta
-	h.renameMu.Unlock()
 	hs := handoffSession{
-		Meta:         meta,
+		Meta:         h.metaSnapshot(),
+		PTY:          len(*fds),
 		Unread:       h.unread.Load(),
 		Title:        h.title.Load(),
 		RawTitle:     h.rawTitle.Load(),
@@ -285,67 +209,62 @@ func (h *hostSession) collect(fds *[]int) (handoffSession, error) {
 		LastBell:     h.lastBell.Load(),
 		LastOutputAt: h.lastOutputAt.Load(),
 	}
-	pfd, err := dupFD(h.ptmx)
-	if err != nil {
-		return hs, err
-	}
-	hs.PTY, *fds = len(*fds), append(*fds, pfd)
-
+	*fds = append(*fds, pfd)
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	hs.Cols, hs.Rows = h.cols, h.rows
 	hs.Screen = string(h.dumpLocked())
-	for cl := range h.clients {
-		if !cl.handable() {
-			continue
-		}
-		cfd, err := dupFD(cl.conn.(*net.UnixConn))
-		if err != nil {
-			continue
-		}
-		hs.Clients = append(hs.Clients, handoffClient{FD: len(*fds), Unread: cl.reader.buf})
-		*fds = append(*fds, cfd)
-	}
-	hs.Input = h.takeFrozenInput()
+	h.mu.Unlock()
 	return hs, nil
 }
 
-// handable reports whether the client stopped cleanly between two frames
-// both ways and is still connected.
-func (c *hostClient) handable() bool {
-	select {
-	case <-c.done:
-		return false
-	default:
-	}
-	select {
-	case <-c.writerDone:
-	default:
-		return false
-	}
-	return c.stopped.Load() && c.reader != nil
-}
-
-func (h *hostSession) takeFrozenInput() []byte {
-	h.inMu.Lock()
-	defer h.inMu.Unlock()
-	if len(h.inBuf) == 0 {
-		return nil
-	}
-	return append([]byte(nil), h.inBuf...)
-}
-
-// releaseFrozen lets go of a frozen session's descriptors once another
-// session object owns duplicates of them. Nothing is unlinked.
-func (h *hostSession) releaseFrozen() {
+// hangUpClients ends every attached client's stream and waits, a while, for
+// each to finish sending what was typed: it attaches again by itself.
+func (h *hostSession) hangUpClients() {
 	h.mu.Lock()
+	clients := make([]*hostClient, 0, len(h.clients))
 	for cl := range h.clients {
-		cl.close()
+		clients = append(clients, cl)
 	}
-	h.clients = nil
 	h.mu.Unlock()
-	_ = h.ptmx.Close()
-	h.closeTerminal()
+	for _, cl := range clients {
+		cl.hangUp()
+	}
+	deadline := time.After(handoffWait)
+	for _, cl := range clients {
+		select {
+		case <-cl.done:
+		case <-deadline:
+			cl.close()
+		}
+	}
+}
+
+// flushInput waits until the input queued for the program is in the pty.
+func (h *hostSession) flushInput() error {
+	for deadline := time.Now().Add(handoffWait); ; time.Sleep(time.Millisecond) {
+		h.inMu.Lock()
+		busy := h.inWake
+		h.inMu.Unlock()
+		if !busy {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("the program does not read its input")
+		}
+	}
+}
+
+// resume serves a session again after a handoff that failed, whatever step
+// it got to.
+func (h *hostSession) resume() {
+	_ = h.ptmx.SetReadDeadline(time.Time{})
+	select {
+	case <-h.ptyDone:
+		h.ptyDone = make(chan struct{})
+		go h.readPty()
+	default: // its reader was never stopped
+	}
+	h.setState(hostHandingOff, hostLive)
 }
 
 // dumpLocked renders the scrollback and the screen as VT output that, written
@@ -395,11 +314,8 @@ func (s *lamServer) takeOver() (bool, error) {
 	if err != nil {
 		return false, nil
 	}
-	if !handoffSupported {
+	if !handoffSupported || hello.Built >= s.built {
 		return false, errServerCurrent // the running one serves on
-	}
-	if hello.Built >= s.built {
-		return false, errServerCurrent
 	}
 	if hello.Version != handoffVersion {
 		return false, fmt.Errorf("the running server speaks handoff version %d", hello.Version)
@@ -408,155 +324,122 @@ func (s *lamServer) takeOver() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	conn := c.(*net.UnixConn)
+	conn, ok := c.(*net.UnixConn)
+	if !ok {
+		c.Close()
+		return false, errors.New("not a unix socket")
+	}
 	defer conn.Close()
 	if err := writeFrame(conn, reqHandoff, nil); err != nil {
 		return false, err
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(handoffTimeout))
-	typ, payload, err := readRawFrame(conn)
-	if err != nil {
-		return false, err
-	}
-	var st handoffState
-	if answer(typ) != answerState || json.Unmarshal(payload, &st) != nil {
-		return false, errors.New("the running server sent no sessions")
-	}
-	if st.Error != "" {
-		return false, errors.New(st.Error)
-	}
-	if st.Version != handoffVersion {
-		return false, fmt.Errorf("handoff version %d", st.Version)
-	}
-	fds, err := receiveFDs(conn, st.FDs)
-	refuse := func(err error) (bool, error) {
+	return true, s.receive(conn)
+}
+
+// receive takes the sessions the old server sends on conn. Nothing runs
+// until the old server has been told they are taken: if that fails, it
+// keeps them, and this server lets go of its copies.
+func (s *lamServer) receive(conn *net.UnixConn) error {
+	st, fds, err := readHandoffState(conn)
+	defer func() {
 		for _, fd := range fds {
-			unix.Close(fd)
+			unix.Close(fd) // every one in use was duplicated
 		}
-		_ = writeFrame(conn, answerAck, []byte(err.Error()))
-		return false, err
+	}()
+	var adopted []*hostSession
+	var ln *net.UnixListener
+	for i := 0; err == nil && i < len(st.Sessions); i++ {
+		var h *hostSession
+		if h, err = adopt(st.Sessions[i], fds); err != nil {
+			err = fmt.Errorf("session %s: %w", st.Sessions[i].Meta.Name, err)
+		} else {
+			adopted = append(adopted, h)
+		}
+	}
+	if err == nil {
+		ln, err = fdListener(fds, st.ServerFD)
+	}
+	var refusal []byte
+	if err != nil {
+		refusal = []byte(err.Error())
+	}
+	if werr := writeFrame(conn, answerAck, refusal); err == nil {
+		err = werr
 	}
 	if err != nil {
-		return refuse(err)
-	}
-	var adopted []*adoption
-	fail := func(err error) (bool, error) {
-		for _, a := range adopted {
-			a.discard()
+		for _, h := range adopted {
+			h.ptmx.Close()
+			h.closeTerminal()
 		}
-		return refuse(err)
-	}
-	for _, hs := range st.Sessions {
-		a, err := prepareAdoption(hs, fds)
-		if err != nil {
-			return fail(fmt.Errorf("session %s: %w", hs.Meta.Name, err))
+		if ln != nil {
+			ln.Close()
 		}
-		adopted = append(adopted, a)
-	}
-	ln, err := fdListener(fds, st.ServerFD)
-	if err != nil {
-		return fail(err)
+		return err
 	}
 	ln.SetUnlinkOnClose(true)
-	for _, fd := range fds {
-		unix.Close(fd) // every one in use was duplicated
-	}
-	fds = nil
 	s.ln = ln
 	s.mu.Lock()
-	for _, a := range adopted {
-		a.start()
-		s.addLocked(a.h)
+	for _, h := range adopted {
+		watchExit(h.pid, func() {
+			h.setReason("command exited")
+			close(h.exited)
+		})
+		h.startLoops()
+		s.addLocked(h)
 	}
 	s.mu.Unlock()
-	if err := writeFrame(conn, answerAck, nil); err != nil {
-		// The old server will take the sessions back; it must be the only one
-		// serving them, so this one goes without touching anything.
-		logEvent("server takeover lost the old server: %v", err)
-		os.Exit(1)
+	return nil
+}
+
+// readHandoffState reads what the old server sends: the state, then the
+// descriptors it names.
+func readHandoffState(conn *net.UnixConn) (handoffState, []int, error) {
+	_ = conn.SetReadDeadline(time.Now().Add(handoffTimeout))
+	var st handoffState
+	typ, payload, err := readRawFrame(conn)
+	if err != nil {
+		return st, nil, err
 	}
-	return true, nil
+	switch {
+	case answer(typ) != answerState || json.Unmarshal(payload, &st) != nil:
+		return st, nil, errors.New("the running server sent no sessions")
+	case st.Error != "":
+		return st, nil, errors.New(st.Error)
+	case st.Version != handoffVersion:
+		return st, nil, fmt.Errorf("handoff version %d", st.Version)
+	}
+	fds, err := receiveFDs(conn, st.FDs)
+	return st, fds, err
 }
 
-// adoption is a handed-over session whose descriptors are open and emulator
-// is built, before anything outside this process is changed.
-type adoption struct {
-	h       *hostSession
-	clients []*hostClient
-	unread  [][]byte
-	input   []byte
-}
-
-func prepareAdoption(hs handoffSession, fds []int) (*adoption, error) {
+// adopt builds a handed-over session, its pty open and its emulator showing
+// what the old server saw, without starting it.
+func adopt(hs handoffSession, fds []int) (*hostSession, error) {
 	ptmx, err := fdFile(fds, hs.PTY, "/dev/ptmx")
 	if err != nil {
 		return nil, err
 	}
 	h := newHostSessionState(hs.Meta, ptmx, max(1, hs.Cols), max(1, hs.Rows))
 	h.unread.Store(hs.Unread)
-	if hs.Title != nil {
-		h.title.Store(hs.Title)
-	}
-	if hs.RawTitle != nil {
-		h.rawTitle.Store(hs.RawTitle)
-	}
-	if hs.Progress != nil {
-		h.progress.Store(hs.Progress)
-	}
-	if hs.Program != nil {
-		h.program.Store(hs.Program)
-	}
-	if hs.Notice != nil {
-		h.notice.Store(hs.Notice)
-	}
-	if hs.Agent != nil {
-		h.paneAgent.Store(hs.Agent)
-	}
+	storeIf(&h.title, hs.Title)
+	storeIf(&h.rawTitle, hs.RawTitle)
+	storeIf(&h.progress, hs.Progress)
+	storeIf(&h.program, hs.Program)
+	storeIf(&h.notice, hs.Notice)
+	storeIf(&h.paneAgent, hs.Agent)
 	h.lastBell.Store(hs.LastBell)
 	h.lastOutputAt.Store(hs.LastOutputAt)
 	if err := h.openTerminal(hs.Screen); err != nil {
 		ptmx.Close()
 		return nil, err
 	}
-	a := &adoption{h: h, input: hs.Input}
-	for _, c := range hs.Clients {
-		conn, err := fdConn(fds, c.FD)
-		if err != nil {
-			continue // that window reconnects
-		}
-		a.clients = append(a.clients, newHostClient(conn))
-		a.unread = append(a.unread, c.Unread)
-	}
-	return a, nil
+	return h, nil
 }
 
-// start makes the adopted session live: its loops and clients run.
-func (a *adoption) start() {
-	h := a.h
-	watchExit(h.pid, func() {
-		h.setReason("command exited")
-		close(h.exited)
-	})
-	for i, cl := range a.clients {
-		fr := &frameReader{r: cl.conn, buf: a.unread[i]}
-		go func() {
-			h.mu.Lock()
-			h.serveClient(cl, fr, false) // it has its screen and history already
-		}()
+func storeIf[T any](p *atomic.Pointer[T], v *T) {
+	if v != nil {
+		p.Store(v)
 	}
-	if len(a.input) > 0 {
-		h.writeInput(a.input)
-	}
-	h.startLoops()
-}
-
-// discard closes what prepareAdoption opened, for a takeover that failed.
-func (a *adoption) discard() {
-	for _, cl := range a.clients {
-		cl.conn.Close()
-	}
-	a.h.ptmx.Close()
-	a.h.closeTerminal()
 }
 
 func fdAt(fds []int, i int) (int, error) {
@@ -595,15 +478,6 @@ func fdListener(fds []int, i int) (*net.UnixListener, error) {
 		return nil, errors.New("not a unix socket")
 	}
 	return ul, nil
-}
-
-func fdConn(fds []int, i int) (net.Conn, error) {
-	f, err := fdFile(fds, i, "client")
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return net.FileConn(f)
 }
 
 // sendFDs passes descriptors in batches, each with one byte of data.

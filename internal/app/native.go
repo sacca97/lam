@@ -11,14 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -65,6 +63,18 @@ const (
 	reqDiscardRestorable request = 45 // []string, the names
 )
 
+// changesSessions reports whether the request changes a session or starts
+// one: a handoff waits for those being answered and refuses new ones as busy.
+func (r request) changesSessions() bool {
+	switch r {
+	case reqCreate, reqAttach, reqKill, reqRename, reqSend, reqClearUnread:
+		return true
+	case reqHello, reqHandoff, reqWatch, reqList, reqHistory, reqStatus,
+		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable:
+	}
+	return false
+}
+
 // answer is the server's reply to a request.
 type answer byte
 
@@ -75,6 +85,7 @@ const (
 	answerEvent     answer = 28 // something clients show changed: list the sessions again
 	answerNoSession answer = 38 // no session of the name in the payload
 	answerFailed    answer = 39 // the payload says why
+	answerBusy      answer = 40 // not now (a handoff is under way): ask again
 )
 
 type createRequest struct {
@@ -121,7 +132,10 @@ type sessionStatus struct {
 	CWD     string `json:"cwd"`     // its working directory now
 }
 
-var errNoSession = errors.New("no such session")
+var (
+	errNoSession  = errors.New("no such session")
+	errServerBusy = errors.New("lam server is busy, try again")
+)
 
 func noSession(name string) error { return fmt.Errorf("%w %q", errNoSession, name) }
 
@@ -192,6 +206,8 @@ func readAnswer(r io.Reader) ([]byte, error) {
 		return nil, errNoSession
 	case answerFailed:
 		return nil, serverRefusal(payload)
+	case answerBusy:
+		return nil, errServerBusy
 	case answerState, answerAck, answerEvent:
 	}
 	return nil, fmt.Errorf("unexpected frame %d from the lam server", typ)
@@ -365,11 +381,13 @@ func runAttach(name string) error {
 	if err != nil {
 		return err
 	}
-	return runAttachConnection(name, conn)
+	return runAttachConnection(name, newAttachment(localClient, name, conn, cols, rows))
 }
 
-func runAttachConnection(name string, conn net.Conn) error {
-	defer conn.Close()
+// runAttachConnection runs `lam attach` on a session's stream, which attaches
+// again by itself when a newer lam takes the server over.
+func runAttachConnection(name string, stream *attachment) error {
+	defer stream.close()
 
 	// The goroutines below outlive this call's caller-visible state, so they use
 	// the files as they were when it began.
@@ -383,13 +401,7 @@ func runAttachConnection(name string, conn net.Conn) error {
 		defer term.Restore(fd, old)
 	}
 
-	// Writes come from the stdin goroutine and the resize loop.
-	var wmu sync.Mutex
-	send := func(typ frameType, p []byte) error {
-		wmu.Lock()
-		defer wmu.Unlock()
-		return writeFrame(conn, typ, p)
-	}
+	send := stream.writeFrame
 	sendSize := func() {
 		cols, rows, err := term.GetSize(fd)
 		if err != nil || cols <= 0 || rows <= 0 {
@@ -402,7 +414,7 @@ func runAttachConnection(name string, conn net.Conn) error {
 	ended := make(chan error, 1)
 	go func() {
 		for {
-			typ, payload, err := readFrame(conn)
+			typ, payload, err := stream.readFrame()
 			if err != nil {
 				ended <- nil // a closed session is a normal end to attach
 				return
