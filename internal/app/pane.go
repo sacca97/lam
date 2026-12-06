@@ -178,7 +178,7 @@ func (e *embedded) writeInput(data []byte) error {
 
 // queueFrame hands a frame to the writer goroutine without ever waiting on the
 // link. A full queue means the link is stalled: the frame is refused.
-func (e *embedded) queueFrame(typ byte, payload []byte) error {
+func (e *embedded) queueFrame(typ frameType, payload []byte) error {
 	hdr := encodeFrameHeader(typ, len(payload))
 	frame := make([]byte, len(hdr)+len(payload))
 	copy(frame, hdr[:])

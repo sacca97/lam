@@ -10,9 +10,9 @@ site/          static project page
 scripts/       pinned native dependency build
 ```
 
-The CLI starts one host process per session. Each host owns the command's PTY,
-libghostty-vt screen state, scrollback, and local Unix socket. The UI attaches to those
-hosts, so sessions continue after the UI exits. Remote UI connections (`lam ssh`) run `lam remote` on the host over SSH and speak a framed
+One `lam server` process owns every session: the command's PTY, libghostty-vt screen
+state and scrollback. The UI lists, attaches to and stops sessions through the server's one
+local Unix socket, so sessions continue after the UI exits. Remote UI connections (`lam ssh`) run `lam remote` on the host over SSH and speak a framed
 protocol on its stdio: requests, plus any number of attached session streams multiplexed on
 the one connection. SSH provides authentication and encryption.
 

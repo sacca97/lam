@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 )
@@ -173,7 +172,6 @@ func (m *multiBackend) ClearUnread(name string) error {
 	if c, ok := b.(interface{ ClearUnread(string) error }); ok {
 		return c.ClearUnread(short)
 	}
-	os.Remove(claudeUnreadPath(short))
 	return nil
 }
 

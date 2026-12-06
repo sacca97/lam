@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"syscall"
 )
 
 // Older lams ran `lam daemon` as a login service (a systemd user unit or a
@@ -58,14 +57,5 @@ func removeOldDaemonService() bool {
 func oldDaemonCmd() {
 	if removeOldDaemonService() {
 		fmt.Println("Removed the lam daemon service; the lam server does its work now.")
-	}
-}
-
-// writeUnreadMarker creates the unread marker without following a link someone
-// left at that path in /tmp.
-func writeUnreadMarker(name string) {
-	f, err := os.OpenFile(claudeUnreadPath(name), os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0600)
-	if err == nil {
-		f.Close()
 	}
 }

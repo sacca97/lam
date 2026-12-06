@@ -141,8 +141,8 @@ func readMuxFrame(r io.Reader) (channel uint32, kind byte, payload []byte, err e
 // ---- host side ----
 
 type muxServer struct {
-	w    *muxWriter
-	dial func(name string, timeout time.Duration) (net.Conn, error)
+	w      *muxWriter
+	attach func(name string, cols, rows int) (io.ReadWriteCloser, error)
 
 	mu      sync.Mutex
 	streams map[uint32]*muxServerStream
@@ -156,7 +156,7 @@ type muxServerStream struct {
 	done    chan struct{}
 	once    sync.Once
 	connMu  sync.Mutex
-	conn    net.Conn
+	conn    io.ReadWriteCloser
 
 	flowMu   sync.Mutex
 	flowCond *sync.Cond
@@ -193,10 +193,10 @@ func (st *muxServerStream) acked(n int) {
 }
 
 // serveMux serves requests and session channels on one connection until the
-// client goes away. dial connects to a session's host. closer, when set, is
+// client goes away. attach opens a session's stream. closer, when set, is
 // closed if the client falls silent, which ends the read below.
-func serveMux(w io.Writer, r io.Reader, dial func(string, time.Duration) (net.Conn, error), closer io.Closer) error {
-	s := &muxServer{w: newMuxWriter(w), dial: dial, streams: make(map[uint32]*muxServerStream)}
+func serveMux(w io.Writer, r io.Reader, attach func(name string, cols, rows int) (io.ReadWriteCloser, error), closer io.Closer) error {
+	s := &muxServer{w: newMuxWriter(w), attach: attach, streams: make(map[uint32]*muxServerStream)}
 	r = newMuxReader(r)
 	defer s.closeAll()
 	var workers sync.WaitGroup
@@ -335,7 +335,7 @@ func (st *muxServerStream) run(open muxOpen) {
 		st.watch()
 		return
 	}
-	conn, err := attachWithHistory(open.Name, open.Cols, open.Rows, st.srv.dial)
+	conn, err := st.srv.attach(open.Name, open.Cols, open.Rows)
 	if err != nil {
 		_ = st.srv.send(st.channel, muxFrameClose, []byte(fmt.Sprintf("no such session %q", open.Name)))
 		return

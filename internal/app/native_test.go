@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -41,6 +40,13 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Setenv("LAM_BIN", bin)
+	// No test may reach this user's own lam server.
+	sockets, err := os.MkdirTemp("/tmp", "lam-test-sock")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Setenv("LAM_SOCKET_DIR", sockets)
 	os.Setenv("LAM_SERVER_IDLE", "2s") // every test's socket folder gets a server of its own
 	os.Setenv("LAM_WATCH_INTERVAL", "50ms")
 	// Keep tests away from the real state and sockets: they create and stop
@@ -54,6 +60,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("XDG_STATE_HOME", state)
 	code := m.Run()
 	os.RemoveAll(state)
+	os.RemoveAll(sockets)
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
@@ -92,18 +99,15 @@ func findSession(t *testing.T, b SessionBackend, name string) sessionInfo {
 }
 
 // attachSnapshot connects like `lam attach` does and returns the snapshot
-// frame the host sends first.
+// frame the server sends first.
 func attachSnapshot(t *testing.T, name string) string {
 	t.Helper()
-	conn, err := connectSession(name, time.Second)
+	conn, err := openAttach(name, 80, 24, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(5 * time.Second))
-	if err := writeFrame(conn, frameResize, resizePayload(80, 24)); err != nil {
-		t.Fatal(err)
-	}
 	typ, payload, err := readFrame(conn)
 	if err != nil {
 		t.Fatal(err)
@@ -164,9 +168,7 @@ func TestNativeLifecycle(t *testing.T) {
 	if s.CWD != cwd {
 		t.Errorf("cwd = %q, want %q", s.CWD, cwd)
 	}
-	if s.Command != "sleep" { // the program in front
-		t.Errorf("command = %q", s.Command)
-	}
+	waitFor(t, "sleep in front", 3*time.Second, func() bool { return findSession(t, b, "lam-test").Command == "sleep" })
 
 	hist := ""
 	for i := 0; i < 30 && !strings.Contains(hist, "NATIVE-OK"); i++ {
@@ -211,63 +213,21 @@ func TestNativeReattachRestoresScreen(t *testing.T) {
 	}
 }
 
-func TestNativeStaleCleanup(t *testing.T) {
-	dir := shortTempDir(t)
-	t.Setenv("LAM_SOCKET_DIR", dir)
-
-	// A socket file nobody listens on: listen, then close without unlinking.
-	ln, err := net.Listen("unix", filepath.Join(dir, "lam-stale.sock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln.(*net.UnixListener).SetUnlinkOnClose(false)
-	ln.Close()
-	data, _ := json.Marshal(sessionMeta{Name: "lam-stale", PID: 1, CWD: dir, Command: "sh -c claude"})
-	if err := os.WriteFile(filepath.Join(dir, "lam-stale.json"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	sessions, err := nativeBackend{}.List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if hasSession(sessions, "lam-stale") {
-		t.Error("stale session listed")
-	}
-	for _, f := range []string{"lam-stale.sock", "lam-stale.json"} {
-		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
-			t.Errorf("%s not removed", f)
-		}
-	}
-}
-
 func TestNativeListIncludesSessionsFromDifferentWorkingDirectories(t *testing.T) {
-	runtimeDir := shortTempDir(t)
 	t.Setenv("LAM_SOCKET_DIR", "")
-	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	t.Setenv("XDG_RUNTIME_DIR", shortTempDir(t))
 	projectA := t.TempDir()
 	projectB := t.TempDir()
-	if err := os.MkdirAll(socketDir(), 0700); err != nil {
-		t.Fatal(err)
-	}
-
+	b := nativeBackend{}
 	for name, cwd := range map[string]string{"project-a": projectA, "project-b": projectB} {
-		listener, err := net.Listen("unix", sessionSocket(name))
-		if err != nil {
+		if err := b.Create(name, cwd, "sleep 60"); err != nil {
 			t.Fatal(err)
 		}
-		defer listener.Close()
-		meta, err := json.Marshal(sessionMeta{Name: name, PID: os.Getpid(), HostPID: os.Getpid(), CWD: cwd, Command: "bash", Created: time.Now()})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(sessionMetaFile(name), meta, 0600); err != nil {
-			t.Fatal(err)
-		}
+		t.Cleanup(func() { killAndWait(t, b, name) })
 	}
 
 	t.Chdir(projectB)
-	sessions, err := nativeBackend{}.List()
+	sessions, err := b.List()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,6 +240,36 @@ func TestNativeListIncludesSessionsFromDifferentWorkingDirectories(t *testing.T)
 	}
 	if seen["project-a"] != projectA || seen["project-b"] != projectB {
 		t.Fatalf("listed session working directories = %#v, want project-a=%q and project-b=%q", seen, projectA, projectB)
+	}
+}
+
+// Requests about a session the server does not have, or with no server at
+// all, say there is no such session.
+func TestNativeMissingSession(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	b := nativeBackend{}
+	if sessions, err := b.List(); err != nil || len(sessions) != 0 {
+		t.Fatalf("with no server: %v, %v", sessions, err)
+	}
+	if _, err := b.History("ghost"); !errors.Is(err, errNoSession) {
+		t.Fatalf("history with no server: %v", err)
+	}
+	if err := b.Create("here", t.TempDir(), "sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, b, "here")
+	for what, err := range map[string]error{
+		"kill":    b.Kill("ghost"),
+		"send":    b.Send("ghost", "x"),
+		"history": func() error { _, err := b.History("ghost"); return err }(),
+		"attach":  func() error { _, err := b.OpenAttachStream("ghost", 80, 24); return err }(),
+	} {
+		if !errors.Is(err, errNoSession) || !strings.Contains(err.Error(), `"ghost"`) {
+			t.Errorf("%s of a missing session: %v", what, err)
+		}
+	}
+	if err := b.Create("here", t.TempDir(), "sleep 60"); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Errorf("a second session of one name: %v", err)
 	}
 }
 
@@ -358,14 +348,13 @@ func shortTempDir(t *testing.T) string {
 	return dir
 }
 
-// killAndWait stops a session and waits for its host to exit, so the host's
+// killAndWait stops a session and waits for the server to let it go, so its
 // last writes to the state directory land before the test removes it.
 func killAndWait(t *testing.T, b nativeBackend, name string) {
 	t.Helper()
 	_ = b.Kill(name)
-	// The host removes the metadata after its last write elsewhere.
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(sessionMetaFile(name)); os.IsNotExist(err) {
+		if _, _, err := b.SessionStatus(name); errors.Is(err, errNoSession) {
 			return
 		}
 	}
@@ -419,7 +408,7 @@ func TestWriteFrameHandlesShortWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := append([]byte{frameOutput, 0, 0, 0, byte(len(payload))}, payload...)
+	want := append([]byte{byte(frameOutput), 0, 0, 0, byte(len(payload))}, payload...)
 	if !bytes.Equal(w.Bytes(), want) {
 		t.Fatalf("frame = %q, want %q", w.Bytes(), want)
 	}

@@ -120,8 +120,8 @@ A new session is a shell: the form asks only for its folder.
 ## Sessions
 
 One `lam server` per machine owns every session, as herdr's server does. For each session it
-starts the command in a PTY, keeps the screen and scrollback, and exposes a local Unix socket for
-the interface. The first session starts the server, and it exits a minute after the last one ends.
+starts the command in a PTY and keeps the screen and scrollback; the interface asks for everything
+on the server's one local Unix socket. The first session starts the server, and it exits a minute after the last one ends.
 Sessions remain available after LAM exits and can be reattached:
 
 ```sh

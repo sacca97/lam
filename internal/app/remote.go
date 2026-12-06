@@ -299,7 +299,7 @@ func serveRemoteHandshake(reader *bufio.Reader, w io.Writer, closer io.Closer) e
 			if err := reply(remoteResponse{}); err != nil {
 				return err
 			}
-			return serveMux(w, reader, connectSession, closer)
+			return serveMux(w, reader, attachLocal, closer)
 		default:
 			if err := reply(remoteResponse{Error: "update lam: this host needs the multiplexed protocol"}); err != nil {
 				return err
@@ -354,6 +354,16 @@ func (d *stdioDrop) Close() error {
 // connection instead of running a process.
 type streamAttacher interface {
 	OpenAttachStream(name string, cols, rows int) (io.ReadWriteCloser, error)
+}
+
+// attachLocal opens the stream of a session of this machine, for a remote
+// client.
+func attachLocal(name string, cols, rows int) (io.ReadWriteCloser, error) {
+	a, ok := backend().(streamAttacher)
+	if !ok {
+		return nil, fmt.Errorf("the %s backend cannot attach sessions", backend().Name())
+	}
+	return a.OpenAttachStream(name, cols, rows)
 }
 
 func (b *remoteSessionBackend) OpenAttachStream(name string, cols, rows int) (io.ReadWriteCloser, error) {

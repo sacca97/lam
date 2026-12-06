@@ -38,7 +38,7 @@ an agent are not read, and the agent is gone after six looks without it.
 Other programs: output, CPU and whether the shell is at its prompt
 (`classifyActivity`).
 
-What marks a session Done (`Unread`, the `/tmp/claude-unread-<name>` marker):
+What marks a session Done (`Unread`, kept by the session server):
 a detected agent going from working to idle, claude's status hook going from
 working to waiting (the session server), and, for any
 program, a desktop notification it sends through its terminal (OSC 9 or 777)

@@ -86,17 +86,10 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
-func hasUnread(name string) bool {
-	_, err := os.Stat(fmt.Sprintf("/tmp/claude-unread-%s", name))
-	return err == nil
-}
-
 func clearUnread(name string) {
-	if remote, ok := backend().(interface{ ClearUnread(string) error }); ok {
-		_ = remote.ClearUnread(name)
-		return
+	if b, ok := backend().(interface{ ClearUnread(string) error }); ok {
+		_ = b.ClearUnread(name)
 	}
-	os.Remove(fmt.Sprintf("/tmp/claude-unread-%s", name))
 }
 
 // expandHomePath replaces a leading ~ or ~/ with the user's home directory.

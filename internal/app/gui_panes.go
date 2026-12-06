@@ -3,6 +3,7 @@
 package app
 
 import (
+	"errors"
 	"image"
 	"slices"
 	"time"
@@ -239,7 +240,7 @@ func (g *guiApp) paneFor(s sessionInfo, cols, rows int) *guiPane {
 func (g *guiApp) attached(s sessionInfo, p *embedded, err error) *guiPane {
 	if err != nil {
 		g.attachFail[s.Name] = time.Now()
-		if s.Host == "" && sockDead(err) {
+		if s.Host == "" && errors.Is(err, errNoSession) {
 			g.refreshAsync() // it has just ended: nothing to say
 			return nil
 		}

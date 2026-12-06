@@ -39,15 +39,14 @@ func (h *hostSession) publish(seen *paneSeen) {
 	h.mu.Lock()
 	clients := len(h.clients)
 	h.mu.Unlock()
-	name := h.currentName()
-	h.markClaudeUnread(seen, name, snap.Program)
+	h.markClaudeUnread(seen, h.currentName(), snap.Program)
 	key := panePublishKey{
 		state:   snap.State,
 		agent:   snap.Agent,
 		program: snap.Program,
 		title:   snap.Title,
 		notice:  snap.Notice,
-		unread:  hasUnread(name),
+		unread:  h.unread.Load(),
 		clients: clients,
 	}
 	if !seen.hasKey || key != seen.key {
@@ -77,9 +76,9 @@ func (h *hostSession) markClaudeUnread(seen *paneSeen, name, program string) {
 	nowIdle := status == "waiting" || status == ""
 	switch {
 	case !prevIdle && nowIdle:
-		writeUnreadMarker(name)
+		h.unread.Store(true)
 	case prevIdle && !nowIdle:
-		_ = os.Remove(claudeUnreadPath(name))
+		h.unread.Store(false)
 	}
 }
 

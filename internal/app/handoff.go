@@ -37,7 +37,7 @@ type handoffSession struct {
 	Screen       string          `json:"screen"` // scrollback and screen as VT, with modes and cursor
 	Input        []byte          `json:"input,omitempty"`
 	PTY          int             `json:"pty"`
-	Listener     int             `json:"listener"`
+	Unread       bool            `json:"unread,omitempty"`
 	Clients      []handoffClient `json:"clients,omitempty"`
 	Title        *string         `json:"title,omitempty"`
 	RawTitle     *string         `json:"rawTitle,omitempty"`
@@ -64,18 +64,18 @@ func (s *lamServer) handOff(conn *net.UnixConn) {
 	if !handoffSupported {
 		s.mu.Unlock()
 		data, _ := json.Marshal(handoffState{Version: handoffVersion, Error: "this server cannot hand its sessions over"})
-		_ = writeFrame(conn, frameServerState, data)
+		_ = writeFrame(conn, answerState, data)
 		return
 	}
 	if s.handing || s.stopping {
 		s.mu.Unlock()
 		data, _ := json.Marshal(handoffState{Version: handoffVersion, Error: errServerBusy})
-		_ = writeFrame(conn, frameServerState, data)
+		_ = writeFrame(conn, answerState, data)
 		return
 	}
 	s.handing = true
 	s.checkIdleLocked()
-	for s.starting > 0 {
+	for len(s.starting) > 0 {
 		if s.startCond == nil {
 			s.startCond = sync.NewCond(&s.mu)
 		}
@@ -108,7 +108,7 @@ func (s *lamServer) handOff(conn *net.UnixConn) {
 		}
 		if err != nil {
 			frozen = append(frozen, h)
-			s.abortHandoff(conn, frozen, fmt.Errorf("session %s: %w", h.name, err))
+			s.abortHandoff(conn, frozen, fmt.Errorf("session %s: %w", h.currentName(), err))
 			return
 		}
 		frozen = append(frozen, h)
@@ -118,7 +118,7 @@ func (s *lamServer) handOff(conn *net.UnixConn) {
 
 	data, err := json.Marshal(st)
 	if err == nil {
-		err = writeFrame(conn, frameServerState, data)
+		err = writeFrame(conn, answerState, data)
 	}
 	if err == nil {
 		err = sendFDs(conn, fds)
@@ -127,8 +127,8 @@ func (s *lamServer) handOff(conn *net.UnixConn) {
 		_ = conn.SetReadDeadline(time.Now().Add(handoffTimeout))
 		var typ byte
 		var ack []byte
-		typ, ack, err = readFrame(conn)
-		if err == nil && (typ != frameServerAck || len(ack) > 0) {
+		typ, ack, err = readRawFrame(conn)
+		if err == nil && (answer(typ) != answerAck || len(ack) > 0) {
 			err = fmt.Errorf("the new server refused: %s", ack)
 		}
 	}
@@ -161,7 +161,7 @@ func (s *lamServer) handOff(conn *net.UnixConn) {
 func (s *lamServer) abortHandoff(conn *net.UnixConn, frozen []*hostSession, cause error) {
 	logEvent("server %d keeps its sessions: %v", os.Getpid(), cause)
 	data, _ := json.Marshal(handoffState{Version: handoffVersion, Error: cause.Error()})
-	_ = writeFrame(conn, frameServerState, data)
+	_ = writeFrame(conn, answerState, data)
 	for _, h := range frozen {
 		var fds []int
 		hs, err := h.collect(&fds)
@@ -178,7 +178,7 @@ func (s *lamServer) abortHandoff(conn *net.UnixConn, frozen []*hostSession, caus
 			a.start()
 			s.addLocked(a.h)
 		} else {
-			logEvent("server %d lost session %s taking it back: %v", os.Getpid(), h.name, err)
+			logEvent("server %d lost session %s taking it back: %v", os.Getpid(), h.currentName(), err)
 		}
 		s.mu.Unlock()
 		h.releaseFrozen()
@@ -213,7 +213,6 @@ func (h *hostSession) freeze(fds *[]int) (handoffSession, error) {
 func (h *hostSession) stop() error {
 	h.frozen.Store(true)
 	close(h.handed)
-	_ = h.ln.(*net.UnixListener).SetDeadline(time.Now())
 	if err := h.ptmx.SetReadDeadline(time.Now()); err != nil {
 		return fmt.Errorf("stop reading the pty: %w", err)
 	}
@@ -276,6 +275,7 @@ func (h *hostSession) collect(fds *[]int) (handoffSession, error) {
 	h.renameMu.Unlock()
 	hs := handoffSession{
 		Meta:         meta,
+		Unread:       h.unread.Load(),
 		Title:        h.title.Load(),
 		RawTitle:     h.rawTitle.Load(),
 		Progress:     h.progress.Load(),
@@ -290,11 +290,6 @@ func (h *hostSession) collect(fds *[]int) (handoffSession, error) {
 		return hs, err
 	}
 	hs.PTY, *fds = len(*fds), append(*fds, pfd)
-	lfd, err := dupFD(h.ln.(*net.UnixListener))
-	if err != nil {
-		return hs, err
-	}
-	hs.Listener, *fds = len(*fds), append(*fds, lfd)
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -343,10 +338,6 @@ func (h *hostSession) takeFrozenInput() []byte {
 // releaseFrozen lets go of a frozen session's descriptors once another
 // session object owns duplicates of them. Nothing is unlinked.
 func (h *hostSession) releaseFrozen() {
-	if ul, ok := h.ln.(*net.UnixListener); ok {
-		ul.SetUnlinkOnClose(false)
-	}
-	_ = h.ln.Close()
 	h.mu.Lock()
 	for cl := range h.clients {
 		cl.close()
@@ -419,16 +410,16 @@ func (s *lamServer) takeOver() (bool, error) {
 	}
 	conn := c.(*net.UnixConn)
 	defer conn.Close()
-	if err := writeFrame(conn, frameServerHandoff, nil); err != nil {
+	if err := writeFrame(conn, reqHandoff, nil); err != nil {
 		return false, err
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(handoffTimeout))
-	typ, payload, err := readFrame(conn)
+	typ, payload, err := readRawFrame(conn)
 	if err != nil {
 		return false, err
 	}
 	var st handoffState
-	if typ != frameServerState || json.Unmarshal(payload, &st) != nil {
+	if answer(typ) != answerState || json.Unmarshal(payload, &st) != nil {
 		return false, errors.New("the running server sent no sessions")
 	}
 	if st.Error != "" {
@@ -442,7 +433,7 @@ func (s *lamServer) takeOver() (bool, error) {
 		for _, fd := range fds {
 			unix.Close(fd)
 		}
-		_ = writeFrame(conn, frameServerAck, []byte(err.Error()))
+		_ = writeFrame(conn, answerAck, []byte(err.Error()))
 		return false, err
 	}
 	if err != nil {
@@ -478,7 +469,7 @@ func (s *lamServer) takeOver() (bool, error) {
 		s.addLocked(a.h)
 	}
 	s.mu.Unlock()
-	if err := writeFrame(conn, frameServerAck, nil); err != nil {
+	if err := writeFrame(conn, answerAck, nil); err != nil {
 		// The old server will take the sessions back; it must be the only one
 		// serving them, so this one goes without touching anything.
 		logEvent("server takeover lost the old server: %v", err)
@@ -501,16 +492,8 @@ func prepareAdoption(hs handoffSession, fds []int) (*adoption, error) {
 	if err != nil {
 		return nil, err
 	}
-	ln, err := fdListener(fds, hs.Listener)
-	if err != nil {
-		ptmx.Close()
-		return nil, err
-	}
-	ln.SetUnlinkOnClose(false)
-	h := newHostSessionState(hs.Meta.Name, ptmx, hs.Meta.PID, ln, max(1, hs.Cols), max(1, hs.Rows))
-	h.meta = hs.Meta
-	h.meta.HostPID = os.Getpid()
-	h.cpu.pid = hs.Meta.PID
+	h := newHostSessionState(hs.Meta, ptmx, max(1, hs.Cols), max(1, hs.Rows))
+	h.unread.Store(hs.Unread)
 	if hs.Title != nil {
 		h.title.Store(hs.Title)
 	}
@@ -533,7 +516,6 @@ func prepareAdoption(hs handoffSession, fds []int) (*adoption, error) {
 	h.lastOutputAt.Store(hs.LastOutputAt)
 	if err := h.openTerminal(hs.Screen); err != nil {
 		ptmx.Close()
-		ln.Close()
 		return nil, err
 	}
 	a := &adoption{h: h, input: hs.Input}
@@ -548,13 +530,9 @@ func prepareAdoption(hs handoffSession, fds []int) (*adoption, error) {
 	return a, nil
 }
 
-// start makes the adopted session live: its metadata names this server, and
-// its loops and clients run.
+// start makes the adopted session live: its loops and clients run.
 func (a *adoption) start() {
 	h := a.h
-	if err := writeSessionMeta(h.meta); err != nil {
-		logEvent("server: metadata for %s: %v", h.meta.Name, err)
-	}
 	watchExit(h.pid, func() {
 		h.setReason("command exited")
 		close(h.exited)
@@ -577,7 +555,6 @@ func (a *adoption) discard() {
 	for _, cl := range a.clients {
 		cl.conn.Close()
 	}
-	a.h.ln.Close()
 	a.h.ptmx.Close()
 	a.h.closeTerminal()
 }

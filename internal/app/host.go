@@ -3,8 +3,7 @@ package app
 // Session host. Each session in the lam server (server.go) has one: it starts
 // the command on a pty, keeps a terminal emulator in sync with the pty output
 // (so a reattaching client can be given the current screen), and serves any
-// number of clients on a unix socket. It ends when the command exits or is
-// killed.
+// number of attached clients. It ends when the command exits or is killed.
 
 import (
 	"bytes"
@@ -16,6 +15,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,7 +60,7 @@ const (
 
 // hostFrame is a frame queued for a client's writer goroutine.
 type hostFrame struct {
-	typ     byte
+	typ     frameType
 	payload []byte
 }
 
@@ -155,16 +155,15 @@ type hostSession struct {
 	snap        sessionActivitySnapshot
 	snapAt      time.Time
 	cpu         cpuSampler
-	name        string
-	meta        sessionMeta
-	renameMu    sync.Mutex
+	renameMu    sync.Mutex  // guards meta and closing
+	meta        sessionMeta // meta.Name is the session's name
 	closing     bool
+	unread      atomic.Bool // it finished something nobody has looked at yet
 	ptmx        *os.File
 	inMu        sync.Mutex // guards inBuf and inWake
 	inBuf       []byte
 	inWake      bool
 	pid         int // the session command, also its process group
-	ln          net.Listener
 
 	// Set when the session is being handed to a new server: its loops stop
 	// without closing anything, and run returns without cleaning up.
@@ -270,20 +269,8 @@ func (h *hostSession) stopBySignal(sig os.Signal) {
 }
 
 // startHostSession starts a session in this process: its command on a pty,
-// the emulator, and its socket. run then serves it until it ends.
+// and the emulator. run then serves it until it ends.
 func startHostSession(name, cwd, command string, env []string) (*hostSession, error) {
-	if err := validSessionName(name); err != nil {
-		return nil, err
-	}
-	if err := ensurePrivateDir(socketDir()); err != nil {
-		return nil, err
-	}
-	sock := sessionSocket(name)
-	ln, err := claimSessionSocket(name, sock)
-	if err != nil {
-		return nil, err
-	}
-
 	cmd := exec.Command("sh", "-c", paneCommand(command))
 	cmd.Dir = cwd
 	cmd.Env = hostEnv(env)
@@ -296,44 +283,20 @@ func startHostSession(name, cwd, command string, env []string) (*hostSession, er
 		}
 	}
 	if err != nil {
-		ln.Close()
-		os.Remove(sock)
 		return nil, err
 	}
 
-	h := newHostSessionState(name, ptmx, cmd.Process.Pid, ln, hostDefaultCols, hostDefaultRows)
+	if cwd == "" {
+		cwd, _ = startDirectory()
+	}
+	meta := sessionMeta{Name: name, PID: cmd.Process.Pid, CWD: cwd, Command: command, Created: time.Now()}
+	h := newHostSessionState(meta, ptmx, hostDefaultCols, hostDefaultRows)
 	if err := h.openTerminal(""); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		ptmx.Close()
-		ln.Close()
-		os.Remove(sock)
 		return nil, err
 	}
-
-	// Metadata goes last: List only trusts a session once it is listening.
-	if cwd == "" {
-		cwd, _ = startDirectory()
-	}
-	meta := sessionMeta{
-		Name:    name,
-		PID:     cmd.Process.Pid,
-		HostPID: os.Getpid(),
-		CWD:     cwd,
-		Command: command,
-		Created: time.Now(),
-	}
-	if err := writeSessionMeta(meta); err != nil {
-		ln.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		ptmx.Close()
-		os.Remove(sock)
-		h.closeTerminal()
-		return nil, err
-	}
-	h.meta = meta
-	h.cpu.pid = meta.PID
 	manifestRecord(manifestEntry{Name: name, CWD: cwd, Command: command, Created: meta.Created})
 
 	go func() {
@@ -345,13 +308,12 @@ func startHostSession(name, cwd, command string, env []string) (*hostSession, er
 	return h, nil
 }
 
-func newHostSessionState(name string, ptmx *os.File, pid int, ln net.Listener, cols, rows int) *hostSession {
+func newHostSessionState(meta sessionMeta, ptmx *os.File, cols, rows int) *hostSession {
 	h := &hostSession{
 		awake:   newKeepAwake(),
-		name:    name,
+		meta:    meta,
 		ptmx:    ptmx,
-		pid:     pid,
-		ln:      ln,
+		pid:     meta.PID,
 		cols:    cols,
 		rows:    rows,
 		clients: make(map[*hostClient]struct{}),
@@ -359,6 +321,7 @@ func newHostSessionState(name string, ptmx *os.File, pid int, ln net.Listener, c
 		ptyDone: make(chan struct{}),
 		handed:  make(chan struct{}),
 	}
+	h.cpu.pid = meta.PID
 	h.awake.still = func() bool { return h.activitySnapshot().State == activityActive }
 	return h
 }
@@ -406,7 +369,6 @@ func (h *hostSession) closeTerminal() {
 func (h *hostSession) startLoops() {
 	go h.readPty()
 	go h.watchPane()
-	go h.acceptLoop()
 }
 
 // run serves the session until its command exits, then cleans up. It returns
@@ -426,17 +388,16 @@ func (h *hostSession) run() {
 	}
 	h.renameMu.Lock()
 	h.closing = true
-	reason, _ := h.reason.Load().(string)
-	logEvent("host %s ended: %s", h.name, reason)
-	if !h.signaled.Load() {
-		manifestForget(h.name)
-	}
-	if ul, ok := h.ln.(*net.UnixListener); ok {
-		ul.SetUnlinkOnClose(false) // the socket is removed below, with the metadata first
-	}
-	_ = h.ln.Close()
-	removeSessionFiles(h.name)
+	name := h.meta.Name
 	h.renameMu.Unlock()
+	reason, _ := h.reason.Load().(string)
+	logEvent("host %s ended: %s", name, reason)
+	if !h.signaled.Load() {
+		manifestForget(name)
+	}
+	// A stale report from Claude's hooks would also mark a later session of
+	// the same name.
+	os.Remove(claudeStatusPath(name))
 	h.mu.Lock()
 	if h.floodTimer != nil {
 		h.floodTimer.Stop()
@@ -453,65 +414,6 @@ func (h *hostSession) run() {
 	case <-time.After(2 * time.Second):
 	}
 	h.closeTerminal()
-}
-
-// withSocketDirLock runs fn while holding an exclusive flock on socketDir().
-func withSocketDirLock(fn func() error) error {
-	dir, err := os.Open(socketDir())
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	defer syscall.Flock(int(dir.Fd()), syscall.LOCK_UN)
-	return fn()
-}
-
-// claimUnixSocket listens on sock under an exclusive flock on socketDir().
-// If isLive reports that a listener is already serving, it returns (nil, errLive).
-func claimUnixSocket(sock string, isLive func() bool, errLive error) (*net.UnixListener, error) {
-	var ln *net.UnixListener
-	err := withSocketDirLock(func() error {
-		if isLive() {
-			return errLive
-		}
-		os.Remove(sock) // stale socket from a process that died without cleaning up
-		l, err := net.Listen("unix", sock)
-		if err != nil {
-			return err
-		}
-		ln = l.(*net.UnixListener)
-		return nil
-	})
-	return ln, err
-}
-
-// claimSessionSocket listens on the session's socket before its command
-// starts. The socket directory is locked while it checks for a live host and
-// replaces a stale socket, so two hosts started with the same name cannot both
-// remove the other's socket and run.
-func claimSessionSocket(name, sock string) (net.Listener, error) {
-	ln, err := claimUnixSocket(sock, func() bool {
-		if conn, err := connectSession(name, 300*time.Millisecond); err == nil {
-			conn.Close()
-			return true
-		}
-		return false
-	}, fmt.Errorf("session %q already exists", name))
-	if err != nil {
-		return nil, err
-	}
-	return ln, nil
-}
-
-func writeSessionMeta(meta sessionMeta) error {
-	data, err := json.Marshal(meta)
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(sessionMetaFile(meta.Name), data, 0600)
 }
 
 // readPty feeds pty output to the emulator and to every attached client.
@@ -634,140 +536,121 @@ func (h *hostSession) broadcastLocked(data []byte) {
 	}
 }
 
-func (h *hostSession) acceptLoop() {
-	for {
-		conn, err := h.ln.Accept()
-		if err != nil {
-			if h.frozen.Load() || !isTimeout(err) {
-				return
-			}
-			continue
-		}
-		go h.handleConn(conn)
-	}
-}
-
-// handleConn reads the first frame to learn what the peer wants. A Resize
-// frame means an attach; the other frames are one-shot requests.
-func (h *hostSession) handleConn(conn net.Conn) {
-	conn.SetDeadline(time.Now().Add(10 * time.Second))
-	typ, payload, err := readFrame(conn)
-	if err != nil {
-		conn.Close()
-		return
-	}
-	switch typ {
-	case frameResize, frameAttachHistory:
-		if h.attach(conn, payload, typ == frameAttachHistory) {
-			return // handed over with the session, still open
-		}
-	case frameInput:
-		h.writeInput(payload)
-	case frameKill:
+// answer serves a one-shot request about the session (server.go).
+func (h *hostSession) answer(req request) ([]byte, error) {
+	switch req {
+	case reqKill:
 		h.setReason("kill request")
 		h.kill()
-	case frameHistory:
-		writeFrame(conn, frameHistoryResp, []byte(h.history()))
-	case framePing:
-		writeFrame(conn, framePing, nil)
-	case frameActivity:
-		h.mu.Lock()
-		attachedClients := len(h.clients)
-		h.mu.Unlock()
-		snapshot := h.activitySnapshot()
-		if snapshot.State == activityActive {
-			h.awake.Touch() // work that prints nothing still keeps the machine up
+	case reqHistory:
+		return []byte(h.history()), nil
+	case reqStatus:
+		st, err := h.status()
+		if err != nil {
+			return nil, err
 		}
-		snapshot.AttachedClients = attachedClients
-		h.signals(&snapshot)
-		activity, _ := json.Marshal(snapshot)
-		writeFrame(conn, frameActivityResp, activity)
-	case frameRename:
-		if err := h.rename(string(payload)); err != nil {
-			writeFrame(conn, frameRenameResp, []byte(err.Error()))
-		} else {
-			writeFrame(conn, frameRenameResp, nil)
-		}
+		return json.Marshal(st)
+	case reqClearUnread:
+		h.unread.Store(false)
+	case reqHello, reqHandoff, reqWatch, reqCreate, reqList, reqAttach, reqRename, reqSend:
+		return nil, fmt.Errorf("request %d is not about one session", req)
 	}
-	conn.Close()
+	return nil, nil
+}
+
+func (h *hostSession) status() (sessionStatus, error) {
+	meta := h.metaSnapshot()
+	busy, err := processHasLiveChildren(meta.PID)
+	if err != nil {
+		return sessionStatus{}, err
+	}
+	h.mu.Lock()
+	clients := len(h.clients)
+	h.mu.Unlock()
+	cwd := processWorkingDirectory(meta.PID)
+	if cwd == "" {
+		cwd = meta.CWD
+	}
+	return sessionStatus{Busy: busy, Clients: clients, CWD: cwd}, nil
+}
+
+// info is the session as clients list it.
+func (h *hostSession) info() sessionInfo {
+	snap := h.activitySnapshot()
+	if snap.State == activityActive {
+		h.awake.Touch() // work that prints nothing still keeps the machine up
+	}
+	h.signals(&snap)
+	h.mu.Lock()
+	clients := len(h.clients)
+	h.mu.Unlock()
+	meta := h.metaSnapshot()
+	command := commandName(meta.Command)
+	if snap.Program != "" {
+		command = snap.Program
+	}
+	title := snap.Title
+	if isShellProgram(snap.Program) || snap.Program == "" && isFallbackShellCommand(meta.Command) {
+		title = "" // a shell's title is its prompt's user@host:dir
+	}
+	return sessionInfo{
+		Title:    title,
+		Notice:   snap.Notice,
+		NoticeAt: snap.NoticeAt,
+		Name:     meta.Name,
+		Identity: fmt.Sprintf("%s\x00%d\x00%d", meta.Name, meta.PID, meta.Created.UnixNano()), // not the server's: a new server takes sessions over
+		PanePID:  strconv.Itoa(meta.PID),
+		Command:  command,
+		CWD:      meta.CWD,
+		Unread:   h.unread.Load(),
+		Activity: snap.State,
+		Agent:    snap.Agent,
+		Shell:    paneAgent(snap.Program, meta.Command) == "", // a terminal with no agent in front
+		Created:  meta.Created,
+		Clients:  clients,
+		HostPID:  os.Getpid(),
+		Named:    meta.Named,
+	}
 }
 
 func (h *hostSession) currentName() string {
 	h.renameMu.Lock()
 	defer h.renameMu.Unlock()
-	return h.name
+	return h.meta.Name
 }
 
+// rename changes the session's name; the server makes sure no other session
+// has it.
 func (h *hostSession) rename(newName string) error {
-	if err := validSessionName(newName); err != nil {
-		return err
-	}
 	h.renameMu.Lock()
 	defer h.renameMu.Unlock()
 	if h.closing {
 		return fmt.Errorf("session is shutting down")
 	}
-	oldName := h.name
+	oldName := h.meta.Name
 	if newName == oldName {
 		return nil
 	}
-	newMeta := h.meta
-	newMeta.Name = newName
-	newMeta.Named = true
-	if err := withSocketDirLock(func() error {
-		for _, path := range []string{sessionSocket(newName), sessionMetaFile(newName)} {
-			if _, err := os.Lstat(path); err == nil {
-				return fmt.Errorf("session %q already exists", newName)
-			} else if !os.IsNotExist(err) {
-				return fmt.Errorf("check session name %q: %w", newName, err)
-			}
-		}
-		// The new metadata goes first: undoing a failed socket rename is then just
-		// removing a file, and List never sees a socket without its metadata.
-		if err := writeSessionMeta(newMeta); err != nil {
-			return fmt.Errorf("write renamed session metadata: %w", err)
-		}
-		if err := os.Rename(sessionSocket(oldName), sessionSocket(newName)); err != nil {
-			_ = os.Remove(sessionMetaFile(newName))
-			return fmt.Errorf("rename session socket: %w", err)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	h.name = newName
-	h.meta = newMeta
-	_ = os.Remove(sessionMetaFile(oldName))
+	h.meta.Name = newName
+	h.meta.Named = true
 	manifestRename(oldName, newName)
-	moveSessionMarkers(oldName, newName)
+	// What Claude's hooks report follows the session, unless a report for
+	// the new name is there already.
+	if _, err := os.Lstat(claudeStatusPath(newName)); os.IsNotExist(err) {
+		_ = os.Rename(claudeStatusPath(oldName), claudeStatusPath(newName))
+	}
 	go h.changed()
 	return nil
-}
-
-func moveSessionMarkers(oldName, newName string) {
-	for _, paths := range [][2]string{
-		{claudeUnreadPath(oldName), claudeUnreadPath(newName)},
-		{claudeStatusPath(oldName), claudeStatusPath(newName)},
-	} {
-		oldPath, newPath := paths[0], paths[1]
-		if _, err := os.Lstat(oldPath); err != nil {
-			continue
-		}
-		if _, err := os.Lstat(newPath); err == nil {
-			continue
-		}
-		_ = os.Rename(oldPath, newPath)
-	}
 }
 
 // attach registers a client and streams the screen to it. It returns when the
 // client disconnects or the session ends, or reports true when the session is
 // handed to another server with the client still connected.
-func (h *hostSession) attach(conn net.Conn, resize []byte, history bool) bool {
+func (h *hostSession) attach(conn net.Conn, cols, rows int, history bool) bool {
 	conn.SetDeadline(time.Time{})
 	cl := newHostClient(conn)
 	h.mu.Lock()
-	if cols, rows, ok := parseResize(resize); ok {
+	if cols > 0 && rows > 0 {
 		h.resizeLocked(cols, rows)
 	}
 	return h.serveClient(cl, &frameReader{r: conn}, history)
@@ -813,9 +696,7 @@ func (h *hostSession) serveClient(cl *hostClient, fr *frameReader, history bool)
 				h.resizeLocked(cols, rows)
 				h.mu.Unlock()
 			}
-		case frameKill:
-			h.setReason("kill request from an attached client")
-			h.kill()
+		case frameOutput, frameSnapshot: // only the server sends these
 		}
 	}
 	h.mu.Lock()
@@ -834,7 +715,7 @@ type frameReader struct {
 	tmp [32 << 10]byte
 }
 
-func (f *frameReader) next() (byte, []byte, error) {
+func (f *frameReader) next() (frameType, []byte, error) {
 	for {
 		if len(f.buf) >= 5 {
 			n := binary.BigEndian.Uint32(f.buf[1:5])
@@ -842,7 +723,7 @@ func (f *frameReader) next() (byte, []byte, error) {
 				return 0, nil, fmt.Errorf("frame too large: %d bytes", n)
 			}
 			if len(f.buf) >= 5+int(n) {
-				typ := f.buf[0]
+				typ := frameType(f.buf[0])
 				payload := append([]byte(nil), f.buf[5:5+n]...)
 				f.buf = f.buf[5+n:]
 				if len(f.buf) == 0 {
@@ -999,9 +880,7 @@ func (h *hostSession) computeActivity(now time.Time) sessionActivitySnapshot {
 	if timestamp := h.lastOutputAt.Load(); timestamp != 0 {
 		snapshot.LastOutputAt = time.Unix(0, timestamp)
 	}
-	h.renameMu.Lock()
-	name, meta := h.name, h.meta
-	h.renameMu.Unlock()
+	meta := h.metaSnapshot()
 	fg, program := h.foreground()
 	h.program.Store(&program)
 	snapshot.Program = program
@@ -1015,7 +894,7 @@ func (h *hostSession) computeActivity(now time.Time) sessionActivitySnapshot {
 		busy, err := processHasLiveChildren(meta.PID)
 		idle = err == nil && !busy
 	}
-	status := agentStatus(name, agent, meta.Created)
+	status := agentStatus(meta.Name, agent, meta.Created)
 	snapshot.State = classifyActivity(activitySignals{
 		Now:          now,
 		LastOutputAt: snapshot.LastOutputAt,

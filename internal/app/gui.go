@@ -431,17 +431,15 @@ func (g *guiApp) pollInterval() time.Duration {
 		usual = 3 * time.Second
 	}
 	g.mu.Unlock()
-	var local, remote []sessionInfo
+	var remote []sessionInfo
 	for _, s := range g.allSessions() {
-		if s.Host == "" {
-			local = append(local, s)
-		} else {
+		if s.Host != "" {
 			remote = append(remote, s)
 		}
 	}
 	d := usual
-	if g.watch != nil && g.watch.listEvery(local) > time.Second {
-		d = g.watch.listEvery(local)
+	if g.watch != nil {
+		d = max(d, g.watch.listEvery())
 	}
 	if !g.remote.Load() {
 		return d

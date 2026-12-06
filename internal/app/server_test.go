@@ -85,17 +85,14 @@ func TestServerHostsEverySession(t *testing.T) {
 		defer killAndWait(t, b, name)
 	}
 	pid := serverPID(t)
-	for _, name := range []string{"one", "two"} {
-		meta, err := readSessionMeta(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if meta.HostPID != pid {
-			t.Errorf("%s is hosted by %d, not the server %d", name, meta.HostPID, pid)
-		}
-	}
-	if sessions, _ := b.List(); len(sessions) != 2 {
+	sessions, _ := b.List()
+	if len(sessions) != 2 {
 		t.Errorf("listed %d sessions, want 2", len(sessions))
+	}
+	for _, s := range sessions {
+		if s.HostPID != pid {
+			t.Errorf("%s is hosted by %d, not the server %d", s.Name, s.HostPID, pid)
+		}
 	}
 }
 
@@ -112,7 +109,7 @@ func TestServerTakeoverKeepsSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer killAndWait(t, b, "keep")
-	before, _ := readSessionMeta("keep")
+	before := findSession(t, b, "keep")
 	oldServer := serverPID(t)
 
 	stream, err := b.OpenAttachStream("keep", 80, 24)
@@ -138,14 +135,12 @@ func TestServerTakeoverKeepsSessions(t *testing.T) {
 	}
 	waitFor(t, "the old server to exit", 5*time.Second, func() bool { return syscall.Kill(oldServer, 0) == syscall.ESRCH })
 
-	after, err := readSessionMeta("keep")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if after.PID != before.PID || after.HostPID != newServer || !after.Created.Equal(before.Created) {
+	after := findSession(t, b, "keep")
+	if after.Identity != before.Identity || after.HostPID != newServer {
 		t.Fatalf("session after takeover: %+v, before: %+v", after, before)
 	}
-	if syscall.Kill(before.PID, 0) != nil {
+	pid, _ := strconv.Atoi(before.PanePID)
+	if syscall.Kill(pid, 0) != nil {
 		t.Fatal("the session's program did not survive")
 	}
 	_ = writeFrame(conn, frameInput, []byte("line-after\r"))
@@ -163,12 +158,12 @@ func TestServerTakeoverKeepsSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer killAndWait(t, b, "fresh")
-	if meta, _ := readSessionMeta("fresh"); meta.HostPID != newServer {
-		t.Errorf("new session hosted by %d, want %d", meta.HostPID, newServer)
+	if s := findSession(t, b, "fresh"); s.HostPID != newServer {
+		t.Errorf("new session hosted by %d, want %d", s.HostPID, newServer)
 	}
 	// Stopping works through the new server, which reaps nothing itself.
 	killAndWait(t, b, "keep")
-	waitFor(t, "the program to end", 3*time.Second, func() bool { return !processAlive(before.PID) })
+	waitFor(t, "the program to end", 3*time.Second, func() bool { return !processAlive(pid) })
 }
 
 // Output a program prints while the server changes hands is all kept, in
@@ -261,7 +256,8 @@ func TestServerKeepsSessionsWhenTakeoverFails(t *testing.T) {
 	if err != nil || ln == nil {
 		t.Fatalf("claim: %v", err)
 	}
-	s := &lamServer{ln: ln, sessions: map[*hostSession]struct{}{}, done: make(chan struct{})}
+	s := newLamServer()
+	s.ln = ln
 	go s.acceptLoop()
 	defer func() {
 		s.mu.Lock()
@@ -269,7 +265,7 @@ func TestServerKeepsSessionsWhenTakeoverFails(t *testing.T) {
 		s.exitLocked()
 		s.mu.Unlock()
 	}()
-	if err := s.create(serverCreateRequest{Name: "stay", CWD: t.TempDir(), Command: "cat"}); err != nil {
+	if err := s.create(createRequest{Name: "stay", CWD: t.TempDir(), Command: "cat"}); err != nil {
 		t.Fatal(err)
 	}
 	defer killAndWait(t, nativeBackend{}, "stay")
@@ -288,9 +284,9 @@ func TestServerKeepsSessionsWhenTakeoverFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	uc := c.(*net.UnixConn)
-	_ = writeFrame(uc, frameServerHandoff, nil)
-	typ, payload, err := readFrame(uc)
-	if err != nil || typ != frameServerState {
+	_ = writeFrame(uc, reqHandoff, nil)
+	typ, payload, err := readRawFrame(uc)
+	if err != nil || answer(typ) != answerState {
 		t.Fatalf("state: %d %v", typ, err)
 	}
 	var st handoffState
@@ -304,7 +300,7 @@ func TestServerKeepsSessionsWhenTakeoverFails(t *testing.T) {
 	for _, fd := range fds {
 		syscall.Close(fd)
 	}
-	_ = writeFrame(uc, frameServerAck, []byte("no thanks"))
+	_ = writeFrame(uc, answerAck, []byte("no thanks"))
 	uc.Close()
 
 	waitFor(t, "the old server to take its sessions back", 5*time.Second, func() bool {
@@ -317,7 +313,7 @@ func TestServerKeepsSessionsWhenTakeoverFails(t *testing.T) {
 	if hist, _ := (nativeBackend{}).History("stay"); !strings.Contains(hist, "first") {
 		t.Errorf("history lost after a failed takeover:\n%s", hist)
 	}
-	if err := s.create(serverCreateRequest{Name: "after", CWD: t.TempDir(), Command: "sleep 60"}); err != nil {
+	if err := s.create(createRequest{Name: "after", CWD: t.TempDir(), Command: "sleep 60"}); err != nil {
 		t.Errorf("no new sessions after a failed takeover: %v", err)
 	}
 	killAndWait(t, nativeBackend{}, "after")
@@ -345,7 +341,7 @@ func TestServerTellsWatchersWhatChanged(t *testing.T) {
 	if w.pid.Load() != int64(serverPID(t)) {
 		t.Fatalf("watching %d", w.pid.Load())
 	}
-	if d := w.listEvery(nil); d < 10*time.Second {
+	if d := w.listEvery(); d < 10*time.Second {
 		t.Errorf("a watching client still lists every %v", d)
 	}
 	quiet := func() {
@@ -383,11 +379,6 @@ func TestServerTellsWatchersWhatChanged(t *testing.T) {
 		t.Error("an event while every session was idle")
 	case <-time.After(250 * time.Millisecond):
 	}
-
-	// A session the server does not host keeps the client listing often.
-	if d := w.listEvery([]sessionInfo{{Name: "old", HostPID: 1}}); d != time.Second {
-		t.Errorf("with an older lam's session listed every %v", d)
-	}
 }
 
 // The server marks a Claude session unread when its hooks say it finished
@@ -399,9 +390,8 @@ func TestServerMarksClaudeUnreadWhenItFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "claude-unread-test-" + strconv.Itoa(os.Getpid())
-	status, unread := "/tmp/claude-status-"+name, "/tmp/claude-unread-"+name
+	status := claudeStatusPath(name)
 	defer os.Remove(status)
-	defer os.Remove(unread)
 	b := nativeBackend{}
 	if err := b.Create(name, t.TempDir(), "PATH="+bin+":$PATH; claude"); err != nil {
 		t.Fatal(err)
@@ -421,11 +411,22 @@ func TestServerMarksClaudeUnreadWhenItFinishes(t *testing.T) {
 	if err := os.WriteFile(status, []byte("waiting"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the unread mark", 3*time.Second, func() bool { return hasUnread(name) })
+	waitFor(t, "the unread mark", 3*time.Second, func() bool { return findSession(t, b, name).Unread })
 	if err := os.WriteFile(status, []byte("working"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the unread mark to clear", 3*time.Second, func() bool { return !hasUnread(name) })
+	waitFor(t, "the unread mark to clear", 3*time.Second, func() bool { return !findSession(t, b, name).Unread })
+	// Looking at it clears it too.
+	if err := os.WriteFile(status, []byte("waiting"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the unread mark again", 3*time.Second, func() bool { return findSession(t, b, name).Unread })
+	if err := b.ClearUnread(name); err != nil {
+		t.Fatal(err)
+	}
+	if findSession(t, b, name).Unread {
+		t.Error("the unread mark stayed after it was cleared")
+	}
 }
 
 // A pane attached again gets the session's scrollback, not only its screen.

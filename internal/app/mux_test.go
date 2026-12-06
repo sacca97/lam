@@ -16,24 +16,26 @@ import (
 	"time"
 )
 
-// fakeHost stands in for session hosts: dialing a name hands the test the host's
-// end of the connection.
+// fakeHost stands in for the sessions of a host: attaching to a name hands the
+// test the session's end of the stream, and keeps the size asked for.
 type fakeHost struct {
 	mu       sync.Mutex
 	sessions map[string]chan net.Conn
+	sizes    map[string][2]int
 }
 
 func newFakeHost(names ...string) *fakeHost {
-	h := &fakeHost{sessions: map[string]chan net.Conn{}}
+	h := &fakeHost{sessions: map[string]chan net.Conn{}, sizes: map[string][2]int{}}
 	for _, n := range names {
 		h.sessions[n] = make(chan net.Conn, 4)
 	}
 	return h
 }
 
-func (h *fakeHost) dial(name string, _ time.Duration) (net.Conn, error) {
+func (h *fakeHost) attach(name string, cols, rows int) (io.ReadWriteCloser, error) {
 	h.mu.Lock()
 	ch, ok := h.sessions[name]
+	h.sizes[name] = [2]int{cols, rows}
 	h.mu.Unlock()
 	if !ok {
 		return nil, errors.New("no such session")
@@ -60,7 +62,7 @@ func muxPair(t *testing.T, host *fakeHost) *muxClient {
 	cc, sc := net.Pipe()
 	go func() {
 		defer sc.Close()
-		_ = serveMux(sc, sc, host.dial, sc)
+		_ = serveMux(sc, sc, host.attach, sc)
 	}()
 	client := newMuxClient(cc, cc, nil)
 	t.Cleanup(client.close)
@@ -123,18 +125,11 @@ func TestMuxRequestsAndSessionsShareOneConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	hostA, hostB := host.accepted(t, "alpha"), host.accepted(t, "beta")
-	for _, c := range []struct {
-		conn       net.Conn
-		cols, rows int
-	}{{hostA, 100, 30}, {hostB, 80, 24}} {
-		typ, payload, err := readFrame(c.conn)
-		if err != nil || typ != frameAttachHistory {
-			t.Fatalf("first frame to the host = (%d, %v), want an attach with history", typ, err)
-		}
-		if cols, rows, ok := parseResize(payload); !ok || cols != c.cols || rows != c.rows {
-			t.Fatalf("size sent to the host = %dx%d, want %dx%d", cols, rows, c.cols, c.rows)
-		}
+	host.mu.Lock()
+	if host.sizes["alpha"] != [2]int{100, 30} || host.sizes["beta"] != [2]int{80, 24} {
+		t.Fatalf("sizes attached with = %v", host.sizes)
 	}
+	host.mu.Unlock()
 
 	// Output goes to the right session, while requests keep working in between.
 	go writeFrame(hostA, frameSnapshot, []byte("screen of alpha"))
@@ -169,7 +164,6 @@ func TestMuxLargeOutputArrivesIntact(t *testing.T) {
 		t.Fatal(err)
 	}
 	hostConn := host.accepted(t, "big")
-	readFrame(hostConn) // the size
 	payload := bytes.Repeat([]byte("0123456789"), 30000)
 	go writeFrame(hostConn, frameOutput, payload)
 	typ, got, err := readFrame(stream)
@@ -186,7 +180,6 @@ func TestMuxClosingEitherEndEndsTheSession(t *testing.T) {
 	// The interface detaches: the host connection is closed, the session lives on.
 	one, _ := client.OpenStream("one", 80, 24)
 	hostOne := host.accepted(t, "one")
-	readFrame(hostOne)
 	one.Close()
 	hostOne.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, _, err := readFrame(hostOne); err == nil {
@@ -196,7 +189,6 @@ func TestMuxClosingEitherEndEndsTheSession(t *testing.T) {
 	// The session ends: the interface sees the end of the stream.
 	two, _ := client.OpenStream("two", 80, 24)
 	hostTwo := host.accepted(t, "two")
-	readFrame(hostTwo)
 	hostTwo.Close()
 	done := make(chan error, 1)
 	go func() {
@@ -230,7 +222,7 @@ func TestMuxConnectionLossEndsEverything(t *testing.T) {
 	t.Parallel()
 	host := newFakeHost("s")
 	cc, sc := net.Pipe()
-	go func() { _ = serveMux(sc, sc, host.dial, sc) }()
+	go func() { _ = serveMux(sc, sc, host.attach, sc) }()
 	client := newMuxClient(cc, cc, nil)
 	stream, _ := client.OpenStream("s", 80, 24)
 	host.accepted(t, "s")
@@ -288,7 +280,7 @@ func TestMuxCompressesRepeatedScreenRedraws(t *testing.T) {
 	rawClient, server := net.Pipe()
 	go func() {
 		defer server.Close()
-		_ = serveMux(server, server, host.dial, server)
+		_ = serveMux(server, server, host.attach, server)
 	}()
 	wire := &countingReadConn{Conn: rawClient}
 	client := newMuxClient(wire, wire, nil)
@@ -299,7 +291,6 @@ func TestMuxCompressesRepeatedScreenRedraws(t *testing.T) {
 		t.Fatal(err)
 	}
 	hostConn := host.accepted(t, "app")
-	readFrame(hostConn) // the size
 
 	redraw := func(offset int) []byte {
 		var b bytes.Buffer
@@ -339,7 +330,6 @@ func TestMuxFlowControlBoundsWhatIsInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	hostConn := host.accepted(t, "flood")
-	readFrame(hostConn) // the size
 
 	var written atomic.Int64
 	stop := make(chan struct{})
@@ -430,7 +420,7 @@ func TestMuxServerDropsASilentClient(t *testing.T) {
 	cc, sc := net.Pipe()
 	defer cc.Close()
 	done := make(chan error, 1)
-	go func() { done <- serveMux(sc, sc, newFakeHost().dial, sc) }()
+	go func() { done <- serveMux(sc, sc, newFakeHost().attach, sc) }()
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
@@ -445,7 +435,7 @@ func TestRemoteBackendReconnectsAfterTheLinkDrops(t *testing.T) {
 
 	host := newFakeHost("s")
 	cc, sc := net.Pipe()
-	go func() { _ = serveMux(sc, sc, host.dial, sc) }()
+	go func() { _ = serveMux(sc, sc, host.attach, sc) }()
 	backend := &remoteSessionBackend{name: "test", client: newMuxClient(cc, cc, nil)}
 	var attempts atomic.Int32
 	backend.supervise(func() (*muxClient, error) {
@@ -496,7 +486,7 @@ func TestRemoteBackendReportsTheOutageWhileDown(t *testing.T) {
 	t.Cleanup(func() { remoteRetryDelays = previous })
 
 	cc, sc := net.Pipe()
-	go func() { _ = serveMux(sc, sc, newFakeHost().dial, sc) }()
+	go func() { _ = serveMux(sc, sc, newFakeHost().attach, sc) }()
 	backend := &remoteSessionBackend{name: "test", client: newMuxClient(cc, cc, nil)}
 	backend.supervise(func() (*muxClient, error) { return nil, errors.New("unreachable") })
 	defer backend.Close()
@@ -549,7 +539,6 @@ func TestMuxStalledPaneDoesNotTimeOutTheLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	hostConn := host.accepted(t, "busy")
-	readFrame(hostConn)
 	go func() {
 		for i := 0; i < muxStreamQueue+50; i++ { // more than the pane's queue holds
 			writeFrame(hostConn, frameOutput, []byte("x"))
@@ -568,7 +557,7 @@ func TestRemoteBackendClosedDuringOutageNeverDials(t *testing.T) {
 	t.Parallel()
 	for i := 0; i < 30; i++ {
 		cc, sc := net.Pipe()
-		go func() { _ = serveMux(sc, sc, newFakeHost().dial, sc) }()
+		go func() { _ = serveMux(sc, sc, newFakeHost().attach, sc) }()
 		backend := &remoteSessionBackend{name: "test", client: newMuxClient(cc, cc, nil)}
 		var dials atomic.Int32
 		backend.supervise(func() (*muxClient, error) { dials.Add(1); return nil, errors.New("unreachable") })
@@ -611,7 +600,6 @@ func TestMuxStalledPaneIsDetachedAndRPCsResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	hostConn := host.accepted(t, "busy")
-	readFrame(hostConn)
 	go func() {
 		for i := 0; i < muxStreamQueue+50; i++ {
 			writeFrame(hostConn, frameOutput, []byte("x"))
@@ -700,7 +688,7 @@ func BenchmarkMuxStreamThroughput(b *testing.B) {
 	cc, sc := net.Pipe()
 	go func() {
 		defer sc.Close()
-		_ = serveMux(sc, sc, host.dial, sc)
+		_ = serveMux(sc, sc, host.attach, sc)
 	}()
 	client := newMuxClient(cc, cc, nil)
 	defer client.close()
@@ -713,10 +701,6 @@ func BenchmarkMuxStreamThroughput(b *testing.B) {
 
 	hostConn := <-host.sessions["bench"]
 	defer hostConn.Close()
-	// Drain the initial resize frame sent by OpenStream.
-	if _, _, err := readFrame(hostConn); err != nil {
-		b.Fatal(err)
-	}
 
 	done := make(chan struct{})
 	go func() {

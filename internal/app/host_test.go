@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -12,70 +13,65 @@ import (
 	"time"
 )
 
-func TestHostRenameMovesSocketPathMetadataAndMarkers(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("LAM_SOCKET_DIR", dir)
+// A rename moves the session, its unread mark and Claude's status report to
+// the new name at once, and refuses a name another session has.
+func TestServerRenameMovesTheSession(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	b := nativeBackend{}
 	oldName := fmt.Sprintf("rename-test-%d", time.Now().UnixNano())
 	newName := oldName + "-renamed"
+	if err := b.Create(oldName, t.TempDir(), "sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Create("taken", t.TempDir(), "sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, b, "taken")
+	oldStatus, newStatus := claudeStatusPath(oldName), claudeStatusPath(newName)
+	if err := os.WriteFile(oldStatus, []byte("working"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(oldStatus)
+	defer os.Remove(newStatus)
 
-	if err := os.WriteFile(sessionSocket(oldName), []byte("socket path"), 0600); err != nil {
+	if err := b.Rename(oldName, newName); err != nil {
 		t.Fatal(err)
 	}
-	meta := sessionMeta{Name: oldName, PID: 10, HostPID: 11, CWD: dir, Command: "sh", Created: time.Now()}
-	if err := writeSessionMeta(meta); err != nil {
-		t.Fatal(err)
-	}
-	host := &hostSession{name: oldName, meta: meta}
-	for _, prefix := range []string{"claude-unread", "claude-status"} {
-		oldPath := fmt.Sprintf("/tmp/%s-%s", prefix, oldName)
-		newPath := fmt.Sprintf("/tmp/%s-%s", prefix, newName)
-		if err := os.WriteFile(oldPath, []byte("marker"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		defer os.Remove(oldPath)
-		defer os.Remove(newPath)
-	}
-
-	if err := host.rename(newName); err != nil {
-		t.Fatal(err)
-	}
-	if got := host.currentName(); got != newName {
-		t.Fatalf("host name = %q, want %s", got, newName)
-	}
-	if _, err := os.Stat(sessionSocket(oldName)); !os.IsNotExist(err) {
-		t.Fatalf("old socket still exists: %v", err)
-	}
-	if _, err := os.Stat(sessionMetaFile(oldName)); !os.IsNotExist(err) {
-		t.Fatalf("old metadata still exists: %v", err)
-	}
-	data, err := os.ReadFile(sessionMetaFile(newName))
+	defer killAndWait(t, b, newName)
+	sessions, err := b.List()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"name":"`+newName+`"`) {
-		t.Fatalf("renamed metadata does not contain the new name: %s", data)
+	if hasSession(sessions, oldName) || !hasSession(sessions, newName) {
+		t.Fatalf("after the rename the list is %v", sessions)
 	}
-	for _, prefix := range []string{"claude-unread", "claude-status"} {
-		oldPath := fmt.Sprintf("/tmp/%s-%s", prefix, oldName)
-		newPath := fmt.Sprintf("/tmp/%s-%s", prefix, newName)
-		if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
-			t.Fatalf("old %s marker still exists: %v", prefix, err)
-		}
-		if _, err := os.Stat(newPath); err != nil {
-			t.Fatalf("new %s marker is missing: %v", prefix, err)
-		}
+	if s := findSession(t, b, newName); !s.Named {
+		t.Error("a renamed session does not keep its name")
 	}
+	if _, err := os.Stat(oldStatus); !os.IsNotExist(err) {
+		t.Errorf("old status report still exists: %v", err)
+	}
+	if _, err := os.Stat(newStatus); err != nil {
+		t.Errorf("new status report is missing: %v", err)
+	}
+	if err := b.Rename(newName, "taken"); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("rename to a taken name: %v, want already exists", err)
+	}
+	if err := b.Rename("nobody", "somebody"); !errors.Is(err, errNoSession) {
+		t.Fatalf("rename of a missing session: %v", err)
+	}
+	if !hasSession(mustList(t, b), newName) {
+		t.Fatal("a failed rename changed the session's name")
+	}
+}
 
-	occupiedName := newName + "-occupied"
-	if err := os.WriteFile(sessionSocket(occupiedName), []byte("other socket"), 0600); err != nil {
+func mustList(t *testing.T, b SessionBackend) []sessionInfo {
+	t.Helper()
+	sessions, err := b.List()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := host.rename(occupiedName); err == nil || !strings.Contains(err.Error(), "already exists") {
-		t.Fatalf("rename to occupied name error = %v, want already exists", err)
-	}
-	if got := host.currentName(); got != newName {
-		t.Fatalf("failed rename changed host name to %q", got)
-	}
+	return sessions
 }
 
 func TestHostTerminalAnswersQueriesOnceWithDefaultColors(t *testing.T) {
@@ -391,7 +387,6 @@ func TestHostReportsTitleAndNotification(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	name := fmt.Sprintf("lam-signals-%d", os.Getpid())
-	t.Cleanup(func() { os.Remove(fmt.Sprintf("/tmp/claude-unread-%s", name)) })
 	b := nativeBackend{}
 	cmd := `printf '\033]0;✳ Fixing the login bug\007'; sleep 0.3; printf '\033]9;Turn complete\007'; sleep 30`
 	if err := b.Create(name, t.TempDir(), cmd); err != nil {
@@ -435,7 +430,7 @@ func (r *repeatReader) Read(p []byte) (int, error) {
 func BenchmarkFrameReaderNext(b *testing.B) {
 	const payloadSize = 4096
 	frame := make([]byte, 5+payloadSize)
-	frame[0] = frameOutput
+	frame[0] = byte(frameOutput)
 	binary.BigEndian.PutUint32(frame[1:5], payloadSize)
 	copy(frame[5:], bytes.Repeat([]byte("a"), payloadSize))
 

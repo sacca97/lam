@@ -85,7 +85,7 @@ func (h *hostSession) needsAttention(text string) {
 	if text != "" {
 		h.notice.Store(&hostNotice{Text: text, At: time.Now()})
 	}
-	go writeUnreadMarker(h.metaSnapshot().Name) // a file write must not hold the emulator
+	h.unread.Store(true)
 }
 
 func (h *hostSession) metaSnapshot() sessionMeta {

@@ -169,18 +169,23 @@ def create_session(sockets, fixture, name, timeout):
         "env": ["PATH=/usr/bin:/bin", "LANG=C"],
     }).encode()
     with open_socket(sockets / ".server.sock", timeout) as conn:
-        send_frame(conn, 22, request)  # frameServerCreate
+        send_frame(conn, 29, request)  # reqCreate
         kind, response = read_frame(conn, time.monotonic() + timeout)
-        if kind != 23 or response:
+        if kind != 21:  # answerOK
             raise RuntimeError(f"create {name} failed: {response.decode(errors='replace')}")
-    return sockets / (name + ".sock")
+    return sockets / ".server.sock", name
 
 
 @contextmanager
-def attach(path, timeout, history=False):
+def attach(session, timeout, history=False):
+    path, name = session
     start = time.monotonic()
     with open_socket(path, timeout) as conn:
-        send_frame(conn, 13 if history else 3, struct.pack("!HH", COLS, ROWS))
+        request = json.dumps({"name": name, "cols": COLS, "rows": ROWS, "history": history}).encode()
+        send_frame(conn, 31, request)  # reqAttach
+        kind, response = read_frame(conn, start + timeout)
+        if kind != 21:  # answerOK
+            raise RuntimeError(f"attach {name} failed: {response.decode(errors='replace')}")
         kind, snapshot = read_frame(conn, start + timeout)
         if kind != 4 or not snapshot:
             raise RuntimeError("expected a nonempty terminal snapshot")

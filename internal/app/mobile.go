@@ -2,13 +2,10 @@ package app
 
 import (
 	"bufio"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -167,7 +164,7 @@ func (a *MobileAttach) ReadOutput() ([]byte, error) {
 	}
 }
 
-func (a *MobileAttach) send(typ byte, payload []byte) error {
+func (a *MobileAttach) send(typ frameType, payload []byte) error {
 	a.wmu.Lock()
 	defer a.wmu.Unlock()
 	return writeFrame(a.stream, typ, payload)
@@ -204,32 +201,11 @@ var demoStarted bool
 // StartMobileDemo starts an in-process `lam remote` with two fake sessions and
 // returns the client's end of the connection to it. Nothing leaves the
 // process: the server side runs serveRemote over a net.Pipe, and the sessions
-// are unix sockets in a temporary directory speaking the host frame protocol.
+// are goroutines speaking the session stream's frames.
 func StartMobileDemo() (io.Reader, io.ReadWriteCloser, error) {
 	demoMu.Lock()
 	defer demoMu.Unlock()
 	if !demoStarted {
-		dir := filepath.Join(os.TempDir(), "lam-demo")
-		_ = os.RemoveAll(dir)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, nil, err
-		}
-		os.Setenv("LAM_SOCKET_DIR", dir)
-		for _, s := range demoSessions {
-			ln, err := net.Listen("unix", sessionSocket(s.Name))
-			if err != nil {
-				return nil, nil, err
-			}
-			go func() {
-				for {
-					conn, err := ln.Accept()
-					if err != nil {
-						return
-					}
-					go demoSession(conn, s)
-				}
-			}()
-		}
 		setBackend(demoBackend{})
 		widenPATH = func() {} // no login shell to ask on a phone
 		demoStarted = true
@@ -272,16 +248,25 @@ func (demoBackend) List() ([]sessionInfo, error) {
 	return out, nil
 }
 
-// demoSession plays one attached client: it reads the attach request, sends a
-// screen, streams scripted colored output, and echoes what is typed.
+// OpenAttachStream attaches to a demo session.
+func (demoBackend) OpenAttachStream(name string, _, _ int) (io.ReadWriteCloser, error) {
+	for _, s := range demoSessions {
+		if s.Name == name {
+			client, session := net.Pipe()
+			go demoSession(session, s)
+			return client, nil
+		}
+	}
+	return nil, noSession(name)
+}
+
+// demoSession plays one attached client: it sends a screen, streams scripted
+// colored output, and echoes what is typed.
 func demoSession(conn net.Conn, info demoSessionInfo) {
 	defer conn.Close()
 	reader := bufio.NewReader(conn)
-	if typ, _, err := readFrame(reader); err != nil || typ != frameAttachHistory {
-		return
-	}
 	var wmu sync.Mutex
-	send := func(typ byte, text string) error {
+	send := func(typ frameType, text string) error {
 		wmu.Lock()
 		defer wmu.Unlock()
 		return writeFrame(conn, typ, []byte(text))
@@ -340,13 +325,7 @@ func demoSession(conn net.Conn, info demoSessionInfo) {
 					return
 				}
 			}
-		case framePing:
-			var empty [5]byte
-			empty[0] = framePing
-			binary.BigEndian.PutUint32(empty[1:], 0)
-			wmu.Lock()
-			_, _ = conn.Write(empty[:])
-			wmu.Unlock()
+		case frameOutput, frameSnapshot: // only sessions send these
 		}
 	}
 }

@@ -1,14 +1,15 @@
 package app
 
 // The lam server. One `lam server` per user and machine owns every session,
-// as herdr's server does: each session's pty, emulator and socket live in it,
-// so a new session is a request to a running process, not a new one. Clients
-// still talk to a session on its own socket.
+// as herdr's server does: each session's pty and emulator live in it, so a
+// new session is a request to a running process, not a new one. Clients ask
+// for everything on its one socket: the list comes from its memory, and an
+// attach turns the connection into the session's stream.
 //
 // A newer lam takes the server over without restarting anything: it starts
 // `lam server --takeover`, which asks the running server for its sessions.
-// The old server stops reading, hands over every pty, listening socket and
-// attached connection (SCM_RIGHTS), with each screen and what it had not
+// The old server stops reading, hands over every pty, its listening socket
+// and every attached connection (SCM_RIGHTS), with each screen and what it had not
 // passed on yet, and exits once the new server has them. The programs in the
 // sessions never notice; attached windows get a fresh screen.
 
@@ -16,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/signal"
@@ -26,19 +28,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-)
-
-// Frames on the server socket. One request per connection, like a session's.
-const (
-	frameServerHello     byte = 20 // -> server; answered with frameServerHelloResp
-	frameServerHelloResp byte = 21 // JSON serverHello
-	frameServerCreate    byte = 22 // JSON serverCreateRequest
-	frameServerCreateRes byte = 23 // empty on success, error text on failure
-	frameServerHandoff   byte = 24 // a new server asks for the sessions
-	frameServerState     byte = 25 // JSON handoffState, followed by its descriptors
-	frameServerAck       byte = 26 // the new server has the sessions: empty, or why not
-	frameServerWatch     byte = 27 // -> server: keep this connection, and say when sessions change
-	frameServerEvent     byte = 28 // something clients show changed: list the sessions again
 )
 
 const (
@@ -58,13 +47,6 @@ type serverHello struct {
 	Version int   `json:"handoff"`
 }
 
-type serverCreateRequest struct {
-	Name    string   `json:"name"`
-	CWD     string   `json:"cwd"`
-	Command string   `json:"command"`
-	Env     []string `json:"env"`
-}
-
 // binaryBuilt is when the lam at path was built (installed), for telling an
 // older server from a newer one.
 func binaryBuilt(path string) int64 {
@@ -77,12 +59,12 @@ func binaryBuilt(path string) int64 {
 
 type lamServer struct {
 	mu        sync.Mutex
-	startCond *sync.Cond // signaled when starting reaches 0 (guarded by mu)
+	startCond *sync.Cond // signaled when starting empties (guarded by mu)
 	ln        *net.UnixListener
 	built     int64
 	sessions  map[*hostSession]struct{}
-	starting  int  // sessions being created, which keep the server from exiting
-	handing   bool // a handoff is under way: no new sessions
+	starting  map[string]struct{} // names of sessions being created, which keep the server from exiting
+	handing   bool                // a handoff is under way: no new sessions
 	stopping  bool
 	idle      *time.Timer
 	done      chan struct{}
@@ -91,12 +73,16 @@ type lamServer struct {
 	watchers map[chan struct{}]struct{}
 }
 
+func newLamServer() *lamServer {
+	return &lamServer{sessions: map[*hostSession]struct{}{}, starting: map[string]struct{}{}, done: make(chan struct{})}
+}
+
 // runServer is the body of `lam server`.
 func runServer(takeover bool) error {
 	if err := ensurePrivateDir(socketDir()); err != nil {
 		return err
 	}
-	s := &lamServer{sessions: map[*hostSession]struct{}{}, done: make(chan struct{})}
+	s := newLamServer()
 	if self, err := selfBinary(); err == nil {
 		s.built = binaryBuilt(self)
 	}
@@ -113,11 +99,11 @@ func runServer(takeover bool) error {
 	}
 	if !adopted {
 		ln, err := claimServerSocket()
+		if errors.Is(err, errServerRunning) {
+			return nil
+		}
 		if err != nil {
 			return err
-		}
-		if ln == nil {
-			return nil // one is running already
 		}
 		s.ln = ln
 	}
@@ -166,13 +152,27 @@ func (s *lamServer) watchSocket() {
 	}
 }
 
+// errServerRunning is why a server does not start: another answers already.
+var errServerRunning = errors.New("a lam server is running")
+
 // claimServerSocket listens on the server socket, unless a server answers on
-// it already (nil, nil). The socket directory is locked as for a session.
+// it already. The socket directory is locked meanwhile, so two servers
+// started at once cannot both remove the other's socket and run.
 func claimServerSocket() (*net.UnixListener, error) {
-	return claimUnixSocket(serverSocket(), func() bool {
-		_, err := askServerHello(300 * time.Millisecond)
-		return err == nil
-	}, nil)
+	dir, err := os.Open(socketDir())
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, err
+	}
+	defer func() { _ = syscall.Flock(int(dir.Fd()), syscall.LOCK_UN) }()
+	if _, err := askServerHello(300 * time.Millisecond); err == nil {
+		return nil, errServerRunning
+	}
+	os.Remove(serverSocket()) // stale socket from a server that died without cleaning up
+	return net.ListenUnix("unix", &net.UnixAddr{Name: serverSocket(), Net: "unix"})
 }
 
 func (s *lamServer) acceptLoop() {
@@ -192,56 +192,183 @@ func (s *lamServer) acceptLoop() {
 }
 
 func (s *lamServer) handle(conn *net.UnixConn) {
-	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	typ, payload, err := readFrame(conn)
+	typ, payload, err := readRawFrame(conn)
 	if err != nil {
+		conn.Close()
 		return
 	}
-	switch typ {
-	case frameServerHello:
-		data, _ := json.Marshal(serverHello{PID: os.Getpid(), Built: s.built, Version: servedHandoffVersion()})
-		_ = writeFrame(conn, frameServerHelloResp, data)
-	case frameServerCreate:
-		var req serverCreateRequest
-		if err := json.Unmarshal(payload, &req); err != nil {
-			_ = writeFrame(conn, frameServerCreateRes, []byte(err.Error()))
-			return
+	switch req := request(typ); req {
+	case reqAttach:
+		if s.attach(conn, payload) {
+			return // handed over with the session, still open
 		}
-		msg := ""
-		if err := s.create(req); err != nil {
-			msg = err.Error()
-		}
-		_ = writeFrame(conn, frameServerCreateRes, []byte(msg))
-	case frameServerHandoff:
+	case reqHandoff:
 		_ = conn.SetDeadline(time.Time{})
 		s.handOff(conn)
-	case frameServerWatch:
+	case reqWatch:
 		_ = conn.SetDeadline(time.Time{})
 		s.watch(conn)
+	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqSend, reqStatus, reqClearUnread:
+		resp, err := s.answer(req, payload)
+		switch {
+		case errors.Is(err, errNoSession):
+			_ = writeFrame(conn, answerNoSession, nil)
+		case err != nil:
+			_ = writeFrame(conn, answerFailed, []byte(err.Error()))
+		default:
+			_ = writeFrame(conn, answerOK, resp)
+		}
 	}
+	conn.Close()
 }
 
-func (s *lamServer) create(req serverCreateRequest) error {
+// answer serves a request that is answered once.
+func (s *lamServer) answer(req request, payload []byte) ([]byte, error) {
+	switch req {
+	case reqHello:
+		return json.Marshal(serverHello{PID: os.Getpid(), Built: s.built, Version: servedHandoffVersion()})
+	case reqCreate:
+		var r createRequest
+		if err := json.Unmarshal(payload, &r); err != nil {
+			return nil, err
+		}
+		return nil, s.create(r)
+	case reqList:
+		return json.Marshal(s.list())
+	case reqRename:
+		var r renameRequest
+		if err := json.Unmarshal(payload, &r); err != nil {
+			return nil, err
+		}
+		return nil, s.rename(r.Name, r.NewName)
+	case reqSend:
+		var r sendRequest
+		if err := json.Unmarshal(payload, &r); err != nil {
+			return nil, err
+		}
+		h := s.find(r.Name)
+		if h == nil {
+			return nil, errNoSession
+		}
+		h.writeInput([]byte(r.Text))
+		return nil, nil
+	case reqKill, reqHistory, reqStatus, reqClearUnread:
+		h := s.find(string(payload))
+		if h == nil {
+			return nil, errNoSession
+		}
+		return h.answer(req)
+	case reqAttach, reqHandoff, reqWatch:
+	}
+	return nil, fmt.Errorf("request %d is not answered once", req)
+}
+
+// attach makes conn the stream of the session it names. It reports true
+// when the session is handed to another server with the client still
+// connected.
+func (s *lamServer) attach(conn *net.UnixConn, payload []byte) bool {
+	var r attachRequest
+	if err := json.Unmarshal(payload, &r); err != nil {
+		_ = writeFrame(conn, answerFailed, []byte(err.Error()))
+		return false
+	}
+	h := s.find(r.Name)
+	if h == nil {
+		_ = writeFrame(conn, answerNoSession, nil)
+		return false
+	}
+	if writeFrame(conn, answerOK, nil) != nil {
+		return false
+	}
+	return h.attach(conn, r.Cols, r.Rows, r.History)
+}
+
+// find is the session of that name, or nil.
+func (s *lamServer) find(name string) *hostSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.findLocked(name)
+}
+
+func (s *lamServer) findLocked(name string) *hostSession {
+	for h := range s.sessions {
+		if h.currentName() == name {
+			return h
+		}
+	}
+	return nil
+}
+
+// list is every live session as clients show it.
+func (s *lamServer) list() []sessionInfo {
+	s.mu.Lock()
+	hosts := make([]*hostSession, 0, len(s.sessions))
+	for h := range s.sessions {
+		if h.state.Load() != hostEnding {
+			hosts = append(hosts, h)
+		}
+	}
+	s.mu.Unlock()
+	out := make([]sessionInfo, 0, len(hosts))
+	for _, h := range hosts {
+		out = append(out, h.info())
+	}
+	return out
+}
+
+// nameTakenLocked reports whether a session has, or is about to have, name.
+func (s *lamServer) nameTakenLocked(name string) bool {
+	_, starting := s.starting[name]
+	return starting || s.findLocked(name) != nil
+}
+
+func (s *lamServer) create(req createRequest) error {
+	if err := validSessionName(req.Name); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	if s.stopping || s.handing {
 		s.mu.Unlock()
 		return errors.New(errServerBusy)
 	}
-	s.starting++
+	if s.nameTakenLocked(req.Name) {
+		s.mu.Unlock()
+		return fmt.Errorf("session %q already exists", req.Name)
+	}
+	s.starting[req.Name] = struct{}{}
 	s.mu.Unlock()
 	h, err := startHostSession(req.Name, req.CWD, req.Command, req.Env)
 	s.mu.Lock()
-	s.starting--
+	delete(s.starting, req.Name)
 	if err == nil {
 		s.addLocked(h)
 	}
-	if s.starting == 0 && s.startCond != nil {
+	if len(s.starting) == 0 && s.startCond != nil {
 		s.startCond.Broadcast()
 	}
 	s.checkIdleLocked()
 	s.mu.Unlock()
 	return err
+}
+
+// rename gives a session another name, one no other session has. Names are
+// changed under the server's lock, so a request never finds two sessions
+// of one name, or none for a moment.
+func (s *lamServer) rename(name, newName string) error {
+	if err := validSessionName(newName); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.findLocked(name)
+	if h == nil {
+		return errNoSession
+	}
+	if newName != name && s.nameTakenLocked(newName) {
+		return fmt.Errorf("session %q already exists", newName)
+	}
+	return h.rename(newName)
 }
 
 // addLocked serves h until it ends.
@@ -297,7 +424,7 @@ func (s *lamServer) watch(conn *net.UnixConn) {
 		_, _ = conn.Read(b[:])
 		close(gone)
 	}()
-	if writeFrame(conn, frameServerEvent, nil) != nil {
+	if writeFrame(conn, answerEvent, nil) != nil {
 		return
 	}
 	for {
@@ -314,7 +441,7 @@ func (s *lamServer) watch(conn *net.UnixConn) {
 		default:
 		}
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		if writeFrame(conn, frameServerEvent, nil) != nil {
+		if writeFrame(conn, answerEvent, nil) != nil {
 			return
 		}
 	}
@@ -365,7 +492,7 @@ func (w *sessionWatch) run() {
 		if err == nil {
 			conn, err = net.DialTimeout("unix", serverSocket(), time.Second)
 		}
-		if err == nil && writeFrame(conn, frameServerWatch, nil) == nil {
+		if err == nil && writeFrame(conn, reqWatch, nil) == nil {
 			stop := make(chan struct{})
 			go func() { // a finished watch closes the connection to end the read
 				select {
@@ -375,8 +502,8 @@ func (w *sessionWatch) run() {
 				}
 			}()
 			for {
-				typ, _, err := readFrame(conn)
-				if err != nil || typ != frameServerEvent {
+				typ, _, err := readRawFrame(conn)
+				if err != nil || answer(typ) != answerEvent {
 					break
 				}
 				w.pid.Store(int64(hello.PID))
@@ -402,17 +529,10 @@ func (w *sessionWatch) run() {
 
 // listEvery is how often a client watching w still lists the sessions of
 // this machine: rarely while the server tells it what changed, every second
-// while some session is not in the server (started by an older lam), or
-// there is no server to watch.
-func (w *sessionWatch) listEvery(sessions []sessionInfo) time.Duration {
-	pid := int(w.pid.Load())
-	if pid == 0 {
+// while there is no server to watch.
+func (w *sessionWatch) listEvery() time.Duration {
+	if w.pid.Load() == 0 {
 		return time.Second
-	}
-	for _, s := range sessions {
-		if s.Host == "" && s.HostPID != 0 && s.HostPID != pid {
-			return time.Second
-		}
 	}
 	return 30 * time.Second
 }
@@ -420,7 +540,7 @@ func (w *sessionWatch) listEvery(sessions []sessionInfo) time.Duration {
 // checkIdleLocked arms the exit of a server left with no sessions, or exits
 // one that was told to stop once its last session ended.
 func (s *lamServer) checkIdleLocked() {
-	if len(s.sessions) > 0 || s.starting > 0 || s.handing {
+	if len(s.sessions) > 0 || len(s.starting) > 0 || s.handing {
 		if s.idle != nil {
 			s.idle.Stop()
 			s.idle = nil
@@ -436,7 +556,7 @@ func (s *lamServer) checkIdleLocked() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.idle = nil
-			if len(s.sessions) == 0 && s.starting == 0 && !s.handing && !s.stopping {
+			if len(s.sessions) == 0 && len(s.starting) == 0 && !s.handing && !s.stopping {
 				s.stopping = true
 				s.exitLocked()
 			}
@@ -482,29 +602,40 @@ func (s *lamServer) stopAll(sig os.Signal) {
 
 // --- Clients ---
 
-func askServer(typ byte, payload []byte, want byte, timeout time.Duration) ([]byte, error) {
+// askServer sends one request to the server and returns its answer. A server
+// that hangs up without one is older than this lam and does not know the
+// request: it is taken over, and asked again.
+func askServer(req request, payload []byte, timeout time.Duration) ([]byte, error) {
+	resp, err := askServerOnce(req, payload, timeout)
+	if errors.Is(err, io.EOF) && req != reqHello {
+		upgradeServerIfOlder()
+		resp, err = askServerOnce(req, payload, timeout)
+	}
+	return resp, err
+}
+
+func askServerOnce(req request, payload []byte, timeout time.Duration) ([]byte, error) {
 	conn, err := net.DialTimeout("unix", serverSocket(), timeout)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(max(timeout, 10*time.Second)))
-	if err := writeFrame(conn, typ, payload); err != nil {
+	if err := writeFrame(conn, req, payload); err != nil {
 		return nil, err
 	}
-	rt, resp, err := readFrame(conn)
-	if err != nil {
-		return nil, err
-	}
-	if rt != want {
-		return nil, fmt.Errorf("unexpected frame %d from the lam server", rt)
-	}
-	return resp, nil
+	return readAnswer(conn)
+}
+
+// noServer reports whether err means no server listens on the socket.
+func noServer(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
 }
 
 func askServerHello(timeout time.Duration) (serverHello, error) {
 	var hello serverHello
-	resp, err := askServer(frameServerHello, nil, frameServerHelloResp, timeout)
+	resp, err := askServer(reqHello, nil, timeout)
 	if err == nil {
 		err = json.Unmarshal(resp, &hello)
 	}
@@ -596,25 +727,20 @@ func upgradeServerIfOlder() {
 var errNoServer = errors.New("no lam server")
 
 func serverCreate(name, cwd, command string) error {
-	req, _ := json.Marshal(serverCreateRequest{Name: name, CWD: cwd, Command: command, Env: os.Environ()})
+	req, _ := json.Marshal(createRequest{Name: name, CWD: cwd, Command: command, Env: os.Environ()})
 	var lastErr error
 	for attempt := 0; attempt < 50; attempt++ {
 		if err := ensureServer(); err != nil {
 			return fmt.Errorf("%w: %v", errNoServer, err)
 		}
-		resp, err := askServer(frameServerCreate, req, frameServerCreateRes, time.Second)
-		if err == nil && len(resp) == 0 {
-			return nil
-		}
-		if err == nil && string(resp) != errServerBusy {
-			return errors.New(string(resp))
+		_, err := askServer(reqCreate, req, time.Second)
+		var refusal serverRefusal
+		if err == nil || errors.As(err, &refusal) && string(refusal) != errServerBusy {
+			return err
 		}
 		// Busy (a handoff, or a server on its way out) or gone between the
 		// hello and the request: ask again.
 		lastErr = err
-		if err == nil {
-			lastErr = errors.New(string(resp))
-		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	return fmt.Errorf("%w: %v", errNoServer, lastErr)
