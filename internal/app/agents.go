@@ -112,23 +112,82 @@ func launcherCmd(launcher string) string {
 
 // resumeCommand is command continuing the agent's last conversation in its
 // folder: the agent's resume words right after its name, unless the command
-// resumes one already. Other commands are returned unchanged.
+// resumes one already, and without the prompt it was started with, which
+// would start that work over. Other commands are returned unchanged.
 func resumeCommand(command string) string {
-	fields := strings.Fields(command)
-	if len(fields) == 0 {
+	words := shellWords(command)
+	if len(words) == 0 {
 		return command
 	}
-	a := agentByName(fields[0]).spec()
+	a := agentByName(words[0].text).spec()
 	if a.resume == "" {
 		return command
 	}
-	for _, f := range fields[1:] {
-		if f == strings.Fields(a.resume)[0] || slices.Contains(a.resumed, f) {
-			return command
+	resumes := slices.ContainsFunc(words[1:], func(w shellWord) bool {
+		return w.text == strings.Fields(a.resume)[0] || slices.Contains(a.resumed, w.text)
+	})
+	out := []string{words[0].raw}
+	if !resumes {
+		out = append(out, a.resume)
+	}
+	for i, w := range words[1:] {
+		prev := words[i].text // the word before w
+		switch {
+		case w.text == "--":
+			return strings.Join(out, " ") // a prompt follows
+		case strings.HasPrefix(w.text, "-"):
+			out = append(out, w.raw)
+		case strings.Contains(prev, "prompt"):
+			out = out[:len(out)-1] // a prompt, with the flag that gave it
+		case strings.HasPrefix(prev, "-") && !strings.Contains(prev, "="):
+			out = append(out, w.raw) // an option's value
+		case w.quoted:
+			// a prompt
+		default:
+			out = append(out, w.raw) // a subcommand or an argument
 		}
 	}
-	name, rest, _ := strings.Cut(strings.TrimSpace(command), " ")
-	return strings.TrimSpace(name + " " + a.resume + " " + rest)
+	return strings.Join(out, " ")
+}
+
+// shellWord is one word of a command line: as typed, and as the program gets it.
+type shellWord struct {
+	raw, text string
+	quoted    bool
+}
+
+// shellWords splits a command line as a shell would, quotes and all.
+func shellWords(line string) []shellWord {
+	var words []shellWord
+	var w shellWord
+	var text strings.Builder
+	start, quote := -1, rune(0)
+	for i, r := range line + " " {
+		switch {
+		case quote != 0 && r == quote:
+			quote = 0
+		case quote != 0:
+			text.WriteRune(r)
+		case r == '\'' || r == '"':
+			quote, w.quoted = r, true
+			if start < 0 {
+				start = i
+			}
+		case r == ' ' || r == '\t':
+			if start >= 0 {
+				w.raw, w.text = line[start:i], text.String()
+				words = append(words, w)
+			}
+			w, start = shellWord{}, -1
+			text.Reset()
+		default:
+			text.WriteRune(r)
+			if start < 0 {
+				start = i
+			}
+		}
+	}
+	return words
 }
 
 // agentState is what a session is doing. On the wire it is "active",

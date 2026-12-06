@@ -24,6 +24,10 @@ func TestResumeCommand(t *testing.T) {
 		"agy --conversation abc":                   "agy --conversation abc",
 		`exec "${SHELL:-/bin/sh}" -l -i`:           `exec "${SHELL:-/bin/sh}" -l -i`,
 		"htop":                                     "htop",
+		`claude "fix the tests"`:                   "claude --continue",
+		`claude --model opus "fix the tests"`:      "claude --continue --model opus",
+		`claude --add-dir /x -- fix it`:            "claude --continue --add-dir /x",
+		`codex --prompt 'fix it' --full-auto`:      "codex resume --last --full-auto",
 	} {
 		if got := resumeCommand(command); got != want {
 			t.Errorf("resumeCommand(%q) = %q, want %q", command, got, want)
