@@ -101,9 +101,6 @@ type guiApp struct {
 	filter    string
 	title     string // the window title now set
 	toasts    []toast
-	sideAnim  float32 // how far the sidebar is out: 0 hidden, 1 shown
-	sideAt    time.Time
-	sideInit  bool
 	filterEd  textField // the search field's editor; filter is its text
 	collapsed map[string]bool
 	focus     guiFocus
@@ -810,48 +807,17 @@ func (g *guiApp) layout(gtx layout.Context) layout.Dimensions {
 
 	paint.Fill(gtx.Ops, g.th.Bg)
 	g.handleKeys(gtx)
-	// The sidebar slides away and back instead of jumping.
-	target := float32(1)
-	if g.hideSide {
-		target = 0
-	}
-	now := time.Now()
-	if !g.sideInit {
-		g.sideInit, g.sideAnim = true, target
-	} else if g.sideAnim != target {
-		dt := min(now.Sub(g.sideAt), 32*time.Millisecond)
-		step := float32(dt) / float32(140*time.Millisecond)
-		if g.sideAnim < target {
-			g.sideAnim = min(g.sideAnim+step, target)
-		} else {
-			g.sideAnim = max(g.sideAnim-step, target)
-		}
-		if g.sideAnim != target {
-			gtx.Execute(op.InvalidateCmd{})
-		}
-	}
-	g.sideAt = now
-	full, sideW := 0, 0
-	if g.sideAnim > 0 {
-		full = g.sidebarWidth(gtx, size.X)
-		// Smooth ease-out curve so the slide doesn't feel abrupt.
-		p := g.sideAnim
-		eased := 1 - (1-p)*(1-p)*(1-p)
-		sideW = int(float32(full)*eased + 0.5)
+	x := 0
+	if !g.hideSide {
+		sideW := g.sidebarWidth(gtx, size.X)
 		func() {
 			defer clip.Rect{Max: image.Pt(sideW, size.Y)}.Push(gtx.Ops).Pop()
-			defer op.Offset(image.Pt(sideW-full, 0)).Push(gtx.Ops).Pop()
 			sg := gtx
-			sg.Constraints = layout.Exact(image.Pt(full, size.Y))
+			sg.Constraints = layout.Exact(image.Pt(sideW, size.Y))
 			g.layoutSidebar(sg)
 		}()
 		paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect{Min: image.Pt(sideW, 0), Max: image.Pt(sideW+max(1, gtx.Dp(1)), size.Y)}.Op())
-		if g.sideAnim == 1 {
-			g.edgeHandle(gtx, image.Rect(sideW-gtx.Dp(3), 0, sideW+gtx.Dp(4), size.Y), &g.sideTag, pointer.CursorColResize)
-		}
-	}
-	x := 0
-	if g.sideAnim > 0 {
+		g.edgeHandle(gtx, image.Rect(sideW-gtx.Dp(3), 0, sideW+gtx.Dp(4), size.Y), &g.sideTag, pointer.CursorColResize)
 		x = sideW + max(1, gtx.Dp(1))
 	}
 	func() {
@@ -902,7 +868,6 @@ func (g *guiApp) setHideSide(hide bool) {
 		return
 	}
 	g.hideSide = hide
-	g.sideAt = time.Now()
 	if g.win != nil {
 		g.win.Invalidate()
 	}
