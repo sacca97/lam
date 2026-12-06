@@ -146,6 +146,12 @@ notification through the system's own mechanism: Notification Center on macOS (`
 machine running the interface, so sessions on an SSH host notify where you are sitting. The session
 on screen in a focused window does not notify. Turn notifications off in settings (`s`).
 
+While an agent is working, as its screen says, the machine does not go to sleep: `caffeinate -i`
+on macOS, `systemd-inhibit` on Linux. That holds with the window closed and while the agent
+thinks without printing anything. It ends about 20 seconds after the agent is idle or waiting for
+an answer. The display may still turn off. Other programs keep the machine awake while they print
+steadily. Set `LAM_KEEP_AWAKE=0` to turn this off.
+
 ## Updating and releases
 
 `lam update` installs the latest GitHub release for your OS and architecture; it checks the

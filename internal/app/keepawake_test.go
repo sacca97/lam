@@ -144,3 +144,39 @@ func TestKeepAwakeActivityDuringTheCheckKeepsTheAssertion(t *testing.T) {
 		t.Fatal("the assertion was released although activity had just been recorded")
 	}
 }
+
+// An agent read from its screen keeps the machine awake while it works, even
+// silently, and its output does not once it is idle or waiting for an answer.
+func TestKeepAwakeFollowsTheAgentsScreenState(t *testing.T) {
+	stubKeepAwake(t)
+	k := newKeepAwake()
+	k.grace = 80 * time.Millisecond
+	defer k.Release()
+	h := &hostSession{termClosed: true, awake: k}
+
+	h.paneAgent.Store(&paneAgentState{Agent: "claude", State: agentWorking})
+	h.keepAwakeWhileWorking()
+	if !waitHeld(k, true) {
+		t.Fatal("a working agent did not keep the machine awake")
+	}
+	h.paneAgent.Store(&paneAgentState{Agent: "claude", State: agentIdle})
+	if !waitHeld(k, false) {
+		t.Fatal("the assertion outlived the agent's work")
+	}
+	time.Sleep(1100 * time.Millisecond) // past the once-a-second throttle
+	h.output([]byte(strings.Repeat("x", 4*activityOutputBytes)))
+	for _, state := range []string{agentIdle, agentBlocked} {
+		h.paneAgent.Store(&paneAgentState{Agent: "claude", State: state})
+		h.keepAwakeWhileWorking()
+	}
+	if waitHeld(k, true) {
+		t.Fatal("an idle or blocked agent's redraws kept the machine awake")
+	}
+
+	// A program lam cannot read keeps it awake by its output, as before.
+	h.paneAgent.Store(nil)
+	h.output([]byte(strings.Repeat("x", 4*activityOutputBytes)))
+	if !waitHeld(k, true) {
+		t.Fatal("output of a program not judged from its screen was ignored")
+	}
+}

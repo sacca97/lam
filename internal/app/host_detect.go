@@ -80,6 +80,7 @@ func (h *hostSession) watchPane() {
 		now := time.Now()
 		h.lookAtPane(&w, now)
 		h.publish(&seen)
+		h.keepAwakeWhileWorking()
 		switch {
 		case !w.idleSince.IsZero():
 			timer.Reset(pendingIdleRecheck)
@@ -192,4 +193,22 @@ func (h *hostSession) noteAgentForRestore(w *paneWatch, fg int, program string) 
 		w.recordedCmd = line
 		manifestSetAgent(h.currentName(), line)
 	}
+}
+
+// keepAwakeWhileWorking keeps the machine from sleeping while the agent in the
+// pane is working, as its screen says: thinking that prints nothing counts,
+// and so does an agent working with no window open. Once it is idle or waiting
+// for an answer, the assertion ends a grace period later.
+func (h *hostSession) keepAwakeWhileWorking() {
+	if st := h.paneAgent.Load(); st != nil && st.State == agentWorking {
+		h.awake.Touch()
+	}
+}
+
+// screenJudged reports whether the pane's agent is judged from its screen:
+// then its output alone does not keep the machine awake, since an idle agent
+// redraws too.
+func (h *hostSession) screenJudged() bool {
+	st := h.paneAgent.Load()
+	return st != nil && st.State != ""
 }

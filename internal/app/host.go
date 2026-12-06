@@ -534,7 +534,7 @@ func (h *hostSession) output(data []byte) {
 	h.lastOutputAt.Store(now.UnixNano())
 	// The redraw a program makes after a resize is not work.
 	if now.UnixNano() >= h.resizeUntil.Load() {
-		if h.meter.add(len(data), now) >= activityOutputBytes {
+		if h.meter.add(len(data), now) >= activityOutputBytes && !h.screenJudged() {
 			h.awake.Touch()
 		}
 	}
