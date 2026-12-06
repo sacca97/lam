@@ -1,0 +1,12 @@
+These PNGs are rasterized from the program icons bundled with Herdr Desktop
+at commit a5b0c75000d0c23e2afbc55d096daf085b7a4982.
+
+https://github.com/herdrdev/herdr-app/tree/a5b0c75000d0c23e2afbc55d096daf085b7a4982/defaults/icons
+
+The upstream icon notices credit LobeHub (MIT) and the agents' own marks.
+The oh-my-pi silhouette is based on the oh-my-pi project's mark (MIT).
+The upstream license texts are included here. The marks remain the property
+of their respective owners.
+
+The SVGs were rendered at 64 × 64 with librsvg. OpenCode's currentColor was
+set to white to match its light-on-dark appearance in Herdr.

@@ -24,11 +24,13 @@ import (
 
 // The sidebar, as herdr's window has it: a top row with the window's buttons
 // (macOS) and the sidebar toggle, "Search or run" (the command palette), and
-// under "Spaces" every machine with its sessions, each a coloured square and
-// its name.
+// under "Spaces" every machine with its sessions, each with a mark and name.
 
 // providerName is what a session runs, as people call it.
 func providerName(s sessionInfo) string {
+	if agent := sidebarAgent(s); agent.name != "" {
+		return agent.name
+	}
 	kind := strings.ToLower(commandName(s.Command))
 	if kind == "" {
 		kind = strings.ToLower(strings.SplitN(shortName(s.Name), "-", 2)[0])
@@ -429,10 +431,15 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int) layout.Dimensi
 	})
 	cy := h / 2
 	x := pad/2 + gtx.Dp(10)
-	// The square: the session's own colour, as herdr gives each space one.
-	sq := gtx.Dp(9)
-	paint.FillShape(gtx.Ops, g.sessionColor(s), clip.UniformRRect(image.Rect(x, cy-sq/2, x+sq, cy-sq/2+sq), gtx.Dp(2)).Op(gtx.Ops))
-	x += sq + gtx.Dp(14)
+	iconSize := gtx.Dp(18)
+	tile := image.Rect(x, cy-iconSize/2, x+iconSize, cy-iconSize/2+iconSize)
+	if !sidebarAgent(s).draw(gtx, tile) {
+		sq := gtx.Dp(9)
+		left, top := x+(iconSize-sq)/2, cy-sq/2
+		paint.FillShape(gtx.Ops, g.sessionColor(s),
+			clip.UniformRRect(image.Rect(left, top, left+sq, top+sq), gtx.Dp(2)).Op(gtx.Ops))
+	}
+	x += iconSize + gtx.Dp(5)
 	right := inner.Max.X - gtx.Dp(10)
 	// The state, when it is not idle: herdr's dot, in its colour.
 	if st := g.rowPhase(s); st != stateIdle {
