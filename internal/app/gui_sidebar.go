@@ -87,7 +87,8 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 	b := gtx.Dp(30)
 	tr := image.Rect(size.X-pad/2-b, top/2-b/2, size.X-pad/2, top/2-b/2+b)
 	if g.ghostButton(gtx, "side-toggle", tr, "Hide sidebar  "+g.sideToggleKey(), false, icon(icSidebar)) {
-		g.hideSide = true
+		g.setHideSide(true)
+		gtx.Execute(op.InvalidateCmd{})
 	}
 
 	// Search or run: the command palette, or the search field while searching.

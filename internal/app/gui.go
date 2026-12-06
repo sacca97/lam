@@ -819,19 +819,25 @@ func (g *guiApp) layout(gtx layout.Context) layout.Dimensions {
 	if !g.sideInit {
 		g.sideInit, g.sideAnim = true, target
 	} else if g.sideAnim != target {
-		step := float32(min(now.Sub(g.sideAt), 50*time.Millisecond)) / float32(150*time.Millisecond)
+		dt := min(now.Sub(g.sideAt), 32*time.Millisecond)
+		step := float32(dt) / float32(140*time.Millisecond)
 		if g.sideAnim < target {
 			g.sideAnim = min(g.sideAnim+step, target)
 		} else {
 			g.sideAnim = max(g.sideAnim-step, target)
 		}
-		gtx.Execute(op.InvalidateCmd{})
+		if g.sideAnim != target {
+			gtx.Execute(op.InvalidateCmd{})
+		}
 	}
 	g.sideAt = now
 	full, sideW := 0, 0
 	if g.sideAnim > 0 {
 		full = g.sidebarWidth(gtx, size.X)
-		sideW = int(float32(full) * g.sideAnim)
+		// Smooth ease-out curve so the slide doesn't feel abrupt.
+		p := g.sideAnim
+		eased := 1 - (1-p)*(1-p)*(1-p)
+		sideW = int(float32(full)*eased + 0.5)
 		func() {
 			defer clip.Rect{Max: image.Pt(sideW, size.Y)}.Push(gtx.Ops).Pop()
 			defer op.Offset(image.Pt(sideW-full, 0)).Push(gtx.Ops).Pop()
@@ -889,6 +895,17 @@ func (g *guiApp) layout(gtx layout.Context) layout.Dimensions {
 	st.Pop()
 	pt.Pop()
 	return layout.Dimensions{Size: size}
+}
+
+func (g *guiApp) setHideSide(hide bool) {
+	if g.hideSide == hide {
+		return
+	}
+	g.hideSide = hide
+	g.sideAt = time.Now()
+	if g.win != nil {
+		g.win.Invalidate()
+	}
 }
 
 func (g *guiApp) sidebarWidth(gtx layout.Context, total int) int {
@@ -1084,7 +1101,8 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 		}
 		r := image.Rect(x0, cy-b/2, x0+b, cy+b/2)
 		if g.ghostButton(gtx, "side-show", r, "Show sidebar  "+g.sideToggleKey(), false, icon(icSidebar)) {
-			g.hideSide = false
+			g.setHideSide(false)
+			gtx.Execute(op.InvalidateCmd{})
 		}
 		pad = r.Max.X + gtx.Dp(8)
 	}
@@ -1434,7 +1452,8 @@ func (g *guiApp) shortcut(gtx layout.Context, ev key.Event) bool {
 	case cs && ev.Name == "O":
 		g.openConnect()
 	case cs && ev.Name == "F":
-		g.focus, g.hideSide = focusFilter, false
+		g.focus = focusFilter
+		g.setHideSide(false)
 	case cs && ev.Name == "R":
 		if s, ok := g.selectedInfo(); ok {
 			g.openRename(s)
@@ -1452,7 +1471,7 @@ func (g *guiApp) shortcut(gtx layout.Context, ev key.Event) bool {
 	case cs && ev.Name == "K", cs && ev.Name == "P" && (shift || !guiMac):
 		g.openPalette()
 	case cs && ev.Name == "B", ev.Name == key.NameF2 && m == 0:
-		g.hideSide = !g.hideSide
+		g.setHideSide(!g.hideSide)
 	case cs && ev.Name == "/", ev.Name == key.NameF1 && m == 0:
 		g.dlg = dialog{kind: dlgHelp}
 	case cs && ev.Name == key.NameUpArrow, ctrl && !shift && ev.Name == key.NamePageUp, guiMac && cs && (ev.Name == "[" || ev.Name == "{"):

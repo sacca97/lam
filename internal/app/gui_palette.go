@@ -78,13 +78,13 @@ func (g *guiApp) paletteAll() []paletteItem {
 			add(icSplitRight, "Show "+displayName(o)+" beside", "", func() { g.placeBeside(name, splitRight) })
 		}
 	}
-	add(icSidebar, "Toggle the sidebar", mod+"B", func() { g.hideSide = !g.hideSide })
+	add(icSidebar, "Toggle the sidebar", mod+"B", func() { g.setHideSide(!g.hideSide) })
 	if g.groupByState() {
 		add(icByProject, "Group sessions by project", "", func() { g.setGroupByState(false) })
 	} else {
 		add(icByState, "Group sessions by state", "", func() { g.setGroupByState(true) })
 	}
-	add(icSearch, "Search sessions", mod+"F", func() { g.focus, g.hideSide = focusFilter, false })
+	add(icSearch, "Search sessions", mod+"F", func() { g.focus = focusFilter; g.setHideSide(false) })
 	add(icSettings, "Settings", mod+",", func() { g.dlg = dialog{kind: dlgSettings} })
 	add(icKeyboard, "Keyboard shortcuts", "F1", func() { g.dlg = dialog{kind: dlgHelp} })
 	add(icPower, "Stop all sessions and quit", mod+"Q", g.openQuitAll)
