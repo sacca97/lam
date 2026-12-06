@@ -60,8 +60,8 @@ func loginShellPATH() string {
 	path := askShellForPATH(shell)
 	if path != "" {
 		if data, err := json.Marshal(loginPathCache{Shell: shell, Path: path, Fetched: time.Now()}); err == nil {
-			if os.MkdirAll(stateDir(), 0755) == nil {
-				_ = writeFileAtomic(loginPathCacheFile(), data, 0600)
+			if os.MkdirAll(stateDir(), 0o755) == nil {
+				_ = writeFileAtomic(loginPathCacheFile(), data, 0o600)
 			}
 		}
 	}
@@ -85,23 +85,22 @@ func askShellForPATH(shell string) string {
 }
 
 func extractMarkedPath(out string) string {
-	start := strings.Index(out, loginPathMarker)
-	if start < 0 {
+	_, rest, ok := strings.Cut(out, loginPathMarker)
+	if !ok {
 		return ""
 	}
-	rest := out[start+len(loginPathMarker):]
-	end := strings.Index(rest, loginPathMarker)
-	if end < 0 {
+	path, _, ok := strings.Cut(rest, loginPathMarker)
+	if !ok {
 		return ""
 	}
-	return rest[:end]
+	return path
 }
 
 // mergePATH appends the existing directories in extra that current lacks.
 func mergePATH(current string, extra []string) string {
 	seen := make(map[string]struct{})
 	var dirs []string
-	for _, dir := range strings.Split(current, ":") {
+	for dir := range strings.SplitSeq(current, ":") {
 		if dir == "" {
 			continue
 		}

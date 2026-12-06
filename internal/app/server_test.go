@@ -93,7 +93,7 @@ func TestServerTakeoverKeepsSessions(t *testing.T) {
 	}
 	defer stream.close()
 	shown := readStream(stream)
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		_ = stream.writeFrame(frameInput, []byte("line-before-"+strconv.Itoa(i)+"\r"))
 	}
 	shown.waitShown(t, "line-before-39")

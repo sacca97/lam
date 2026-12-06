@@ -141,7 +141,7 @@ func historyLines(t *testing.T, name string) map[string]bool {
 		t.Fatal(err)
 	}
 	lines := map[string]bool{}
-	for _, l := range strings.Split(hist, "\n") {
+	for l := range strings.SplitSeq(hist, "\n") {
 		lines[strings.TrimSpace(l)] = true
 	}
 	return lines

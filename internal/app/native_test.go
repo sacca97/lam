@@ -82,7 +82,7 @@ func TestCommandName(t *testing.T) {
 // findSession polls List until the named session appears.
 func findSession(t *testing.T, b *lamClient, name string) sessionInfo {
 	t.Helper()
-	for i := 0; i < 30; i++ {
+	for range 30 {
 		sessions, err := b.List()
 		if err != nil {
 			t.Fatal(err)
@@ -182,7 +182,7 @@ func TestNativeLifecycle(t *testing.T) {
 	if err := b.Kill("lam-test"); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 30; i++ {
+	for range 30 {
 		if sessions, _ := b.List(); !hasSession(sessions, "lam-test") {
 			return
 		}
@@ -280,7 +280,7 @@ func TestNativeSessionEndsOnItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	findSession(t, b, "lam-short")
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		if sessions, _ := b.List(); !hasSession(sessions, "lam-short") {
 			return
 		}

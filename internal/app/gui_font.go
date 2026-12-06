@@ -79,9 +79,9 @@ func desktopFont(mono bool) string {
 	if mono {
 		want = "fixed="
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, want) {
-			parts := strings.Split(strings.TrimPrefix(line, want), ",")
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if after, ok := strings.CutPrefix(line, want); ok {
+			parts := strings.Split(after, ",")
 			if len(parts) >= 2 {
 				return parts[0]
 			}
@@ -98,7 +98,8 @@ func macMonoFiles() ([4]*fontFile, bool) {
 	for _, at := range [][2]string{
 		{"/System/Applications/Utilities/Terminal.app/Contents/Resources/Fonts", "SFMono-"},
 		{"/Applications/Utilities/Terminal.app/Contents/Resources/Fonts", "SFMono-"},
-		{"/Library/Fonts", "SF-Mono-"}, {filepath.Join(home, "Library", "Fonts"), "SF-Mono-"},
+		{"/Library/Fonts", "SF-Mono-"},
+		{filepath.Join(home, "Library", "Fonts"), "SF-Mono-"},
 	} {
 		for s, n := range [4]string{"Regular", "Bold", "RegularItalic", "BoldItalic"} {
 			files[s] = loadFontFile(filepath.Join(at[0], at[1]+n+".otf"), 0)
@@ -549,7 +550,7 @@ func slant(src *image.Alpha, baseline int) *image.Alpha {
 	w := src.Rect.Dx()
 	for y := 0; y < src.Rect.Dy(); y++ {
 		shift := int(math.Round(float64(baseline-y) * 0.2))
-		for x := 0; x < w; x++ {
+		for x := range w {
 			if sx := x - shift; sx >= 0 && sx < w {
 				dst.Pix[y*dst.Stride+x] = src.Pix[y*src.Stride+sx]
 			}
@@ -770,7 +771,7 @@ func boxLines(r rune, w, h, thin int) *image.Alpha {
 		if vertical {
 			size = h
 		}
-		for k := 0; k < n; k++ {
+		for k := range n {
 			g0 := (k*size)/n + (size/n)*2/3
 			g1 := min(((k+1)*size)/n, size)
 			if vertical {
@@ -778,7 +779,7 @@ func boxLines(r rune, w, h, thin int) *image.Alpha {
 					clear(m.Pix[y*m.Stride : y*m.Stride+w])
 				}
 			} else {
-				for y := 0; y < h; y++ {
+				for y := range h {
 					clear(m.Pix[y*m.Stride+g0 : y*m.Stride+g1])
 				}
 			}
@@ -804,8 +805,8 @@ func arc(m *image.Alpha, r rune, w, h, thin int) {
 	}
 	ox, oy := cx+dx*rad, cy+dy*rad
 	half := float64(thin) / 2
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := range h {
+		for x := range w {
 			px, py := float64(x), float64(y)
 			var d float64
 			inX := (px-ox)*dx <= 0
@@ -836,8 +837,8 @@ func arc(m *image.Alpha, r rune, w, h, thin int) {
 func diagonal(m *image.Alpha, w, h, thin int, down bool) {
 	half := float64(thin) / 2
 	length := math.Hypot(float64(w), float64(h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := range h {
+		for x := range w {
 			px, py := float64(x)+0.5, float64(y)+0.5
 			var d float64
 			if down { // ╲ from top left to bottom right
@@ -903,11 +904,11 @@ func braille(r rune, w, h int) *image.Alpha {
 // powerline draws the separators  and their thin variants.
 func powerline(r rune, w, h, thin int) *image.Alpha {
 	m := image.NewAlpha(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
+	for y := range h {
 		// Distance from the vertical centre, 0 in the middle, 1 at an edge.
 		t := math.Abs(float64(y)+0.5-float64(h)/2) / (float64(h) / 2)
 		reach := (1 - t) * float64(w)
-		for x := 0; x < w; x++ {
+		for x := range w {
 			px := float64(x) + 0.5
 			if r == 0xe0b2 || r == 0xe0b3 {
 				px = float64(w) - px

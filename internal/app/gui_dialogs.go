@@ -681,26 +681,33 @@ type settingRow struct {
 func onOff(on bool) string { return map[bool]string{true: "On", false: "Off"}[on] }
 
 var settingRows = []settingRow{
-	{"Appearance", "Theme", settingStepper,
+	{
+		"Appearance", "Theme", settingStepper,
 		func(g *guiApp) string { return map[bool]string{true: "Dark", false: "Light"}[g.th.Dark] },
 		func(g *guiApp, _ int) {
 			g.settings.GUITheme = map[bool]string{true: "light", false: "dark"}[g.th.Dark] // the other one
 			g.setTheme(g.settings.GUITheme)
-		}},
-	{"", "Text size", settingStepper,
+		},
+	},
+	{
+		"", "Text size", settingStepper,
 		func(g *guiApp) string { return textSizeLabel(g.fontSize(), g.settings.GUIFontSize == 0) },
 		func(g *guiApp, step int) {
 			g.settings.GUIFontSize = min(max(g.fontSize()+float32(step)*0.5, minGUIFontSize), maxGUIFontSize)
-		}},
-	{"Notifications", "Notify when an agent finishes", settingToggle,
+		},
+	},
+	{
+		"Notifications", "Notify when an agent finishes", settingToggle,
 		func(g *guiApp) string { return onOff(!g.settings.MuteNotifications) },
 		func(g *guiApp, _ int) {
 			g.settings.MuteNotifications = !g.settings.MuteNotifications
 			g.mu.Lock()
 			g.mute = g.settings.MuteNotifications
 			g.mu.Unlock()
-		}},
-	{"Updates", "Look for updates", settingToggle,
+		},
+	},
+	{
+		"Updates", "Look for updates", settingToggle,
 		func(g *guiApp) string { return onOff(updateChecksOn(g.settings)) },
 		func(g *guiApp, _ int) {
 			s := &g.settings
@@ -713,8 +720,10 @@ var settingRows = []settingRow{
 			default:
 				g.upd.restore(readUpdateRecord().Tag)
 			}
-		}},
-	{"", "lam " + shownVersion(), settingAction,
+		},
+	},
+	{
+		"", "lam " + shownVersion(), settingAction,
 		func(g *guiApp) string { return g.upd.versionStatus() },
 		func(g *guiApp, step int) {
 			switch _, ok := g.upd.available(); {
@@ -724,7 +733,8 @@ var settingRows = []settingRow{
 			default:
 				g.checkUpdateAsync()
 			}
-		}},
+		},
+	},
 }
 
 func (g *guiApp) changeSetting(row, step int) {

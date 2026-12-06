@@ -49,8 +49,10 @@ func (g *guiApp) paletteAll() []paletteItem {
 		if s.CWD != "" {
 			where += " · " + shortenHomePath(s.CWD, g.sourceFor(s.Host))
 		}
-		items = append(items, paletteItem{label: displayName(s), detail: where, s: &s,
-			run: func(layout.Context) { g.selectSession(name); g.setFocus(focusMain) }})
+		items = append(items, paletteItem{
+			label: displayName(s), detail: where, s: &s,
+			run: func(layout.Context) { g.selectSession(name); g.setFocus(focusMain) },
+		})
 	}
 	sel, selOK := g.selectedInfo()
 	for i := range guiActions {
@@ -62,8 +64,10 @@ func (g *guiApp) paletteAll() []paletteItem {
 		if a.named {
 			label += " " + displayName(sel)
 		}
-		items = append(items, paletteItem{label: label, keys: a.keys[0].String(), icon: a.icon,
-			run: func(gtx layout.Context) { a.run(g, gtx, key.Event{}) }})
+		items = append(items, paletteItem{
+			label: label, keys: a.keys[0].String(), icon: a.icon,
+			run: func(gtx layout.Context) { a.run(g, gtx, key.Event{}) },
+		})
 	}
 	if host := g.remoteHost(); host != "" {
 		add(icServer, "Disconnect from "+host, "", g.openConnect)

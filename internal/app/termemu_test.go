@@ -127,7 +127,7 @@ func TestTermEmuMeasuresEmojiSequencesAsOneGlyph(t *testing.T) {
 		e, _ := newTestEmu(t, 30, 2)
 		e.Write([]byte(sample + "|"))
 		col := -1
-		for x := 0; x < 10; x++ {
+		for x := range 10 {
 			if cellText(e, x, 0) == "|" {
 				col = x
 			}

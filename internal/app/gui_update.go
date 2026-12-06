@@ -142,8 +142,10 @@ type updateDialog struct{ dialogFrame }
 
 func (d *updateDialog) layout(g *guiApp, gtx layout.Context) {
 	title, ok, cancel, body := g.updateDialogText()
-	g.layoutCard(gtx, &d.dialogFrame, card{title: title, ok: ok, cancel: cancel, body: body,
-		dismiss: !g.upd.isInstalling(), onOK: g.startInstall})
+	g.layoutCard(gtx, &d.dialogFrame, card{
+		title: title, ok: ok, cancel: cancel, body: body,
+		dismiss: !g.upd.isInstalling(), onOK: g.startInstall,
+	})
 }
 
 // key takes nothing: replacing the program takes a click, never a stray Enter.
@@ -215,7 +217,7 @@ func (g *guiApp) updateDialogText() (title, ok, cancel string, body []string) {
 func wrapWords(text string, width int) []string {
 	var lines []string
 	line := ""
-	for _, w := range strings.Fields(text) {
+	for w := range strings.FieldsSeq(text) {
 		if line != "" && len(line)+1+len(w) > width {
 			lines = append(lines, line)
 			line = ""

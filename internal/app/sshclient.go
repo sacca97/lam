@@ -360,8 +360,7 @@ func authMethods(t sshTarget, opts SSHOptions, skipped *[]string) ([]ssh.AuthMet
 					continue
 				}
 				signer, err := ssh.ParsePrivateKey(data)
-				var missing *ssh.PassphraseMissingError
-				if errors.As(err, &missing) {
+				if _, ok := errors.AsType[*ssh.PassphraseMissingError](err); ok {
 					if opts.Passphrase == nil {
 						*skipped = append(*skipped, path)
 						continue // an encrypted key and nobody to ask

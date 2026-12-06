@@ -106,7 +106,7 @@ func TestHostTerminalKeepsAThousandRowsOfScrollback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for i := 0; i < 5000; i++ {
+		for range 5000 {
 			term.VTWrite([]byte(line))
 		}
 		if rows, _ := term.ScrollbackRows(); rows < 1000 {
@@ -118,7 +118,7 @@ func TestHostTerminalKeepsAThousandRowsOfScrollback(t *testing.T) {
 
 func TestEventLogTrimsAndNamesCallers(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	for i := 0; i < eventLogKeepLines*3; i++ {
+	for i := range eventLogKeepLines * 3 {
 		logEvent("padding line %d %s", i, strings.Repeat("x", 600))
 	}
 	logEvent("the newest line")
@@ -152,7 +152,7 @@ func TestScrollbackIsBoundedByBytesNotLines(t *testing.T) {
 	}
 	defer ui.Close()
 	const writes = 200 // 100,000 lines (~7 MB)
-	for i := 0; i < writes; i++ {
+	for range writes {
 		host.VTWrite(chunk)
 		ui.Write(chunk)
 	}
@@ -181,7 +181,7 @@ func TestHostSkipsAheadForAClientThatFellBehind(t *testing.T) {
 	h.clients[slow], h.clients[fast] = struct{}{}, struct{}{}
 
 	// The slow client has a backlog nobody is writing out.
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		slow.send(hostFrame{typ: frameOutput, payload: make([]byte, 20<<10)})
 	}
 	if slow.pending.Load() <= hostLagBytes {
@@ -233,7 +233,7 @@ func newFloodTestSession(t *testing.T) (*hostSession, *hostClient) {
 func TestHostForwardsOrdinaryOutputUntouched(t *testing.T) {
 	h, cl := newFloodTestSession(t)
 	chunk := make([]byte, 32<<10)
-	for i := 0; i < 8; i++ { // 256 KB, well under the flood threshold
+	for range 8 { // 256 KB, well under the flood threshold
 		h.mu.Lock()
 		h.term.VTWrite(chunk)
 		h.broadcastLocked(chunk)
@@ -255,7 +255,7 @@ func TestHostCoalescesAFloodIntoSnapshots(t *testing.T) {
 	h, cl := newFloodTestSession(t)
 	chunk := []byte(strings.Repeat("flooding the screen with a long log line\r\n", 800)) // ~33 KB
 	var forwarded int
-	for i := 0; i < 80; i++ { // ~2.6 MB offered at once
+	for range 80 { // ~2.6 MB offered at once
 		h.mu.Lock()
 		h.term.VTWrite(chunk)
 		h.broadcastLocked(chunk)
@@ -322,7 +322,7 @@ func TestHostKeepsAClientWhoseFrameQueueFillsWithSmallFrames(t *testing.T) {
 		}
 	})
 	line := []byte("line 0000001 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\n")
-	for i := 0; i < hostOutQueue*2; i++ { // nothing reads the queue
+	for range hostOutQueue * 2 { // nothing reads the queue
 		h.mu.Lock()
 		h.term.VTWrite(line)
 		h.broadcastLocked(line)
@@ -420,7 +420,7 @@ func BenchmarkHostBroadcast(b *testing.B) {
 		b.Run(fmt.Sprintf("%dClients", nClients), func(b *testing.B) {
 			h := &hostSession{clients: make(map[*hostClient]struct{}, nClients)}
 			clients := make([]*hostClient, nClients)
-			for i := 0; i < nClients; i++ {
+			for i := range nClients {
 				c1, c2 := net.Pipe()
 				defer c1.Close()
 				defer c2.Close()

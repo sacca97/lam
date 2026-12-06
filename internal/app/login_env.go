@@ -99,7 +99,7 @@ func readLoginEnv(shell string) (string, error) {
 
 // applyLoginEnv sets what env has that this process lacks; PATH is merged.
 func applyLoginEnv(env string) {
-	for _, line := range strings.Split(env, "\n") {
+	for line := range strings.SplitSeq(env, "\n") {
 		m := envLine.FindStringSubmatch(line)
 		if m == nil {
 			continue

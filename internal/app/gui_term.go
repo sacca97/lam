@@ -268,7 +268,7 @@ var asciiText = func() (t [128]string) {
 	for i := range t {
 		t[i] = string(rune(i))
 	}
-	return
+	return t
 }()
 
 // update reads the screen from libghostty and redraws the rows that changed.
@@ -814,7 +814,7 @@ func (v *termView) blockCursor(gtx layout.Context, r image.Rectangle, col color.
 func (v *termView) scrollbarRect(gtx layout.Context, size image.Point) (track, thumb image.Rectangle, ok bool) {
 	sb := v.scrollbar
 	if sb.Total <= sb.Len || sb.Len == 0 {
-		return
+		return track, thumb, ok
 	}
 	w := gtx.Dp(6)
 	inset := gtx.Dp(3)
@@ -1026,7 +1026,7 @@ func (v *termView) dragScrollbar(y float32, track, thumb image.Rectangle) {
 // keys (alternate scroll), and otherwise the view moves through scrollback.
 func (v *termView) scroll(ev pointer.Event, cell image.Point) {
 	shift := ev.Modifiers.Contain(key.ModShift)
-	if !(v.modes.mouse && !shift) && !(v.modes.altScreen && v.modes.altScroll && !shift) {
+	if (!v.modes.mouse || shift) && (!v.modes.altScreen || !v.modes.altScroll || shift) {
 		// Scrollback moves by pixels, animated, so wheel steps glide too.
 		v.pending += ev.Scroll.Y
 		v.lastScroll = time.Now()

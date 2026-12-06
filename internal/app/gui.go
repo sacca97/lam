@@ -328,7 +328,7 @@ func (g *guiApp) refreshSessions() (changed bool) {
 	now := time.Now()
 	visible := list
 	for _, s := range g.notices.update(visible) {
-		if !mute && !(focused && s.ref() == selected) {
+		if !mute && (!focused || s.ref() != selected) {
 			g.notifyOpen(s.ref(), s.Name, s.Notice)
 		}
 	}
@@ -907,9 +907,9 @@ func (g *guiApp) layoutToasts(gtx layout.Context, size image.Point) {
 	next := g.toasts[0].until
 	padX, h, gap := gtx.Dp(14), gtx.Dp(34), gtx.Dp(8)
 	y := size.Y - gtx.Dp(18)
-	var dismiss, act = -1, -1
-	for i := len(g.toasts) - 1; i >= 0; i-- {
-		t := g.toasts[i]
+	dismiss, act := -1, -1
+	for i, t := range slices.Backward(g.toasts) {
+
 		next = minTime(next, t.until)
 		gl, w, _ := g.shape(gtx, g.th.SmallSize, font.Normal, t.text, size.X*2/3)
 		aw := 0

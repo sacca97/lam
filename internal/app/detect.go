@@ -4,6 +4,7 @@ import (
 	"embed"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -168,13 +169,7 @@ func (g *detectGate) matches(r *cachedRegion) bool {
 			r.hasLines = true
 		}
 		for _, re := range g.lineRegex {
-			found := false
-			for _, line := range r.lines {
-				if re.MatchString(line) {
-					found = true
-					break
-				}
-			}
+			found := slices.ContainsFunc(r.lines, re.MatchString)
 			if !found {
 				return false
 			}
@@ -319,8 +314,8 @@ func detectRegionWithLines(in detectInput, spec string, lines []string, offsets 
 	case "whole_recent":
 		return text
 	case "after_last_prompt_marker":
-		for i := len(lines) - 1; i >= 0; i-- {
-			if codexPromptLine(lines[i]) {
+		for i, line := range slices.Backward(lines) {
+			if codexPromptLine(line) {
 				return fromLineOffset(text, offsets, i+1)
 			}
 		}
@@ -368,15 +363,15 @@ func detectRegionWithLines(in detectInput, spec string, lines []string, offsets 
 			return above
 		}
 		above_lines := detectLines(above)
-		for i := len(above_lines) - 1; i >= 0; i-- {
-			if strings.TrimSpace(above_lines[i]) != "" {
-				return above_lines[i]
+		for _, above_line := range slices.Backward(above_lines) {
+			if strings.TrimSpace(above_line) != "" {
+				return above_line
 			}
 		}
 		return ""
 	case "after_last_horizontal_rule":
-		for i := len(lines) - 1; i >= 0; i-- {
-			if isHorizontalRule(lines[i]) {
+		for i, line := range slices.Backward(lines) {
+			if isHorizontalRule(line) {
 				return fromLineOffset(text, offsets, i+1)
 			}
 		}
@@ -436,8 +431,8 @@ func codexBlockMarker(line string) bool {
 // it, or -1.
 func currentCodexPrompt(lines []string) int {
 	p := -1
-	for i := len(lines) - 1; i >= 0; i-- {
-		if codexPromptLine(lines[i]) {
+	for i, line := range slices.Backward(lines) {
+		if codexPromptLine(line) {
 			p = i
 			break
 		}
@@ -445,10 +440,8 @@ func currentCodexPrompt(lines []string) int {
 	if p < 0 {
 		return -1
 	}
-	for _, l := range lines[p+1:] {
-		if codexBlockMarker(l) {
-			return -1
-		}
+	if slices.ContainsFunc(lines[p+1:], codexBlockMarker) {
+		return -1
 	}
 	return p
 }
@@ -457,8 +450,8 @@ func currentCodexPrompt(lines []string) int {
 // prompt box drawn between two rules.
 func promptBoxTop(lines []string) int {
 	seen := 0
-	for i := len(lines) - 1; i >= 0; i-- {
-		if isHorizontalRule(lines[i]) {
+	for i, line := range slices.Backward(lines) {
+		if isHorizontalRule(line) {
 			if seen++; seen == 2 {
 				return i
 			}

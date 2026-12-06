@@ -789,9 +789,9 @@ var errNoServer = errors.New("no lam server")
 func serverCreate(name, cwd, command string) error {
 	req, _ := json.Marshal(createRequest{Name: name, CWD: cwd, Command: command, Env: os.Environ()})
 	var lastErr error
-	for attempt := 0; attempt < 50; attempt++ {
+	for range 50 {
 		if err := ensureServer(); err != nil {
-			return fmt.Errorf("%w: %v", errNoServer, err)
+			return fmt.Errorf("%w: %w", errNoServer, err)
 		}
 		_, err := localClient.ask(reqCreate, req, time.Second)
 		var refusal serverRefusal
@@ -802,7 +802,7 @@ func serverCreate(name, cwd, command string) error {
 		lastErr = err
 		time.Sleep(20 * time.Millisecond)
 	}
-	return fmt.Errorf("%w: %v", errNoServer, lastErr)
+	return fmt.Errorf("%w: %w", errNoServer, lastErr)
 }
 
 // dupFD duplicates the descriptor behind c without touching its mode, for

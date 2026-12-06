@@ -430,8 +430,10 @@ func TestBuiltinSSHEncryptedKey(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "passphrase") {
 		t.Fatalf("err = %v, want a passphrase explanation", err)
 	}
-	stream, err := dialSSH("u@"+srv.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll,
-		Passphrase: func(string) ([]byte, error) { return []byte("secret"), nil }})
+	stream, err := dialSSH("u@"+srv.addr, SSHOptions{
+		Paths: paths, DisableAgent: true, ConfirmHost: acceptAll,
+		Passphrase: func(string) ([]byte, error) { return []byte("secret"), nil },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -612,14 +614,16 @@ func TestBuiltinSSHPasswordAuth(t *testing.T) {
 			paths := SSHPaths{IdentityFiles: []string{}, DisableConfig: true}
 
 			asked := 0
-			stream, err := dialSSH("u@"+srv.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll,
+			stream, err := dialSSH("u@"+srv.addr, SSHOptions{
+				Paths: paths, DisableAgent: true, ConfirmHost: acceptAll,
 				Password: func(user, host string) (string, error) {
 					asked++
 					if user != "u" || host != "127.0.0.1" {
 						t.Errorf("asked for %s@%s", user, host)
 					}
 					return "hunter2", nil
-				}})
+				},
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -629,8 +633,10 @@ func TestBuiltinSSHPasswordAuth(t *testing.T) {
 			}
 
 			asked = 0
-			_, err = dialSSH("u@"+srv.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll,
-				Password: func(string, string) (string, error) { asked++; return "wrong", nil }})
+			_, err = dialSSH("u@"+srv.addr, SSHOptions{
+				Paths: paths, DisableAgent: true, ConfirmHost: acceptAll,
+				Password: func(string, string) (string, error) { asked++; return "wrong", nil },
+			})
 			if err == nil || !strings.Contains(err.Error(), "unable to authenticate") {
 				t.Fatalf("wrong password: err = %v", err)
 			}
@@ -652,11 +658,13 @@ func TestBuiltinSSHSlowAnswerIsNotATimeout(t *testing.T) {
 	env := newSSHTestEnv(t)
 	hostKey, _ := newTestSigner(t)
 	srv := startTestSSHServer(t, hostKey, env.signer.PublicKey())
-	opts := SSHOptions{DisableAgent: true, ConnectTimeout: 80 * time.Millisecond,
+	opts := SSHOptions{
+		DisableAgent: true, ConnectTimeout: 80 * time.Millisecond,
 		ConfirmHost: func(string, ssh.PublicKey) (bool, error) {
 			time.Sleep(200 * time.Millisecond)
 			return true, nil
-		}}
+		},
+	}
 	stream, err := dialSSH("tester@"+srv.addr, opts)
 	if err != nil {
 		t.Fatalf("a slow answer timed out: %v", err)

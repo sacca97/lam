@@ -117,7 +117,7 @@ func BenchmarkTermScroll(b *testing.B) {
 // row changes each frame.
 func BenchmarkTermScrollback(b *testing.B) {
 	bt := newBenchTerm(b, 200, 60)
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		bt.fill(i)
 	}
 	bt.frame()
@@ -135,7 +135,7 @@ func benchSidebarApp(n int) *guiApp {
 	g.settings = defaultSettings()
 	g.settings.GUIFontSize = defaultGUIFontSize
 	var list []sessionInfo
-	for i := 0; i < n; i++ {
+	for i := range n {
 		s := sessionInfo{
 			Name:     fmt.Sprintf("agent-%03d", i),
 			CWD:      fmt.Sprintf("/home/u/proj%d", i%12),
@@ -159,8 +159,10 @@ func benchSidebarApp(n int) *guiApp {
 func BenchmarkLayoutSidebar200(b *testing.B) {
 	g := benchSidebarApp(200)
 	var ops op.Ops
-	gtx := layout.Context{Ops: &ops, Now: time.Now(), Constraints: layout.Exact(image.Pt(300, 800)),
-		Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
+	gtx := layout.Context{
+		Ops: &ops, Now: time.Now(), Constraints: layout.Exact(image.Pt(300, 800)),
+		Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+	}
 	g.layoutSidebar(gtx)
 	b.ReportAllocs()
 	b.ResetTimer()

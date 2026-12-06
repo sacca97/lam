@@ -109,12 +109,12 @@ func TestLoginShellPATHIsCached(t *testing.T) {
 	counter := filepath.Join(dir, "count")
 	shell := filepath.Join(dir, "fakeshell")
 	script := "#!/bin/sh\necho x >> " + counter + "\nprintf '%s%s%s' " + loginPathMarker + " /fake/bin:/usr/bin " + loginPathMarker + "\n"
-	if err := os.WriteFile(shell, []byte(script), 0755); err != nil {
+	if err := os.WriteFile(shell, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SHELL", shell)
 
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		if got := loginShellPATH(); got != "/fake/bin:/usr/bin" {
 			t.Fatalf("loginShellPATH() = %q", got)
 		}
@@ -126,7 +126,7 @@ func TestLoginShellPATHIsCached(t *testing.T) {
 	// An expired entry is refreshed.
 	stale := loginPathCache{Shell: shell, Path: "/stale", Fetched: time.Now().Add(-2 * loginPathCacheTTL)}
 	data, _ := json.Marshal(stale)
-	os.WriteFile(loginPathCacheFile(), data, 0600)
+	os.WriteFile(loginPathCacheFile(), data, 0o600)
 	if got := loginShellPATH(); got != "/fake/bin:/usr/bin" {
 		t.Fatalf("stale cache used: %q", got)
 	}

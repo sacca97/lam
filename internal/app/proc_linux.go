@@ -102,7 +102,7 @@ func procChildren(pid int) []int {
 	var out []int
 	for _, task := range tasks {
 		data, _ := os.ReadFile(filepath.Join(dir, task.Name(), "children"))
-		for _, field := range strings.Fields(string(data)) {
+		for field := range strings.FieldsSeq(string(data)) {
 			if n, err := strconv.Atoi(field); err == nil {
 				out = append(out, n)
 			}

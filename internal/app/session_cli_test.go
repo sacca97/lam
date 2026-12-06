@@ -170,7 +170,7 @@ func TestWizardTextEditingPreservesUTF8AndCursor(t *testing.T) {
 
 func TestInsertWizardTextIsBounded(t *testing.T) {
 	input, cursor := []byte(nil), 0
-	for i := 0; i < 1_000_000; i++ {
+	for range 1_000_000 {
 		input, cursor = insertWizardText(input, cursor, "x")
 	}
 	if len(input) > maxFieldBytes || cursor != len(input) {

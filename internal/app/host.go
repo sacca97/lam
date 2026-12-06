@@ -252,12 +252,14 @@ var (
 // newHostTerminal creates the emulator that holds a session's screen.
 // writePty receives the terminal's replies to the program's queries.
 func newHostTerminal(cols, rows int, writePty func([]byte), extra ...gh.TerminalOption) (*gh.Terminal, error) {
-	term, err := gh.NewTerminal(append([]gh.TerminalOption{gh.WithSize(uint16(cols), uint16(rows)),
+	term, err := gh.NewTerminal(append([]gh.TerminalOption{
+		gh.WithSize(uint16(cols), uint16(rows)),
 		gh.WithMaxScrollbackBytes(hostScrollbackBytes),
 		// Measure emoji sequences as one wide glyph, like the terminals that
 		// display them, so the screen's cell widths match the layout.
 		gh.WithModeDefault(gh.ModeGraphemeCluster, true),
-		gh.WithWritePty(func(_ *gh.Terminal, data []byte) { writePty(data) })}, extra...)...)
+		gh.WithWritePty(func(_ *gh.Terminal, data []byte) { writePty(data) }),
+	}, extra...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -844,7 +846,7 @@ func setPTYSize(f *os.File, cols, rows int) {
 // ensurePrivateDir creates dir for this user only. A directory that exists must
 // be a real directory (not a link) owned by this user; its mode is tightened.
 func ensurePrivateDir(dir string) error {
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	fi, err := os.Lstat(dir)
@@ -857,8 +859,8 @@ func ensurePrivateDir(dir string) error {
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
 		return fmt.Errorf("%s belongs to another user", dir)
 	}
-	if fi.Mode().Perm() != 0700 {
-		return os.Chmod(dir, 0700)
+	if fi.Mode().Perm() != 0o700 {
+		return os.Chmod(dir, 0o700)
 	}
 	return nil
 }

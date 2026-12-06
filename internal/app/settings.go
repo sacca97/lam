@@ -37,10 +37,10 @@ func loadSettings() uiSettings {
 
 func saveSettings(s uiSettings) {
 	data, err := json.MarshalIndent(s, "", "  ")
-	if err != nil || os.MkdirAll(stateDir(), 0755) != nil {
+	if err != nil || os.MkdirAll(stateDir(), 0o755) != nil {
 		return
 	}
-	_ = writeFileAtomic(settingsPath(), data, 0644)
+	_ = writeFileAtomic(settingsPath(), data, 0o644)
 }
 
 func abs(n int) int {

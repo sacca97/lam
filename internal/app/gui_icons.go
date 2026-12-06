@@ -321,7 +321,7 @@ func arcToCubics(p0, p1 f32.Point, rx, ry, rotDeg float32, large, sweep bool) []
 		return cos*ex - sin*ey, sin*ex + cos*ey
 	}
 	segs := make([]iconSeg, 0, n)
-	for j := 0; j < n; j++ {
+	for j := range n {
 		ta, tb := t1+float64(j)*step, t1+float64(j+1)*step
 		ax, ay := pt(ta)
 		bx, by := pt(tb)
@@ -331,10 +331,12 @@ func arcToCubics(p0, p1 f32.Point, rx, ry, rotDeg float32, large, sweep bool) []
 		if j == n-1 {
 			end = p1
 		}
-		segs = append(segs, iconSeg{op: 'C',
+		segs = append(segs, iconSeg{
+			op: 'C',
 			c0: f32.Pt(float32(ax+k*dax), float32(ay+k*day)),
 			c1: f32.Pt(float32(bx-k*dbx), float32(by-k*dby)),
-			p:  end})
+			p:  end,
+		})
 	}
 	return segs
 }

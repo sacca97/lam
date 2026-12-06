@@ -62,7 +62,7 @@ func desktopAssetName() string {
 
 func httpGet(url string, limit int64) ([]byte, error) {
 	client := &http.Client{Timeout: 2 * time.Minute}
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	req, err := http.NewRequest(http.MethodGet, url, http.NoBody)
 	if err != nil {
 		return nil, err
 	}

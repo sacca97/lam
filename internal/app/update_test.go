@@ -85,7 +85,6 @@ func makeTarGz(t *testing.T, entries []tar.Header, bodies map[string]string) []b
 	zw := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(zw)
 	for _, h := range entries {
-		h := h
 		h.Size = int64(len(bodies[h.Name]))
 		if h.Typeflag == tar.TypeDir {
 			h.Size = 0

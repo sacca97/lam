@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -20,14 +21,14 @@ func eventLogPath() string { return filepath.Join(stateDir(), "events.log") }
 // and who asked for them to be stopped, so an unexpected loss can be traced.
 // It is best effort and never fails the caller.
 func logEvent(format string, args ...any) {
-	if err := os.MkdirAll(stateDir(), 0755); err != nil {
+	if err := os.MkdirAll(stateDir(), 0o755); err != nil {
 		return
 	}
 	path := eventLogPath()
 	if st, err := os.Stat(path); err == nil && st.Size() > eventLogMaxBytes {
 		trimEventLog(path)
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}
@@ -47,14 +48,14 @@ func trimEventLog(path string) {
 	}
 	// Also keep the size down, whatever the line lengths.
 	size := 0
-	for i := len(lines) - 1; i >= 0; i-- {
-		size += len(lines[i]) + 1
+	for i, line := range slices.Backward(lines) {
+		size += len(line) + 1
 		if size > eventLogMaxBytes/2 {
 			lines = lines[i+1:]
 			break
 		}
 	}
-	_ = writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"), 0600)
+	_ = writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
 }
 
 // callerNames names the functions that led to the caller, outermost last, for

@@ -37,6 +37,7 @@ func (localDirectorySource) HomeDirectory() (string, error) { return os.UserHome
 func (localDirectorySource) ResolveSessionDir(input, base string) (string, error) {
 	return resolveSessionDir(input, base)
 }
+
 func (localDirectorySource) CompleteSessionDir(input, base string) ([]string, error) {
 	return completeSessionDirs(input, base)
 }

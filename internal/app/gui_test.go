@@ -138,7 +138,7 @@ func TestScrollbackAndSelection(t *testing.T) {
 	e := testPane(t, 40, 5)
 	g := newTestApp(t, e)
 	g.focusedPane().view.setFont(newTermFont(14, g.fb))
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		e.em.Write([]byte(fmt.Sprintf("line-%02d alpha beta\r\n", i)))
 	}
 	v := g.focusedPane().view
@@ -185,7 +185,7 @@ func TestBoxGlyphsCoverTheirCell(t *testing.T) {
 		arms := boxArmsOf(r)
 		edge := func(x, y int) bool { return m.AlphaAt(x, y).A > 0 }
 		rowHas := func(y int) bool {
-			for x := 0; x < 9; x++ {
+			for x := range 9 {
 				if edge(x, y) {
 					return true
 				}
@@ -193,7 +193,7 @@ func TestBoxGlyphsCoverTheirCell(t *testing.T) {
 			return false
 		}
 		colHas := func(x int) bool {
-			for y := 0; y < 19; y++ {
+			for y := range 19 {
 				if edge(x, y) {
 					return true
 				}
@@ -263,8 +263,10 @@ type guiDriver struct {
 
 func (d *guiDriver) frame() {
 	d.ops.Reset()
-	gtx := layout.Context{Ops: &d.ops, Now: time.Now(), Source: d.router.Source(),
-		Constraints: layout.Exact(image.Pt(1100, 700)), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
+	gtx := layout.Context{
+		Ops: &d.ops, Now: time.Now(), Source: d.router.Source(),
+		Constraints: layout.Exact(image.Pt(1100, 700)), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+	}
 	d.g.layout(gtx)
 	d.router.Frame(&d.ops)
 }
@@ -400,7 +402,7 @@ func TestSmoothScrollMovesByPixels(t *testing.T) {
 	g := newTestApp(t, e)
 	v := g.focusedPane().view
 	v.setFont(newTermFont(14, g.fb))
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		e.em.Write([]byte(fmt.Sprintf("row %02d\r\n", i)))
 	}
 	v.update()
@@ -629,7 +631,7 @@ func TestGUIStartsOneShellOnAnEmptyMachine(t *testing.T) {
 	if err := localClient.Kill(list[0].Name); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 250; i++ {
+	for range 250 {
 		if l, _ := localClient.List(); len(l) == 0 {
 			break
 		}
@@ -1232,7 +1234,7 @@ func TestGUISidebarStepsThroughDoneWithoutSkipping(t *testing.T) {
 				names = append(names, r.s.Name)
 			}
 		}
-		return
+		return names
 	}
 	g.selectSession(localRef("a"))
 	if got := order(); len(got) != 3 || got[0] != "a" || got[1] != "b" {

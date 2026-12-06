@@ -45,10 +45,10 @@ func readManifest() []manifestEntry {
 // updateManifest applies fn to the manifest under an exclusive lock, since
 // every session host writes to it.
 func updateManifest(fn func([]manifestEntry) []manifestEntry) error {
-	if err := os.MkdirAll(stateDir(), 0755); err != nil {
+	if err := os.MkdirAll(stateDir(), 0o755); err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(manifestPath()+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := os.OpenFile(manifestPath()+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
@@ -63,7 +63,7 @@ func updateManifest(fn func([]manifestEntry) []manifestEntry) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(manifestPath(), data, 0600)
+	return writeFileAtomic(manifestPath(), data, 0o600)
 }
 
 func manifestRecord(entry manifestEntry) {

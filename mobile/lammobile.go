@@ -200,8 +200,10 @@ func (c *Client) Sessions() (*SessionList, error) {
 	}
 	out := &SessionList{}
 	for _, s := range list {
-		out.items = append(out.items, &Session{Name: s.Name, Folder: s.CWD, Command: s.Command,
-			Active: s.Activity == "active", Unread: s.Unread, Attached: s.Clients})
+		out.items = append(out.items, &Session{
+			Name: s.Name, Folder: s.CWD, Command: s.Command,
+			Active: s.Activity == "active", Unread: s.Unread, Attached: s.Clients,
+		})
 	}
 	return out, nil
 }

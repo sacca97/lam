@@ -22,7 +22,7 @@ func BenchmarkTermFrameLatency(b *testing.B) {
 	})
 	b.Run("Scrollback", func(b *testing.B) {
 		bt := newBenchTerm(b, 200, 60)
-		for i := 0; i < 200; i++ {
+		for i := range 200 {
 			bt.fill(i)
 		}
 		bt.frame()
