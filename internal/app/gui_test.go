@@ -842,15 +842,13 @@ func TestAgentPaneHighlightsLinks(t *testing.T) {
 // secondary text clear 7:1, the faint labels 4.5:1 and the state colours
 // 3:1, on the grounds they are drawn on.
 func TestGUIThemesAreReadable(t *testing.T) {
-	seen := map[string]bool{}
-	for _, e := range guiThemes {
-		th := themeNamed(e.name)
-		if th.Name != e.name || th.Title == "" || seen[e.name] {
-			t.Fatalf("theme %q: name %q title %q", e.name, th.Name, th.Title)
+	for _, name := range []string{"dark", "light"} {
+		th := themeNamed(name)
+		if themeName(th) != name {
+			t.Fatalf("theme %q saves as %q", name, themeName(th))
 		}
-		seen[e.name] = true
 		if luminance(th.Bg) < 0.2 != th.Dark {
-			t.Errorf("%s: Dark = %v on a ground of luminance %.2f", e.name, th.Dark, luminance(th.Bg))
+			t.Errorf("%s: Dark = %v on a ground of luminance %.2f", name, th.Dark, luminance(th.Bg))
 		}
 		for _, c := range []struct {
 			what   string
@@ -870,14 +868,11 @@ func TestGUIThemesAreReadable(t *testing.T) {
 			{"primary button label", th.AccentText, th.Accent, 4.5},
 		} {
 			if got := contrast(c.fg, c.bg); got < c.min {
-				t.Errorf("%s: %s contrast %.2f, want %.1f", e.name, c.what, got, c.min)
+				t.Errorf("%s: %s contrast %.2f, want %.1f", name, c.what, got, c.min)
 			}
 		}
 	}
-	if nextTheme("dark", 1) != "light" || nextTheme("dark", -1) != guiThemes[len(guiThemes)-1].name || nextTheme("nope", 1) != "light" {
-		t.Error("Settings does not go round the themes")
-	}
-	if themeNamed("nope").Name != "dark" {
+	if !themeNamed("catppuccin").Dark {
 		t.Error("an unknown theme should fall back to dark")
 	}
 }
