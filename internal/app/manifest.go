@@ -84,10 +84,15 @@ func manifestRecord(entry manifestEntry) {
 
 // manifestSetAgent notes the agent running in a session's pane ("" for none).
 func manifestSetAgent(name, agent string) {
+	manifestEdit(name, func(e *manifestEntry) { e.Agent = agent })
+}
+
+// manifestEdit applies edit to the entry of the session called name.
+func manifestEdit(name string, edit func(*manifestEntry)) {
 	_ = updateManifest(func(entries []manifestEntry) []manifestEntry {
 		for i := range entries {
 			if entries[i].Name == name {
-				entries[i].Agent = agent
+				edit(&entries[i])
 			}
 		}
 		return entries
@@ -120,14 +125,7 @@ func manifestForget(names ...string) {
 }
 
 func manifestRename(oldName, newName string) {
-	_ = updateManifest(func(entries []manifestEntry) []manifestEntry {
-		for i := range entries {
-			if entries[i].Name == oldName {
-				entries[i].Name = newName
-			}
-		}
-		return entries
-	})
+	manifestEdit(oldName, func(e *manifestEntry) { e.Name = newName })
 }
 
 // restorableSessions are manifest entries with no live session, oldest first.

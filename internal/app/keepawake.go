@@ -67,11 +67,7 @@ func (k *keepAwake) Touch() {
 	now := time.Now()
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	throttle := k.throttle
-	if throttle == 0 {
-		throttle = time.Second
-	}
-	if now.Sub(k.last) < throttle {
+	if now.Sub(k.last) < k.throttle {
 		return
 	}
 	k.last = now

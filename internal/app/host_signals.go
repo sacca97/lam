@@ -34,20 +34,8 @@ func (h *hostSession) signalOptions() []gh.TerminalOption {
 		}),
 		gh.WithProgressReport(func(_ *gh.Terminal, r gh.TerminalProgressReport) {
 			// As the OSC 9 payload herdr's rules read: "4;state[;percent]".
-			var state int
-			switch r.State {
-			case gh.TerminalProgressStateRemove:
-				state = 0
-			case gh.TerminalProgressStateSet:
-				state = 1
-			case gh.TerminalProgressStateError:
-				state = 2
-			case gh.TerminalProgressStateIndeterminate:
-				state = 3
-			case gh.TerminalProgressStatePause:
-				state = 4
-			}
-			p := fmt.Sprintf("4;%d", state)
+			// libghostty numbers the states as the sequence does.
+			p := fmt.Sprintf("4;%d", int(r.State))
 			if r.Progress >= 0 {
 				p += fmt.Sprintf(";%d", r.Progress)
 			}
