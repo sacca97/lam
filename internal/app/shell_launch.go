@@ -4,7 +4,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -28,12 +27,9 @@ func terminalWorkingDirectory(value string) string {
 	return ""
 }
 
-func processWorkingDirectory(pid int) string {
-	if pid <= 0 {
-		return ""
-	}
-	path, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "cwd"))
-	if err != nil || !filepath.IsAbs(path) {
+// existingDir is path cleaned, or "" when it is not a directory.
+func existingDir(path string) string {
+	if !filepath.IsAbs(path) {
 		return ""
 	}
 	path = filepath.Clean(path)
@@ -47,17 +43,9 @@ func processWorkingDirectory(pid int) string {
 // command started from the shell remains its child while it runs; a zombie no
 // longer represents work that should keep the shell session alive.
 func processHasLiveChildren(pid int) (bool, error) {
-	if pid <= 0 {
-		return false, nil
+	tree, ok := processTree(pid)
+	if !ok {
+		return false, os.ErrNotExist
 	}
-	children, err := procChildren(pid)
-	if err != nil {
-		return false, err
-	}
-	for _, child := range children {
-		if _, alive := procStatFields(child); alive {
-			return true, nil
-		}
-	}
-	return false, nil
+	return len(tree) > 1, nil
 }

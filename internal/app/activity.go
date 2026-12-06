@@ -1,12 +1,9 @@
 package app
 
 import (
-	"bytes"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,8 +26,7 @@ const (
 	activityCPUThreshold = 0.15
 	activityCPUStreak    = 2 // consecutive busy samples before CPU counts
 	// Output within this long after a resize is the program redrawing.
-	resizeRedrawQuiet   = 1500 * time.Millisecond
-	clockTicksPerSecond = 100
+	resizeRedrawQuiet = 1500 * time.Millisecond
 )
 
 // activitySignals is everything the host can cheaply tell about a session.
@@ -115,14 +111,14 @@ func (m *outputMeter) sumLocked(sec int64) int {
 }
 
 // cpuSampler reports whether a process tree used CPU since it last looked. It
-// only reads /proc when asked, and at most once per activityCPUInterval.
+// only looks at the processes when asked, and at most once per activityCPUInterval.
 type cpuSampler struct {
-	mu    sync.Mutex
-	pid   int
-	at    time.Time
-	ticks int64
-	busy  bool
-	run   int // consecutive samples over the threshold
+	mu   sync.Mutex
+	pid  int
+	at   time.Time
+	cpu  time.Duration
+	busy bool
+	run  int // consecutive samples over the threshold
 }
 
 func (c *cpuSampler) Busy(now time.Time) bool {
@@ -139,109 +135,33 @@ func (c *cpuSampler) Busy(now time.Time) bool {
 		// burst or invent one. Start over and answer from the next sample.
 		c.at, c.busy, c.run = time.Time{}, false, 0
 	}
-	ticks, ok := processTreeTicks(c.pid)
+	cpu, ok := processTreeCPU(c.pid)
 	if !ok {
 		c.busy = false
 		return false
 	}
 	if !c.at.IsZero() {
 		elapsed := now.Sub(c.at).Seconds()
-		if float64(ticks-c.ticks) > activityCPUThreshold*elapsed*clockTicksPerSecond {
+		if (cpu - c.cpu).Seconds() > activityCPUThreshold*elapsed {
 			c.run++
 		} else {
 			c.run = 0
 		}
 		c.busy = c.run >= activityCPUStreak
 	}
-	c.at, c.ticks = now, ticks
+	c.at, c.cpu = now, cpu
 	return c.busy
 }
 
-// processTreeTicks adds up the CPU time of pid and its descendants, including
-// the children they already reaped, so short-lived commands still register.
-// It is Linux-only; elsewhere ok is false and CPU is simply not a signal.
-func processTreeTicks(pid int) (total int64, ok bool) {
-	seen := map[int]bool{}
-	var walk func(int, int)
-	walk = func(p, depth int) {
-		if seen[p] || depth > 8 {
-			return
-		}
-		seen[p] = true
-		t, good := procStatTicks(p)
-		if !good {
-			return
-		}
-		ok = true
-		total += t
-		children, _ := procChildren(p)
-		for _, child := range children {
-			walk(child, depth+1)
+// processTreeCPU adds up the CPU time of pid and its descendants.
+func processTreeCPU(pid int) (total time.Duration, ok bool) {
+	tree, ok := processTree(pid)
+	for _, p := range tree {
+		if t, good := processCPU(p); good {
+			total += t
 		}
 	}
-	walk(pid, 0)
 	return total, ok
-}
-
-// procStatFields returns the fields of /proc/<pid>/stat that follow the command
-// name (the first is the process state). The name is parenthesized and may
-// contain spaces, so parsing starts after its final closing parenthesis. A
-// zombie or dead process reports ok false.
-func procStatFields(pid int) (fields []string, ok bool) {
-	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
-	if err != nil {
-		return nil, false
-	}
-	end := bytes.LastIndexByte(data, ')')
-	if end < 0 {
-		return nil, false
-	}
-	fields = strings.Fields(string(data[end+1:]))
-	if len(fields) == 0 || fields[0] == "Z" || fields[0] == "X" {
-		return nil, false
-	}
-	return fields, true
-}
-
-// procStatTicks is the CPU time of one process and the children it reaped:
-// utime, stime, cutime and cstime are fields 11 to 14.
-func procStatTicks(pid int) (int64, bool) {
-	f, ok := procStatFields(pid)
-	if !ok || len(f) < 15 {
-		return 0, false
-	}
-	var sum int64
-	for _, i := range []int{11, 12, 13, 14} {
-		v, err := strconv.ParseInt(f[i], 10, 64)
-		if err != nil {
-			return 0, false
-		}
-		sum += v
-	}
-	return sum, true
-}
-
-// procChildren lists the children of pid. A child is listed under the thread
-// that forked it, so every thread's list is read.
-func procChildren(pid int) ([]int, error) {
-	dir := filepath.Join("/proc", strconv.Itoa(pid), "task")
-	tasks, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	var out []int
-	for _, task := range tasks {
-		data, err := os.ReadFile(filepath.Join(dir, task.Name(), "children"))
-		if err != nil {
-			continue
-		}
-		for _, field := range strings.Fields(string(data)) {
-			if n, err := strconv.Atoi(field); err == nil {
-				out = append(out, n)
-			}
-		}
-	}
-	return out, nil
 }
 
 // agentStatus reads what Claude, running in session name, reported about
