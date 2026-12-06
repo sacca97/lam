@@ -1337,7 +1337,8 @@ func (g *guiApp) sidebarRows() []guiRow {
 	}
 	b := &g.rowBuf
 	b.reset(len(machines), len(list))
-	rows := append(b.rows, &spacesRow{})
+	b.rows = append(b.rows, &spacesRow{})
+	rows := b.rows
 	for _, m := range machines {
 		m.folded = g.foldedHosts[m.host]
 		rows = append(rows, b.machine(m))
@@ -1447,12 +1448,12 @@ func textParams(gtx layout.Context, size unit.Sp, weight font.Weight, maxW int) 
 // shape lays out one line of UI text, keeping the lines it laid out recently.
 func (g *guiApp) shape(gtx layout.Context, size unit.Sp, weight font.Weight, s string, maxW int) (gl []text.Glyph, width, asc int) {
 	p := textParams(gtx, size, weight, maxW)
-	key := shapeKey{s: s, px: p.PxPerEm, weight: weight, maxW: p.MaxWidth}
-	if l, ok := g.shapes[0][key]; ok {
+	k := shapeKey{s: s, px: p.PxPerEm, weight: weight, maxW: p.MaxWidth}
+	if l, ok := g.shapes[0][k]; ok {
 		return l.gl, l.width, l.asc
 	}
-	if l, ok := g.shapes[1][key]; ok { // still in use: it survives the turnover
-		g.shapes[0][key] = l
+	if l, ok := g.shapes[1][k]; ok { // still in use: it survives the turnover
+		g.shapes[0][k] = l
 		return l.gl, l.width, l.asc
 	}
 	g.shaper.LayoutString(p, s)
@@ -1464,7 +1465,7 @@ func (g *guiApp) shape(gtx layout.Context, size unit.Sp, weight font.Weight, s s
 	if g.shapes[0] == nil || len(g.shapes[0]) >= 2048 {
 		g.shapes = [2]map[shapeKey]shapedLine{{}, g.shapes[0]}
 	}
-	g.shapes[0][key] = shapedLine{gl, width, asc}
+	g.shapes[0][k] = shapedLine{gl, width, asc}
 	return gl, width, asc
 }
 

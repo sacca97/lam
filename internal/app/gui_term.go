@@ -838,14 +838,14 @@ func (v *termView) blinkOff(gtx layout.Context) bool {
 // the background colour. The image is made again only when what it shows
 // changes, so a still cursor costs neither memory nor a texture upload.
 func (v *termView) blockCursor(gtx layout.Context, r image.Rectangle, col color.NRGBA, cell termCell) {
-	key := cursorKey{size: r.Size(), col: col, bg: rgbOf(v.colors.Background), cell: cell, font: v.font, gen: v.fbGen}
-	if v.cursorImg == (paint.ImageOp{}) || key != v.cursorKey {
+	want := cursorKey{size: r.Size(), col: col, bg: rgbOf(v.colors.Background), cell: cell, font: v.font, gen: v.fbGen}
+	if v.cursorImg == (paint.ImageOp{}) || want != v.cursorKey {
 		img := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
 		fillRGBA(img, img.Rect, col)
 		if g := v.font.glyph(cell.text, cell.style, max(1, int(cell.span))); g != nil {
-			stamp(img, g, 0, key.bg)
+			stamp(img, g, 0, want.bg)
 		}
-		v.cursorImg, v.cursorKey = paint.NewImageOp(img), key
+		v.cursorImg, v.cursorKey = paint.NewImageOp(img), want
 		v.cursorImg.Filter = paint.FilterNearest
 	}
 	defer op.Offset(r.Min).Push(gtx.Ops).Pop()
