@@ -8,7 +8,6 @@ package app
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,8 +28,7 @@ import (
 
 // A frame is: 1 byte type, 4 byte big-endian payload length, payload.
 
-// frameType is a frame on an attached session's stream. These also cross the
-// remote connection to windows and phones.
+// frameType is a frame on an attached session's stream.
 type frameType byte
 
 const (
@@ -57,6 +55,14 @@ const (
 	reqSend        request = 35 // sendRequest
 	reqStatus      request = 36 // session name -> sessionStatus
 	reqClearUnread request = 37 // session name
+
+	// About the server's machine, for a client on another one.
+	reqResolveDir        request = 40 // dirRequest -> the folder
+	reqCompleteDir       request = 41 // dirRequest -> []string
+	reqLaunchers         request = 42 // -> []string, the agents installed
+	reqRestorable        request = 43 // -> []manifestEntry
+	reqRestore           request = 44 // []string, the names -> restoreResult
+	reqDiscardRestorable request = 45 // []string, the names
 )
 
 // answer is the server's reply to a request.
@@ -95,6 +101,17 @@ type renameRequest struct {
 type sendRequest struct {
 	Name string `json:"name"`
 	Text string `json:"text"`
+}
+
+// dirRequest asks about a folder typed in, relative to Base.
+type dirRequest struct {
+	Input string `json:"input"`
+	Base  string `json:"base"`
+}
+
+type restoreResult struct {
+	Restored int      `json:"restored"`
+	Failures []string `json:"failures,omitempty"`
 }
 
 // sessionStatus is what reqStatus reports about a session's process.
@@ -250,144 +267,6 @@ func selfBinary() (string, error) {
 	return os.Executable()
 }
 
-// nativeBackend runs sessions under the lam server (server.go).
-type nativeBackend struct{}
-
-func (nativeBackend) Name() string { return "native" }
-
-// Create asks the lam server (server.go) for the session, starting the
-// server if none runs. The server is detached (setsid), so it outlives lam.
-func (nativeBackend) Create(name, cwd, command string) error {
-	if err := validSessionName(name); err != nil {
-		return err
-	}
-	if cwd != "" {
-		if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
-			return fmt.Errorf("directory %q does not exist", cwd)
-		}
-	}
-	if cwd == "" {
-		cwd, _ = startDirectory() // the server's own folder is not this lam's
-	}
-	return serverCreate(name, cwd, command)
-}
-
-// OpenAttachStream connects the interface straight to the session in the
-// server, as a remote attach does over its connection: no `lam attach`
-// process and no extra pty in between. The first frame is the scrollback and
-// the screen, so a pane shows the session's history however long it was away.
-func (nativeBackend) OpenAttachStream(name string, cols, rows int) (io.ReadWriteCloser, error) {
-	return openAttach(name, cols, rows, true)
-}
-
-// openAttach attaches to a session: the connection then carries its stream.
-func openAttach(name string, cols, rows int, history bool) (net.Conn, error) {
-	conn, err := net.DialTimeout("unix", serverSocket(), 2*time.Second)
-	if err != nil {
-		return nil, noSession(name)
-	}
-	req, _ := json.Marshal(attachRequest{Name: name, Cols: max(1, cols), Rows: max(1, rows), History: history})
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	if err = writeFrame(conn, reqAttach, req); err == nil {
-		_, err = readAnswer(conn)
-	}
-	if err != nil {
-		conn.Close()
-		if errors.Is(err, errNoSession) {
-			err = noSession(name)
-		}
-		return nil, err
-	}
-	_ = conn.SetDeadline(time.Time{})
-	return conn, nil
-}
-
-// askAbout sends a request about the named session. With no server running
-// there is no such session.
-func askAbout(req request, name string, payload []byte) ([]byte, error) {
-	resp, err := askServer(req, payload, time.Second)
-	if noServer(err) || errors.Is(err, errNoSession) {
-		return nil, noSession(name)
-	}
-	return resp, err
-}
-
-// List returns the live sessions, as the server knows them.
-func (nativeBackend) List() ([]sessionInfo, error) {
-	resp, err := askServer(reqList, nil, time.Second)
-	if noServer(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var sessions []sessionInfo
-	err = json.Unmarshal(resp, &sessions)
-	return sessions, err
-}
-
-func sessionStatusOf(name string) (sessionStatus, error) {
-	var st sessionStatus
-	resp, err := askAbout(reqStatus, name, []byte(name))
-	if err == nil {
-		err = json.Unmarshal(resp, &st)
-	}
-	return st, err
-}
-
-// SessionWorkingDirectory reports the live working directory of a session
-// process, falling back to the directory it started in when /proc is not
-// available on the host.
-func (nativeBackend) SessionWorkingDirectory(name string) (string, error) {
-	st, err := sessionStatusOf(name)
-	return st.CWD, err
-}
-
-// SessionStatus reports whether the shell process has live work and how many
-// clients are attached. The latter prevents one LAM window from removing an
-// idle shell that another terminal is using.
-func (nativeBackend) SessionStatus(name string) (bool, int, error) {
-	st, err := sessionStatusOf(name)
-	return st.Busy, st.Clients, err
-}
-
-func (nativeBackend) Kill(name string) error {
-	logEvent("stop requested for %s by %s", name, callerNames(1, 5))
-	manifestForget(name) // stopping on purpose: do not offer to restore it
-	_, err := askAbout(reqKill, name, []byte(name))
-	return err
-}
-
-func (nativeBackend) Rename(name, newName string) error {
-	if err := validSessionName(name); err != nil {
-		return err
-	}
-	if err := validSessionName(newName); err != nil {
-		return err
-	}
-	req, _ := json.Marshal(renameRequest{Name: name, NewName: newName})
-	_, err := askAbout(reqRename, name, req)
-	return err
-}
-
-func (nativeBackend) History(name string) (string, error) {
-	resp, err := askAbout(reqHistory, name, []byte(name))
-	return string(resp), err
-}
-
-// Send types text into the session followed by Enter.
-func (nativeBackend) Send(name, text string) error {
-	req, _ := json.Marshal(sendRequest{Name: name, Text: text + "\r"})
-	_, err := askAbout(reqSend, name, req)
-	return err
-}
-
-// ClearUnread takes the session's unread mark away.
-func (nativeBackend) ClearUnread(name string) error {
-	_, err := askAbout(reqClearUnread, name, []byte(name))
-	return err
-}
-
 // attachCmd resolves `lam attach [SESSION]` and connects to it.
 // With no argument it attaches to the only session, or to the last-selected
 // live session when there are several. With "." it attaches to the session
@@ -482,7 +361,7 @@ func runAttach(name string) error {
 	if err != nil {
 		cols, rows = 80, 24
 	}
-	conn, err := openAttach(name, cols, rows, false)
+	conn, err := localClient.Attach(name, cols, rows, false)
 	if err != nil {
 		return err
 	}

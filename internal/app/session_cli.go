@@ -157,20 +157,19 @@ func launcherSessionName(launcher string, sessions []sessionInfo) string {
 	return generatedSessionName(launcher, sessions)
 }
 
-// newShellSession starts a shell in dir, named after the names in taken
-// (shell, shell-1, ...) with prefix in front. A name the list did not show
-// as taken (a session that started meanwhile, or a list not loaded yet) is
-// passed over for the next one.
-func newShellSession(prefix string, taken []sessionInfo, dir string) (string, error) {
+// newShellSession starts a shell in dir on c's machine, named after the
+// names in taken (shell, shell-1, ...). A name the list did not show as taken
+// (a session that started meanwhile, or a list not loaded yet) is passed
+// over for the next one.
+func newShellSession(c *lamClient, taken []sessionInfo, dir string) (string, error) {
 	taken = slices.Clone(taken)
 	for range 64 {
-		short := launcherSessionName("terminal", taken)
-		name := prefix + short
-		err := newSession(name, dir, fallbackShellCommand)
+		name := launcherSessionName("terminal", taken)
+		err := c.Create(name, dir, fallbackShellCommand)
 		if err == nil || !strings.Contains(err.Error(), "already exists") {
 			return name, err
 		}
-		taken = append(taken, sessionInfo{Name: short})
+		taken = append(taken, sessionInfo{Name: name})
 	}
 	return "", fmt.Errorf("no free session name")
 }

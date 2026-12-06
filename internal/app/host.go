@@ -540,6 +540,7 @@ func (h *hostSession) broadcastLocked(data []byte) {
 func (h *hostSession) answer(req request) ([]byte, error) {
 	switch req {
 	case reqKill:
+		manifestForget(h.currentName()) // stopped on purpose: not offered for restore
 		h.setReason("kill request")
 		h.kill()
 	case reqHistory:
@@ -552,7 +553,8 @@ func (h *hostSession) answer(req request) ([]byte, error) {
 		return json.Marshal(st)
 	case reqClearUnread:
 		h.unread.Store(false)
-	case reqHello, reqHandoff, reqWatch, reqCreate, reqList, reqAttach, reqRename, reqSend:
+	case reqHello, reqHandoff, reqWatch, reqCreate, reqList, reqAttach, reqRename, reqSend,
+		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable:
 		return nil, fmt.Errorf("request %d is not about one session", req)
 	}
 	return nil, nil

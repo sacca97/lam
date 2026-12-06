@@ -7,7 +7,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/user"
@@ -23,8 +22,9 @@ import (
 )
 
 // The built-in SSH client: an in-process alternative to the system ssh binary
-// (which Android does not have). It gives the mux layer the same thing the ssh
-// process gave it, the stdio of `lam remote` on the host.
+// (which Android does not have). It runs `lam remote` on the host, and opens
+// the host's server socket over the connection (direct-streamlocal), as the
+// system ssh forwards it for the window.
 
 // SSHPaths says where the client finds its files. Empty fields default to the
 // usual places under ~/.ssh; an app with its own key and known_hosts (Android)
@@ -111,37 +111,34 @@ type SSHOptions struct {
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
-// SSHStream is the stdio of the remote command and the connection under it.
-type SSHStream struct {
-	io.Reader             // remote stdout
-	Stderr    *stderrTail // the end of remote stderr
-	stdin     io.WriteCloser
-	client    *ssh.Client
-	session   *ssh.Session
-	once      sync.Once
-	stopKeep  chan struct{}
+// sshConn is a logged-in connection to a host.
+type sshConn struct {
+	client   *ssh.Client
+	once     sync.Once
+	stopKeep chan struct{}
+	done     chan struct{} // closed when the connection ends
 }
 
-func (s *SSHStream) Write(p []byte) (int, error) { return s.stdin.Write(p) }
+// run runs command on the host and returns what it printed.
+func (c *sshConn) run(command string) (string, error) {
+	session, err := c.client.NewSession()
+	if err != nil {
+		return "", fmt.Errorf("open SSH session: %w", err)
+	}
+	defer session.Close()
+	tail := &stderrTail{}
+	session.Stderr = tail
+	out, err := session.Output(command)
+	if err != nil {
+		return "", fmt.Errorf("remote command: %w%s", err, tail.suffix())
+	}
+	return string(out), nil
+}
 
-// Close ends the command: it closes its input, which makes `lam remote` exit,
-// and drops the connection after a short grace period.
-func (s *SSHStream) Close() error {
-	s.once.Do(func() {
-		close(s.stopKeep)
-		_ = s.stdin.Close()
-		go func() {
-			done := make(chan struct{})
-			go func() { _ = s.session.Wait(); close(done) }()
-			select {
-			case <-done:
-			case <-time.After(3 * time.Second):
-			}
-			_ = s.session.Close()
-			_ = s.client.Close()
-		}()
-	})
-	return nil
+// Close ends the connection.
+func (c *sshConn) Close() {
+	c.once.Do(func() { close(c.stopKeep) })
+	_ = c.client.Close()
 }
 
 // sshTarget is a host with everything resolved.
@@ -424,13 +421,9 @@ func authMethods(t sshTarget, opts SSHOptions, skipped *[]string) ([]ssh.AuthMet
 	return methods, closeAgent, nil
 }
 
-// DialSSH connects to host (user@host, host:port, user@host:port or an
-// ~/.ssh/config alias), authenticates and runs `lam remote` there.
-func DialSSH(host string, opts SSHOptions) (*SSHStream, error) {
-	return dialSSHCommand(host, remoteToolCommand("remote"), opts)
-}
-
-func dialSSHCommand(host, command string, opts SSHOptions) (*SSHStream, error) {
+// dialSSH connects to host (user@host, host:port, user@host:port or an
+// ~/.ssh/config alias) and authenticates.
+func dialSSH(host string, opts SSHOptions) (*sshConn, error) {
 	target, err := resolveSSHTarget(host, opts.Paths)
 	if err != nil {
 		return nil, err
@@ -497,34 +490,15 @@ func dialSSHCommand(host, command string, opts SSHOptions) (*SSHStream, error) {
 		break
 	}
 
-	// The link is watched from the moment it is up, not only once the remote
-	// command runs: a server that stalls after login must not hang us.
-	stopKeep := make(chan struct{})
-	go keepalive(client, opts.KeepaliveInterval, opts.KeepaliveMisses, stopKeep)
-	fail := func(err error) (*SSHStream, error) { close(stopKeep); client.Close(); return nil, err }
-	session, err := client.NewSession()
-	if err != nil {
-		return fail(fmt.Errorf("open SSH session: %w", err))
-	}
-	stdin, err := session.StdinPipe()
-	if err != nil {
-		return fail(err)
-	}
-	stdout, err := session.StdoutPipe()
-	if err != nil {
-		return fail(err)
-	}
-	stderr, err := session.StderrPipe()
-	if err != nil {
-		return fail(err)
-	}
-	tail := &stderrTail{}
-	go func() { _, _ = io.Copy(tail, stderr) }()
-	if err := session.Start(command); err != nil {
-		return fail(fmt.Errorf("start remote command: %w", err))
-	}
-	s := &SSHStream{Reader: stdout, Stderr: tail, stdin: stdin, client: client, session: session, stopKeep: stopKeep}
-	return s, nil
+	// The link is watched from the moment it is up: a server that stalls
+	// after login must not hang us.
+	c := &sshConn{client: client, stopKeep: make(chan struct{}), done: make(chan struct{})}
+	go keepalive(client, opts.KeepaliveInterval, opts.KeepaliveMisses, c.stopKeep)
+	go func() {
+		_ = client.Wait()
+		close(c.done)
+	}()
+	return c, nil
 }
 
 // keepalive closes the connection when the peer stops answering, so readers

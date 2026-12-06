@@ -10,22 +10,17 @@ import (
 	"time"
 )
 
-type cliSessionTestBackend struct {
-	sessions []sessionInfo
-	created  sessionInfo
+// createdEntry is what the server recorded for restoring the session name.
+func createdEntry(t *testing.T, name string) manifestEntry {
+	t.Helper()
+	for _, e := range readManifest() {
+		if e.Name == name {
+			return e
+		}
+	}
+	t.Fatalf("%s is not in the manifest: %+v", name, readManifest())
+	return manifestEntry{}
 }
-
-func (*cliSessionTestBackend) Name() string { return "cli-test" }
-func (b *cliSessionTestBackend) Create(name, cwd, command string) error {
-	b.created = sessionInfo{Name: name, CWD: cwd, Command: command}
-	return nil
-}
-func (b *cliSessionTestBackend) List() ([]sessionInfo, error) {
-	return append([]sessionInfo(nil), b.sessions...), nil
-}
-func (*cliSessionTestBackend) Kill(string) error              { return nil }
-func (*cliSessionTestBackend) History(string) (string, error) { return "", nil }
-func (*cliSessionTestBackend) Send(string, string) error      { return nil }
 
 func TestParseSessionStartArgs(t *testing.T) {
 	tests := []struct {
@@ -76,26 +71,19 @@ func TestCreateCLISessionWithoutCommandStartsShellInCurrentDirectory(t *testing.
 	dir := t.TempDir()
 	t.Chdir(dir)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	previous := selectedBackend
-	backend := &cliSessionTestBackend{}
-	setBackend(backend)
-	t.Cleanup(func() { setBackend(previous) })
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
 
 	created, err := createCLISession(cliSessionRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.Name != backend.created.Name || created.CWD != dir {
-		t.Fatalf("created session info = %#v, want created shell in %q", created, dir)
+	defer killAndWait(t, localClient, created.Name)
+	if created.Name != generatedSessionName("shell", nil) || created.CWD != dir {
+		t.Fatalf("created session info = %#v, want a shell in %q", created, dir)
 	}
-	if backend.created.CWD != dir {
-		t.Fatalf("created cwd = %q, want %q", backend.created.CWD, dir)
-	}
-	if backend.created.Name != generatedSessionName("shell", nil) {
-		t.Fatalf("created name = %q, want shell name for %q", backend.created.Name, dir)
-	}
-	if backend.created.Command != fallbackShellCommand {
-		t.Fatalf("created command = %q, want fallback shell %q", backend.created.Command, fallbackShellCommand)
+	e := createdEntry(t, created.Name)
+	if e.CWD != dir || e.Command != fallbackShellCommand {
+		t.Fatalf("created %#v, want the fallback shell %q in %q", e, fallbackShellCommand, dir)
 	}
 	if _, err := os.Stat(filepath.Join(stateDir(), "launcher")); !os.IsNotExist(err) {
 		t.Fatalf("shell session should not change last-used provider, stat error = %v", err)
@@ -104,21 +92,24 @@ func TestCreateCLISessionWithoutCommandStartsShellInCurrentDirectory(t *testing.
 
 func TestCreateCLISessionRunsProviderCommandWithExtraArgs(t *testing.T) {
 	dir := t.TempDir()
-	state := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", state)
-	previous := selectedBackend
-	backend := &cliSessionTestBackend{}
-	setBackend(backend)
-	t.Cleanup(func() { setBackend(previous) })
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	if _, err := createCLISession(cliSessionRequest{Provider: "codex", Command: []string{"resume", "--last"}, Path: dir, Name: "review"}); err != nil {
 		t.Fatal(err)
 	}
-	if backend.created.Name != "review" || backend.created.CWD != dir {
-		t.Fatalf("created session = %#v, want name review in %q", backend.created, dir)
+	defer killAndWait(t, localClient, "review")
+	e := createdEntry(t, "review")
+	if e.CWD != dir {
+		t.Fatalf("created session = %#v, want name review in %q", e, dir)
 	}
-	if want := "'codex' 'resume' '--last'"; backend.created.Command != want {
-		t.Fatalf("created command = %q, want %q", backend.created.Command, want)
+	if want := "'codex' 'resume' '--last'"; e.Command != want {
+		t.Fatalf("created command = %q, want %q", e.Command, want)
 	}
 }
 
@@ -210,12 +201,16 @@ func TestRemoteLauncherListOperation(t *testing.T) {
 	}
 	t.Setenv("PATH", binDir)
 
-	response := dispatchRemoteRequest(remoteRequest{Op: "launchers"})
-	if response.Error != "" {
-		t.Fatalf("launchers returned error: %s", response.Error)
+	resp, err := newLamServer().answer(reqLaunchers, nil)
+	if err != nil {
+		t.Fatalf("launchers returned error: %v", err)
 	}
-	if want := []string{"codex", "pi"}; !reflect.DeepEqual(response.Launchers, want) {
-		t.Fatalf("remote launchers = %#v, want %#v", response.Launchers, want)
+	var got []string
+	if err := json.Unmarshal(resp, &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"codex", "pi"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("remote launchers = %#v, want %#v", got, want)
 	}
 }
 
@@ -252,20 +247,6 @@ func TestCompleteSessionDirsUsesSelectedBaseAndOnlyDirectories(t *testing.T) {
 	}
 	if want := []string{".archive/"}; !reflect.DeepEqual(matches, want) {
 		t.Fatalf("completeSessionDirs(.) = %#v, want %#v", matches, want)
-	}
-}
-
-func TestRemoteDirectoryCompletionOperation(t *testing.T) {
-	base := t.TempDir()
-	if err := os.Mkdir(filepath.Join(base, "remote-project"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	response := dispatchRemoteRequest(remoteRequest{Op: "complete-dir", Path: "remote", Base: base})
-	if response.Error != "" {
-		t.Fatalf("complete-dir returned error: %s", response.Error)
-	}
-	if want := []string{"remote-project/"}; !reflect.DeepEqual(response.Directories, want) {
-		t.Fatalf("remote directory completions = %#v, want %#v", response.Directories, want)
 	}
 }
 
@@ -323,7 +304,7 @@ func TestSessionsAreNamedAfterTheirFolderAndAgent(t *testing.T) {
 		{Name: "shell-4", CWD: "/home/u/web", Shell: true, Command: "zsh", Created: at(5)},
 		{Name: "my-review", CWD: "/home/u/api", Command: "claude", Created: at(6)},
 		{Name: "claude", CWD: "/home/u/web", Command: "claude", Named: true, Created: at(7)},
-		{Name: "build/shell", Host: "build", CWD: "/srv/api", Shell: true, Command: "bash", Created: at(1)},
+		{Name: "shell", Host: "build", CWD: "/srv/api", Shell: true, Command: "bash", Created: at(1)},
 	}
 	labelSessions(list)
 	want := []string{"api", "claude-api-2", "claude-api-1", "codex-web", "web", "my-review", "claude", "api"}
@@ -332,7 +313,7 @@ func TestSessionsAreNamedAfterTheirFolderAndAgent(t *testing.T) {
 			t.Errorf("%s: %q, want %q", s.Name, s.Label, want[i])
 		}
 	}
-	if got := displayName(sessionInfo{Name: "build/shell-2"}); got != "shell-2" {
+	if got := displayName(sessionInfo{Name: "shell-2", Host: "build"}); got != "shell-2" {
 		t.Errorf("unlabelled: %q", got)
 	}
 }

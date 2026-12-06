@@ -43,22 +43,22 @@ const (
 // currentLayout is what the main area shows: the selected session's layout,
 // or the session alone.
 func (g *guiApp) currentLayout() *paneNode {
-	if g.selected == "" {
+	if g.selected.Name == "" {
 		return nil
 	}
 	if l := g.layouts.of(g.selected); l != nil {
 		return l
 	}
-	if g.single == nil || g.single.Name != g.selected {
-		g.single = &paneNode{Name: g.selected}
+	if g.single == nil || g.single.sessionRef != g.selected {
+		g.single = &paneNode{sessionRef: g.selected}
 	}
 	return g.single
 }
 
 // placeBeside puts name next to the selected session, taking it out of any
 // layout it was in, and gives it the keyboard.
-func (g *guiApp) placeBeside(name string, dir splitDir) {
-	if g.selected == "" || name == "" || name == g.selected {
+func (g *guiApp) placeBeside(name sessionRef, dir splitDir) {
+	if g.selected.Name == "" || name.Name == "" || name == g.selected {
 		return
 	}
 	g.layouts.place(g.selected, name, dir)
@@ -68,7 +68,7 @@ func (g *guiApp) placeBeside(name string, dir splitDir) {
 }
 
 // dropFromLayouts takes a session out of the split it is in; it keeps running.
-func (g *guiApp) dropFromLayouts(names ...string) {
+func (g *guiApp) dropFromLayouts(names ...sessionRef) {
 	if g.layouts.drop(names...) {
 		g.saveLayouts()
 	}
@@ -92,26 +92,31 @@ func (g *guiApp) splitPane(dir splitDir) {
 	gen := g.gen.Load()
 	go func() {
 		cwd := s.CWD
-		if live, err := sessionProcessWorkingDirectory(s.Name); err == nil && live != "" {
-			cwd = live
-		}
-		var same []sessionInfo
-		for _, o := range others {
-			if o.Host == s.Host {
-				same = append(same, sessionInfo{Name: shortName(o.Name)})
+		c, err := g.clientFor(s.Host)
+		name := ""
+		if err == nil {
+			if st, err := c.Status(s.Name); err == nil && st.CWD != "" {
+				cwd = st.CWD
 			}
+			var same []sessionInfo
+			for _, o := range others {
+				if o.Host == s.Host {
+					same = append(same, o)
+				}
+			}
+			name, err = newShellSession(c, same, cwd)
 		}
-		name, err := newShellSession(hostPrefix(s.Host), same, cwd)
 		g.onUI(func() {
 			if err != nil {
 				g.say("Split: %v", err)
 				return
 			}
-			if g.gen.Load() != gen || g.selected != s.Name {
+			if g.gen.Load() != gen || g.selected != s.ref() {
 				return // the user moved on
 			}
-			g.pending[name] = time.Now()
-			g.placeBeside(name, dir)
+			ref := sessionRef{Host: s.Host, Name: name}
+			g.pending[ref] = time.Now()
+			g.placeBeside(ref, dir)
 			g.setFocus(focusMain)
 			g.refreshAsync()
 		})
@@ -125,17 +130,17 @@ func (g *guiApp) moveFocus(dx, dy int) {
 	if cur == nil || g.zoomed {
 		return
 	}
-	rects := map[string]image.Rectangle{}
+	rects := map[sessionRef]image.Rectangle{}
 	for _, name := range root.names() {
 		rects[name] = root.find(name).rect
 	}
-	if next := nearestPane(cur.rect, rects, dx, dy); next != "" {
+	if next := nearestPane(cur.rect, rects, dx, dy); next.Name != "" {
 		g.focusPane(next)
 	}
 }
 
 // focusPane gives the keyboard to the pane of a session in the layout shown.
-func (g *guiApp) focusPane(name string) {
+func (g *guiApp) focusPane(name sessionRef) {
 	if name != g.selected {
 		old := g.focusedView()
 		g.selectSession(name)
@@ -160,10 +165,11 @@ func (g *guiApp) focusPane(name string) {
 // anything else asks first.
 func (g *guiApp) closePane(s sessionInfo) {
 	if s.Shell && s.Activity != activityActive {
-		g.forgetPane(s.Name)
-		name := s.Name
+		g.forgetPane(s.ref())
 		go func() {
-			_ = killSession(name)
+			if c, err := g.clientFor(s.Host); err == nil {
+				_ = c.Kill(s.Name)
+			}
 			g.onUI(func() { g.refreshAsync() })
 		}()
 		return
@@ -173,7 +179,7 @@ func (g *guiApp) closePane(s sessionInfo) {
 
 // forgetPane takes a session that is going away out of its layout, giving the
 // keyboard to a pane next to it.
-func (g *guiApp) forgetPane(name string) {
+func (g *guiApp) forgetPane(name sessionRef) {
 	if g.selected == name {
 		if root := g.currentLayout(); root != nil {
 			for _, other := range root.names() {
@@ -190,7 +196,8 @@ func (g *guiApp) forgetPane(name string) {
 
 // paneFor is the attached pane of a session, attached on demand.
 func (g *guiApp) paneFor(s sessionInfo, cols, rows int) *guiPane {
-	gp := g.panes[s.Name]
+	ref := s.ref()
+	gp := g.panes[ref]
 	if gp != nil && gp.p != nil && gp.p.identity == sessionIdentity(s) {
 		p := gp.p
 		if p.done.Load() && s.Host == "" {
@@ -207,62 +214,66 @@ func (g *guiApp) paneFor(s sessionInfo, cols, rows int) *guiPane {
 				return gp
 			}
 		}
-		if !p.done.Load() || time.Since(p.started) < paneRestartHold || (hostOfName(p.name) != "" && !currentLinkStatus().Up) {
+		if !p.done.Load() || time.Since(p.started) < paneRestartHold || !g.linkUp(s.Host) {
 			return gp
 		}
 	}
-	if t, failed := g.attachFail[s.Name]; failed && time.Since(t) < 2*time.Second {
+	if t, failed := g.attachFail[ref]; failed && time.Since(t) < 2*time.Second {
 		return nil
 	}
 	if gp != nil {
-		g.dropPane(s.Name)
+		g.dropPane(ref)
+	}
+	c, err := g.clientFor(s.Host)
+	if err != nil {
+		return g.attached(s, nil, err)
 	}
 	if s.Host != "" {
 		// Over the network the attach takes a round trip: it runs aside, and
 		// the pane fills in when it is done, so the window never waits.
-		if !g.attaching[s.Name] {
-			g.attaching[s.Name] = true
+		if !g.attaching[ref] {
+			g.attaching[ref] = true
 			go func() {
-				p, err := startEmbedded(s.Name, cols, rows, g.dirty)
+				p, err := startEmbedded(c, s.Name, cols, rows, g.dirty)
 				g.onUI(func() {
-					delete(g.attaching, s.Name)
+					delete(g.attaching, ref)
 					g.attached(s, p, err)
 				})
 			}()
 		}
 		return nil
 	}
-	p, err := startEmbedded(s.Name, cols, rows, g.dirty)
+	p, err := startEmbedded(c, s.Name, cols, rows, g.dirty)
 	return g.attached(s, p, err)
 }
 
 // attached adopts a pane just attached, or reports why it could not be.
 func (g *guiApp) attached(s sessionInfo, p *embedded, err error) *guiPane {
+	ref := s.ref()
 	if err != nil {
-		g.attachFail[s.Name] = time.Now()
+		g.attachFail[ref] = time.Now()
 		if s.Host == "" && errors.Is(err, errNoSession) {
 			g.refreshAsync() // it has just ended: nothing to say
 			return nil
 		}
-		name := s.Name
-		g.sayAction("Retry", func() { delete(g.attachFail, name) }, "Attach %s: %v", name, err)
+		g.sayAction("Retry", func() { delete(g.attachFail, ref) }, "Attach %s: %v", s.Name, err)
 		return nil
 	}
-	delete(g.attachFail, s.Name)
-	if old := g.panes[s.Name]; old != nil {
-		g.dropPane(s.Name)
+	delete(g.attachFail, ref)
+	if old := g.panes[ref]; old != nil {
+		g.dropPane(ref)
 	}
 	p.identity = sessionIdentity(s)
 	if s.Shell {
 		p.setWorkingDirectory(s.CWD)
 	}
-	gp := g.adoptPane(s.Name, p)
+	gp := g.adoptPane(ref, p)
 	gp.lastSeen = time.Now()
 	return gp
 }
 
 // adoptPane shows an attached session in a pane of its own.
-func (g *guiApp) adoptPane(name string, p *embedded) *guiPane {
+func (g *guiApp) adoptPane(name sessionRef, p *embedded) *guiPane {
 	v := newTermView(&g.th, g.fb)
 	v.onPress = func() { g.focusPane(name) }
 	v.onLink = g.openTerminalLink
@@ -273,7 +284,7 @@ func (g *guiApp) adoptPane(name string, p *embedded) *guiPane {
 	return gp
 }
 
-func (g *guiApp) dropPane(name string) {
+func (g *guiApp) dropPane(name sessionRef) {
 	gp := g.panes[name]
 	if gp == nil {
 		return
@@ -305,7 +316,7 @@ func (g *guiApp) layoutPanes(gtx layout.Context, body image.Rectangle) {
 		}
 	}
 	now := time.Now()
-	var hidden []string
+	var hidden []sessionRef
 	for name, gp := range g.panes {
 		switch {
 		case gp.seen:
@@ -317,7 +328,7 @@ func (g *guiApp) layoutPanes(gtx layout.Context, body image.Rectangle) {
 		}
 	}
 	if len(hidden) > maxHiddenPanes {
-		slices.SortFunc(hidden, func(a, b string) int { return g.panes[a].lastSeen.Compare(g.panes[b].lastSeen) })
+		slices.SortFunc(hidden, func(a, b sessionRef) int { return g.panes[a].lastSeen.Compare(g.panes[b].lastSeen) })
 		for _, name := range hidden[:len(hidden)-maxHiddenPanes] {
 			g.dropPane(name)
 		}
@@ -327,7 +338,7 @@ func (g *guiApp) layoutPanes(gtx layout.Context, body image.Rectangle) {
 func (g *guiApp) layoutNode(gtx layout.Context, n *paneNode, r image.Rectangle) {
 	n.rect = r
 	if n.leaf() {
-		g.layoutLeaf(gtx, n.Name, r, true)
+		g.layoutLeaf(gtx, n.sessionRef, r, true)
 		return
 	}
 	line := gtx.Dp(paneGap)
@@ -399,11 +410,11 @@ const paneGap = 2
 // layoutLeaf draws one pane. Among split panes it is a card with a header:
 // the session's state, name and what it is doing, and its buttons; the card
 // with the keyboard has an accent outline.
-func (g *guiApp) layoutLeaf(gtx layout.Context, name string, r image.Rectangle, multi bool) {
+func (g *guiApp) layoutLeaf(gtx layout.Context, name sessionRef, r image.Rectangle, multi bool) {
 	var s sessionInfo
 	found := false
 	for _, o := range g.allSessions() {
-		if o.Name == name {
+		if o.ref() == name {
 			s, found = o, true
 			break
 		}
@@ -469,24 +480,23 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name string, r image.Rectangle, 
 
 // pruneLayouts takes sessions that ended out of the layouts. Sessions on a
 // machine that is not connected now are kept: they come back with it.
-func (g *guiApp) pruneLayouts(live map[string]bool) {
+func (g *guiApp) pruneLayouts(live map[sessionRef]bool) {
 	for name, at := range g.pending {
 		if live[name] || time.Since(at) > 15*time.Second {
 			delete(g.pending, name)
 		}
 	}
-	_, connected := g.mb.Remote()
-	gone := func(name string) bool {
+	connected := g.remoteHost()
+	gone := func(name sessionRef) bool {
 		if live[name] {
 			return false
 		}
 		if _, ok := g.pending[name]; ok {
 			return false
 		}
-		host := hostOfName(name)
-		return host == "" || host == connected
+		return name.Host == "" || name.Host == connected
 	}
-	var drop []string
+	var drop []sessionRef
 	for _, l := range g.layouts {
 		for _, name := range l.names() {
 			if gone(name) {

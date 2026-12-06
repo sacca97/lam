@@ -17,7 +17,7 @@ import (
 // the new name at once, and refuses a name another session has.
 func TestServerRenameMovesTheSession(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
-	b := nativeBackend{}
+	b := localClient
 	oldName := fmt.Sprintf("rename-test-%d", time.Now().UnixNano())
 	newName := oldName + "-renamed"
 	if err := b.Create(oldName, t.TempDir(), "sleep 60"); err != nil {
@@ -65,7 +65,7 @@ func TestServerRenameMovesTheSession(t *testing.T) {
 	}
 }
 
-func mustList(t *testing.T, b SessionBackend) []sessionInfo {
+func mustList(t *testing.T, b *lamClient) []sessionInfo {
 	t.Helper()
 	sessions, err := b.List()
 	if err != nil {
@@ -387,7 +387,7 @@ func TestHostReportsTitleAndNotification(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	name := fmt.Sprintf("lam-signals-%d", os.Getpid())
-	b := nativeBackend{}
+	b := localClient
 	cmd := `printf '\033]0;✳ Fixing the login bug\007'; sleep 0.3; printf '\033]9;Turn complete\007'; sleep 30`
 	if err := b.Create(name, t.TempDir(), cmd); err != nil {
 		t.Fatal(err)

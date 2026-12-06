@@ -85,13 +85,13 @@ func newTestApp(t testing.TB, e *embedded) *guiApp {
 		{Name: "opencode-notes", CWD: "/tmp/notes", Command: "opencode", Activity: "quiet"},
 	}
 	now := time.Now()
-	for name, ago := range map[string]time.Duration{"claude-api": 4 * time.Minute, "codex-api": 12 * time.Minute, "claude-lam": 30 * time.Second, "shell-lam": 2 * time.Hour, "opencode-notes": 26 * time.Hour} {
+	for name, ago := range map[sessionRef]time.Duration{localRef("claude-api"): 4 * time.Minute, localRef("codex-api"): 12 * time.Minute, localRef("claude-lam"): 30 * time.Second, localRef("shell-lam"): 2 * time.Hour, localRef("opencode-notes"): 26 * time.Hour} {
 		g.statusSince[name] = now.Add(-ago)
 	}
-	g.listed, g.selected = true, "claude-lam"
+	g.listed, g.selected = true, localRef("claude-lam")
 	e.name = "claude-lam"
 	e.identity = sessionIdentity(g.sessions[2])
-	g.adoptPane("claude-lam", e)
+	g.adoptPane(localRef("claude-lam"), e)
 	return g
 }
 
@@ -241,13 +241,13 @@ func TestBoxGlyphsCoverTheirCell(t *testing.T) {
 // types into it, and resizes it.
 func TestGUIAttachLive(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
-	b := nativeBackend{}
+	b := localClient
 	if err := b.Create("gui-cat", t.TempDir(), "cat"); err != nil {
 		t.Fatal(err)
 	}
 	defer killAndWait(t, b, "gui-cat")
 	dirty := newDirtyFlag()
-	p, err := startEmbedded("gui-cat", 60, 20, dirty)
+	p, err := startEmbedded(localClient, "gui-cat", 60, 20, dirty)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func (d *guiDriver) frame() {
 func TestGUITypingReachesTheSession(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	b := nativeBackend{}
+	b := localClient
 	if err := b.Create("gui-cat", t.TempDir(), "cat"); err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestGUITypingReachesTheSession(t *testing.T) {
 	g.settings = defaultSettings()
 	g.settings.GUIFontSize = defaultGUIFontSize
 	g.applySessions(listSessionsWithError())
-	g.selected = "gui-cat"
+	g.selected = localRef("gui-cat")
 	g.windowFocused = true
 	d := &guiDriver{t: t, g: g}
 	defer g.shutdown()
@@ -511,7 +511,8 @@ func TestGUIConnectLogsInInAPane(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("no ssh")
 	}
-	backend := useTestBackend(t)
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	env := newSSHTestEnv(t)
 	hostKey, _ := newTestSigner(t)
 	srv := startTestSSHServer(t, hostKey, env.signer.PublicKey())
@@ -532,17 +533,13 @@ func TestGUIConnectLogsInInAPane(t *testing.T) {
 	if g.login == nil {
 		t.Fatalf("no login pane: dialog %d, %q", g.dlg.kind, g.dlg.err)
 	}
-	select {
-	case s := <-backend.created:
-		if !strings.Contains(s.Command, "BatchMode=no") || !strings.Contains(s.Command, "/ssh' ") {
-			t.Fatalf("the login pane runs %q", s.Command)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("no login session was started")
+	if e := createdEntry(t, g.login.session.Name); !strings.Contains(e.Command, "BatchMode=no") || !strings.Contains(e.Command, "/ssh' ") {
+		t.Fatalf("the login pane runs %q", e.Command)
 	}
 	if g.dlg.kind != dlgNone || g.selected != g.login.session {
 		t.Fatalf("the login pane is not in front: dialog %d, selected %q", g.dlg.kind, g.selected)
 	}
+	killAndWait(t, localClient, g.login.session.Name)
 
 	// autoConnect (lam ssh HOST) starts the same login flow once on the first frame.
 	g2 := newGUIState()
@@ -557,8 +554,9 @@ func TestGUIConnectLogsInInAPane(t *testing.T) {
 		d2.frame()
 	}
 	if g2.login == nil {
-		t.Fatalf("autoConnect: no login pane: dialog %d, %q", g2.dlg.kind, g2.dlg.err)
+		t.Fatalf("autoConnect: no login pane: dialog %d, %q, %q", g2.dlg.kind, g2.dlg.err, g2.message)
 	}
+	defer killAndWait(t, localClient, g2.login.session.Name)
 	if g2.autoConnect != "" {
 		t.Error("the connection must be started only once")
 	}
@@ -642,16 +640,16 @@ func TestGUIStartsOneShellOnAnEmptyMachine(t *testing.T) {
 	var list []sessionInfo
 	for i := 0; i < 250 && len(list) == 0; i++ {
 		time.Sleep(20 * time.Millisecond)
-		list, _ = backend().List()
+		list, _ = localClient.List()
 	}
 	if len(list) != 1 || !list[0].Shell || list[0].CWD != dir {
 		t.Fatalf("sessions = %+v", list)
 	}
-	if err := killSession(list[0].Name); err != nil {
+	if err := localClient.Kill(list[0].Name); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 250; i++ {
-		if l, _ := backend().List(); len(l) == 0 {
+		if l, _ := localClient.List(); len(l) == 0 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -660,7 +658,7 @@ func TestGUIStartsOneShellOnAnEmptyMachine(t *testing.T) {
 	g.refreshSessions()
 	g.ensureShell()
 	time.Sleep(100 * time.Millisecond)
-	if l, _ := backend().List(); len(l) != 0 {
+	if l, _ := localClient.List(); len(l) != 0 {
 		t.Fatalf("a stopped shell was replaced: %+v", l)
 	}
 }
@@ -733,7 +731,7 @@ func TestGUIUpdateIsOffered(t *testing.T) {
 func TestGUIExitClosesThePaneQuietly(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	b := nativeBackend{}
+	b := localClient
 	if err := b.Create("bye", t.TempDir(), "sh"); err != nil {
 		t.Fatal(err)
 	}
@@ -742,7 +740,7 @@ func TestGUIExitClosesThePaneQuietly(t *testing.T) {
 	g.settings = defaultSettings()
 	g.settings.GUIFontSize = defaultGUIFontSize
 	g.applySessions(listSessionsWithError())
-	g.selected = "bye"
+	g.selected = localRef("bye")
 	g.windowFocused = true
 	d := &guiDriver{t: t, g: g}
 	defer g.shutdown()
@@ -766,7 +764,7 @@ func TestGUIExitClosesThePaneQuietly(t *testing.T) {
 				gone = false
 			}
 		}
-		if gone && g.panes["bye"] == nil {
+		if gone && g.panes[localRef("bye")] == nil {
 			t.Logf("pane closed %v after exit", time.Since(start))
 			if time.Since(start) > 500*time.Millisecond {
 				t.Errorf("closing took %v", time.Since(start))
@@ -921,10 +919,13 @@ func TestPaletteGoesToASession(t *testing.T) {
 		t.Fatalf("matches = %v", m)
 	}
 	g.dialogKey(d.gtx(), key.Event{Name: key.NameReturn, State: key.Press})
-	if g.selected != "opencode-notes" {
+	if g.selected != localRef("opencode-notes") {
 		t.Fatalf("selected %q", g.selected)
 	}
 }
+
+// localRef names a session of this machine.
+func localRef(name string) sessionRef { return sessionRef{Name: name} }
 
 func (d *guiDriver) gtx() layout.Context { return layout.Context{} }
 
@@ -933,7 +934,7 @@ func (d *guiDriver) gtx() layout.Context { return layout.Context{} }
 func TestGUISplitsPanes(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	b := nativeBackend{}
+	b := localClient
 	for _, n := range []string{"gui-one", "gui-two"} {
 		if err := b.Create(n, t.TempDir(), "cat"); err != nil {
 			t.Fatal(err)
@@ -944,7 +945,7 @@ func TestGUISplitsPanes(t *testing.T) {
 	g.settings = defaultSettings()
 	g.settings.GUIFontSize = defaultGUIFontSize
 	g.applySessions(listSessionsWithError())
-	g.selected = "gui-one"
+	g.selected = localRef("gui-one")
 	g.windowFocused = true
 	d := &guiDriver{t: t, g: g}
 	defer g.shutdown()
@@ -957,10 +958,10 @@ func TestGUISplitsPanes(t *testing.T) {
 	if !found {
 		t.Fatal("the palette does not offer the other session")
 	}
-	g.placeBeside("gui-two", splitRight)
+	g.placeBeside(localRef("gui-two"), splitRight)
 	d.frame()
 	d.frame()
-	if g.panes["gui-one"] == nil || g.panes["gui-two"] == nil || g.selected != "gui-two" {
+	if g.panes[localRef("gui-one")] == nil || g.panes[localRef("gui-two")] == nil || g.selected != localRef("gui-two") {
 		t.Fatalf("panes = %v, selected %q", g.panes, g.selected)
 	}
 	if len(loadSettings().Layouts) != 1 {
@@ -968,23 +969,23 @@ func TestGUISplitsPanes(t *testing.T) {
 	}
 	// Selecting either session shows the split; Ctrl+Alt+← goes back.
 	g.moveFocus(-1, 0)
-	if g.selected != "gui-one" {
+	if g.selected != localRef("gui-one") {
 		t.Fatalf("focus went to %q", g.selected)
 	}
 	// A split starts a shell in the pane's folder, beside it.
 	g.splitPane(splitDown)
-	var shell string
-	for i := 0; i < 200 && shell == ""; i++ {
+	var shell sessionRef
+	for i := 0; i < 200 && shell.Name == ""; i++ {
 		d.frame()
 		time.Sleep(20 * time.Millisecond)
-		if g.selected != "gui-one" {
+		if g.selected != localRef("gui-one") {
 			shell = g.selected
 		}
 	}
-	if shell == "" {
+	if shell.Name == "" {
 		t.Fatal("no shell was split off")
 	}
-	defer killAndWait(t, b, shell)
+	defer killAndWait(t, b, shell.Name)
 	for i := 0; i < 200 && g.panes[shell] == nil; i++ {
 		g.refreshSessions()
 		d.frame()
@@ -993,19 +994,19 @@ func TestGUISplitsPanes(t *testing.T) {
 	if got := g.currentLayout().names(); len(got) != 3 || g.panes[shell] == nil {
 		t.Fatalf("layout = %v", got)
 	}
-	g.dropFromLayouts("gui-two")
+	g.dropFromLayouts(localRef("gui-two"))
 	if got := g.currentLayout().names(); len(got) != 2 {
 		t.Fatalf("after taking one out: %v", got)
 	}
 	d.frame()
 	// A pane no longer shown stays attached for a while, so going back is
 	// instant; one hidden for long is let go.
-	if g.panes["gui-two"] == nil {
+	if g.panes[localRef("gui-two")] == nil {
 		t.Fatal("a pane just hidden was let go")
 	}
-	g.panes["gui-two"].lastSeen = time.Now().Add(-hiddenPaneKeep - time.Second)
+	g.panes[localRef("gui-two")].lastSeen = time.Now().Add(-hiddenPaneKeep - time.Second)
 	d.frame()
-	if g.panes["gui-two"] != nil {
+	if g.panes[localRef("gui-two")] != nil {
 		t.Fatal("a pane hidden for long stayed attached")
 	}
 }
@@ -1022,11 +1023,10 @@ func TestGUISidebarListsEveryMachine(t *testing.T) {
 			t.Fatal("a second machine with no host connected")
 		}
 	}
-	g.mb.SetRemote(&fakeBackend{name: "ssh:build-box"})
-	g.remote.Store(true)
+	g.link.Store(newRemoteLink("build-box", "/nonexistent.sock", func() {}))
 	g.sessions = append(g.sessions,
-		sessionInfo{Name: "build-box/claude-api", Host: "build-box", CWD: "/home/user/src/api", Command: "claude", Activity: "active", Unread: true},
-		sessionInfo{Name: "build-box/shell-data", Host: "build-box", CWD: "/srv/data", Shell: true, Activity: "quiet"},
+		sessionInfo{Name: "claude-api", Host: "build-box", CWD: "/home/user/src/api", Command: "claude", Activity: "active", Unread: true},
+		sessionInfo{Name: "shell-data", Host: "build-box", CWD: "/srv/data", Shell: true, Activity: "quiet"},
 	)
 	g.sessions = sortedCopy(g.sessions)
 	rows := g.sidebarRowsInto(nil, g.sessions)
@@ -1114,22 +1114,21 @@ func TestForgetHost(t *testing.T) {
 func TestGUINewSessionFollowsTheSelectedMachine(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
-	g.mb.SetRemote(&fakeBackend{name: "ssh:build-box"})
-	g.remote.Store(true)
+	g.link.Store(newRemoteLink("build-box", "/nonexistent.sock", func() {}))
 	g.mu.Lock()
-	g.sessions = append(g.sessions, sessionInfo{Name: "build-box/claude", Host: "build-box", CWD: "/srv/api", Command: "claude"})
+	g.sessions = append(g.sessions, sessionInfo{Name: "claude", Host: "build-box", CWD: "/srv/api", Command: "claude"})
 	g.mu.Unlock()
-	g.selectSession("build-box/claude")
+	g.selectSession(sessionRef{Host: "build-box", Name: "claude"})
 	if g.tabHost() != "build-box" {
 		t.Fatalf("tab host = %q", g.tabHost())
 	}
-	g.selectSession(g.sessions[0].Name) // a session of this machine
+	g.selectSession(g.sessions[0].ref()) // a session of this machine
 	g.openNewSession()
 	if g.dlg.kind != dlgNewSession || g.dlg.wizard.host != "" {
 		t.Fatalf("the dialog is for host %q, want this machine", g.dlg.wizard.host)
 	}
 	g.closeDialog()
-	g.selectSession("build-box/claude")
+	g.selectSession(sessionRef{Host: "build-box", Name: "claude"})
 	g.openNewSession()
 	if g.dlg.wizard.host != "build-box" {
 		t.Fatalf("the dialog is for host %q, want build-box", g.dlg.wizard.host)
@@ -1246,12 +1245,12 @@ func TestGUISidebarStepsThroughDoneWithoutSkipping(t *testing.T) {
 		}
 		return
 	}
-	g.selectSession("a")
+	g.selectSession(localRef("a"))
 	if got := order(); len(got) != 3 || got[0] != "a" || got[1] != "b" {
 		t.Fatalf("order after reading a: %v", got)
 	}
 	g.stepSession(1)
-	if g.selected != "b" {
+	if g.selected != localRef("b") {
 		t.Fatalf("next from a went to %q, not b", g.selected)
 	}
 }

@@ -54,7 +54,10 @@ var managedSSHMu sync.Mutex
 // connection. The config lam writes includes yours and the system's, so
 // their settings come first; lam's own control socket is always used, never
 // one of yours, so lam does not stop or take over a master you started.
-func managedSSHArgs() []string {
+// Keepalives make the master give up on a dead link in about 15 seconds,
+// which ends what it forwards; and it replaces a forwarded socket left over
+// from a master that ended.
+func managedSSHArgs() ([]string, error) {
 	dir := filepath.Join(socketDir(), "ssh")
 	var b strings.Builder
 	if home, err := os.UserHomeDir(); err == nil {
@@ -69,16 +72,24 @@ func managedSSHArgs() []string {
 	managedSSHMu.Lock()
 	defer managedSSHMu.Unlock()
 	if old, err := os.ReadFile(cfg); err != nil || string(old) != b.String() {
-		if os.MkdirAll(dir, 0o700) != nil || writeFileAtomic(cfg, []byte(b.String()), 0o600) != nil {
-			return nil // plain ssh, with your config as usual
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+		if err := writeFileAtomic(cfg, []byte(b.String()), 0o600); err != nil {
+			return nil, err
 		}
 	}
+	// Without a tty ssh marks its packets as bulk traffic (DSCP CS1), which
+	// Wi-Fi puts in the background queue; this connection carries keystrokes.
 	return []string{
 		"-F", cfg,
 		"-S", filepath.Join(dir, "%C"),
 		"-o", "ControlMaster=auto",
 		"-o", "ControlPersist=" + sshControlPersist,
-	}
+		"-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
+		"-o", "IPQoS=af21",
+		"-o", "StreamLocalBindUnlink=yes",
+	}, nil
 }
 
 func fileExists(path string) bool {
@@ -117,7 +128,8 @@ func sshLoginCommand(host string) string {
 	if err != nil {
 		ssh = "ssh"
 	}
-	args := append([]string{ssh}, managedSSHArgs()...)
+	managed, _ := managedSSHArgs() // without them, plain ssh with your config
+	args := append([]string{ssh}, managed...)
 	port, dest := sshDestination(host)
 	args = append(args, port...)
 	args = append(args, "-o", "BatchMode=no", "-T", "--", dest, "true")
@@ -126,14 +138,4 @@ func sshLoginCommand(host string) string {
 		quoted[i] = shellQuote(a)
 	}
 	return "printf 'Log in to %s; lam connects when this is done.\\n\\n' " + shellQuote(host) + " && " + strings.Join(quoted, " ")
-}
-
-// errSSHNeedsLogin is a connection ssh could not make without asking
-// something: the window opens a login pane for it.
-type errSSHNeedsLogin struct {
-	host, msg string
-}
-
-func (e *errSSHNeedsLogin) Error() string {
-	return fmt.Sprintf("ssh needs you to log in to %s: %s", e.host, e.msg)
 }

@@ -67,7 +67,7 @@ func readUntil(t *testing.T, conn net.Conn, want string) {
 
 func serverPID(t *testing.T) int {
 	t.Helper()
-	hello, err := askServerHello(time.Second)
+	hello, err := localClient.hello(time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func serverPID(t *testing.T) int {
 // Every session runs in the one server, not in a process of its own.
 func TestServerHostsEverySession(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
-	b := nativeBackend{}
+	b := localClient
 	for _, name := range []string{"one", "two"} {
 		if err := b.Create(name, t.TempDir(), "sleep 60"); err != nil {
 			t.Fatal(err)
@@ -104,7 +104,7 @@ func TestServerTakeoverKeepsSessions(t *testing.T) {
 		t.Skip("no handoff on this system")
 	}
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
-	b := nativeBackend{}
+	b := localClient
 	if err := b.Create("keep", t.TempDir(), "cat"); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestServerTakeoverKeepsSessions(t *testing.T) {
 	before := findSession(t, b, "keep")
 	oldServer := serverPID(t)
 
-	stream, err := b.OpenAttachStream("keep", 80, 24)
+	stream, err := b.Attach("keep", 80, 24, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestServerTakeoverLosesNoOutput(t *testing.T) {
 		t.Skip("no handoff on this system")
 	}
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
-	b := nativeBackend{}
+	b := localClient
 	if err := b.Create("count", t.TempDir(), "i=0; while [ $i -lt 500 ]; do i=$((i+1)); echo n$i; [ $((i % 5)) = 0 ] && sleep 0.002; done; sleep 60"); err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestServerTakeoverLosesNoOutput(t *testing.T) {
 func TestServerExitsWhenIdle(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
 	t.Setenv("LAM_SERVER_IDLE", "250ms")
-	b := nativeBackend{}
+	b := localClient
 	if err := b.Create("brief", t.TempDir(), "sleep 60"); err != nil {
 		t.Fatal(err)
 	}
@@ -268,8 +268,8 @@ func TestServerKeepsSessionsWhenTakeoverFails(t *testing.T) {
 	if err := s.create(createRequest{Name: "stay", CWD: t.TempDir(), Command: "cat"}); err != nil {
 		t.Fatal(err)
 	}
-	defer killAndWait(t, nativeBackend{}, "stay")
-	stream, err := nativeBackend{}.OpenAttachStream("stay", 80, 24)
+	defer killAndWait(t, localClient, "stay")
+	stream, err := localClient.Attach("stay", 80, 24, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,20 +310,20 @@ func TestServerKeepsSessionsWhenTakeoverFails(t *testing.T) {
 	})
 	_ = writeFrame(conn, frameInput, []byte("second\r"))
 	readUntil(t, conn, "second")
-	if hist, _ := (nativeBackend{}).History("stay"); !strings.Contains(hist, "first") {
+	if hist, _ := localClient.History("stay"); !strings.Contains(hist, "first") {
 		t.Errorf("history lost after a failed takeover:\n%s", hist)
 	}
 	if err := s.create(createRequest{Name: "after", CWD: t.TempDir(), Command: "sleep 60"}); err != nil {
 		t.Errorf("no new sessions after a failed takeover: %v", err)
 	}
-	killAndWait(t, nativeBackend{}, "after")
+	killAndWait(t, localClient, "after")
 }
 
 // A watching client hears of a new session, a title change and an end,
 // without asking.
 func TestServerTellsWatchersWhatChanged(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
-	b := nativeBackend{}
+	b := localClient
 	if err := b.Create("first", t.TempDir(), "sleep 60"); err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestServerMarksClaudeUnreadWhenItFinishes(t *testing.T) {
 	name := "claude-unread-test-" + strconv.Itoa(os.Getpid())
 	status := claudeStatusPath(name)
 	defer os.Remove(status)
-	b := nativeBackend{}
+	b := localClient
 	if err := b.Create(name, t.TempDir(), "PATH="+bin+":$PATH; claude"); err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +432,7 @@ func TestServerMarksClaudeUnreadWhenItFinishes(t *testing.T) {
 // A pane attached again gets the session's scrollback, not only its screen.
 func TestAttachBringsTheScrollback(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
-	b := nativeBackend{}
+	b := localClient
 	if err := b.Create("long", t.TempDir(), "seq 1 500 | sed 's/^/row-/'; sleep 60"); err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +441,7 @@ func TestAttachBringsTheScrollback(t *testing.T) {
 		hist, _ := b.History("long")
 		return strings.Contains(hist, "row-500\n")
 	})
-	stream, err := b.OpenAttachStream("long", 80, 24)
+	stream, err := b.Attach("long", 80, 24, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,7 +470,7 @@ func TestSessionNameFollowsItsAgent(t *testing.T) {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	b := nativeBackend{}
+	b := localClient
 	if err := b.Create("shell-7", dir, "sleep 0.3; PATH="+bin+":$PATH; claude; sleep 60"); err != nil {
 		t.Fatal(err)
 	}

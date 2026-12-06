@@ -97,14 +97,20 @@ consumes all remaining arguments, so put `--name` before it.
 
 When there are no sessions, LAM opens a shell in its starting directory. In SSH mode, the shell
 and sessions run on the remote host; install `lam` there with `make install` or put it on `PATH`.
-SSH mode prefers `~/.local/bin/lam`, then checks `PATH`. Remote mode currently
-supports sessions, attach, rename, stop, and restore.
+SSH mode prefers `~/.local/bin/lam`, then checks `PATH`. Remote mode supports sessions, attach,
+rename, stop, new sessions in a folder picked on the host, and restore.
 
-Over `lam ssh`, requests and every attached session share one SSH connection (compressed, with
-flow control), so switching sessions costs a single round trip and no further logins, and
-everything is encrypted by SSH. The connection is watched and re-established when it drops. Both
-ends must run the same version of `lam`; when they differ, the window says so, and `lam update` (or
-`make install`) on the older one fixes it.
+Over `lam ssh`, lam runs `lam remote` on the host, which starts the host's lam server if it is not
+running and prints where its socket is. lam's shared ssh connection then forwards that socket to
+one on this machine (`ssh -O forward -L`, OpenSSH 6.7 or later; the host's sshd must allow stream
+forwarding, `AllowStreamLocalForwarding`, which is on by default). From there the window talks to
+the host's server exactly as to its own: every request and every attached session is a connection
+to that socket, carried and encrypted by the one SSH connection, so switching sessions costs no
+further logins. The host's server tells the window when its sessions change; when that watch is
+lost, the window shows the host as reconnecting and makes the forward again, waiting longer after
+each failed try. A failure waiting cannot cure (ssh would have to ask something, or the host key
+changed) stops the retries until you click the host. Both ends must speak the same protocol; when
+they do not, the window says which one is older, and `lam update` (or `make install`) there fixes it.
 
 ## The window
 
@@ -156,8 +162,8 @@ steadily. Set `LAM_KEEP_AWAKE=0` to turn this off.
 
 `lam update` installs the latest GitHub release for your OS and architecture; it checks the
 download against its published SHA-256 and swaps the binary in place. `lam update --check`
-only reports. When `lam ssh` finds the two ends on different releases, it says which one is
-older and offers to update it before connecting; nothing is changed without a `y`.
+only reports. When `lam ssh` finds the two ends speaking different protocols, it says which one
+is older; update that one.
 
 The window shows its version in Settings and looks for a newer release once a day (it reads
 GitHub's public release list and sends nothing about you; turn it off in Settings, or with

@@ -47,6 +47,19 @@ seconds, and a shell's bell, a failed completion, does not count). Selecting
 the session clears it, and so does the window or terminal showing it with the
 focus: a session that finishes while you watch is not Done.
 
+### Remote link (`remote.go`)
+
+`linkState` is a sum type: `*linkUp`, `*linkRetrying{Attempt, At, Err}` or
+`*linkStopped{Err}`.
+
+```
+up ──watch lost──▶ retrying ──forward made again, watch heard──▶ up
+retrying ──ssh failure waiting cannot cure──▶ stopped ──Reconnect──▶ retrying
+```
+
+ssh failures are judged once (`newSSHError`): transient, needs an answer
+(the login pane), or refused (a changed host key).
+
 ### New-session form (`session_wizard.go`)
 
 One step: the folder a shell starts in. `busy` is set while the folder is
@@ -63,16 +76,14 @@ enums: one value at a time, no flags beside them.
 | Machine | Where | States hidden in | What to know |
 |---|---|---|---|
 | Host lifecycle | `host.go` | `closing`, `exited`, `signaled`, `termClosed`, `ptyDone` | start → running → command exited → drain pty (≤1 s) → `closing` (listener closed, files removed) → pty closed → emulator freed under `mu` (`termClosed`). Nothing may touch `h.term` after `termClosed`; `signaled` only decides whether the session is offered for restore. |
-| Attached pane | `ide.go` `embedded` | `done`, `started`, `restartHeld`, `linkGen` | running → done; `paneRestartHold` stops a dying session being restarted in a loop; `linkGen` ties a remote pane to one connection. |
-| Remote link | `remote.go` `linkStatus` | `Up`, `Attempt`, `RetryAt`, `Err` | up → down (retrying, with backoff) → up; `Gen` changes with every new connection, and panes compare it. |
+| Attached pane | `pane.go` `embedded` | `done`, `started` | running → done; `paneRestartHold` stops a dying session being restarted in a loop, and a host's pane is not attached again while its link is down. |
 | Connect dialog | `gui_connect.go` | `dlg.busy`, `connID`, `askReq`, `connRes` | idle → connecting → (asking a host-key/password question → connecting) → connected or failed; `connID` cancels an attempt by changing it. |
-| Mux stream | `mux.go` | `once`, `done`, `closed` | open → closed once; `Close` sends the close frame in the background. |
 | Split start | `gui_panes.go` | `pending`, `layouts` | the shell is started off the UI goroutine → placed beside the pane (`pending` until it is listed, so it is not pruned) → attached when listed; the answer is dropped if the user moved on. |
 | Sidebar slide, toasts, dialog fade | `gui.go` | `sideAnim/sideAt/sideInit`, `toasts`, `opened` | pure animation timers, driven from the frame clock. |
 | Keep-awake helper | `keepawake.go` | `starting`, `busy` | one helper at a time. |
 | Updates | `update_check.go`, `gui` | record file, chip | checked daily → newer found → downloaded → swapped. |
 
 Why these were left alone: each is correct and covered by tests today, and
-turning them into typed states touches concurrent code (host, mux, link) where a
+turning them into typed states touches concurrent code (host, panes) where a
 refactor can break behavior without a test noticing. Convert one when you next
 have to change it, and add its allowed-moves test with it.

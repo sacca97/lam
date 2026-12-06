@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -60,16 +61,31 @@ func TestRemoteRestoreOps(t *testing.T) {
 	manifestRecord(manifestEntry{Name: "keep", CWD: "/gone", Command: "pi"})
 	manifestRecord(manifestEntry{Name: "drop", CWD: "/tmp", Command: "pi"})
 
-	got := dispatchRemoteRequest(remoteRequest{ID: 1, Op: "restorable"})
-	if len(got.Restorable) != 2 {
-		t.Fatalf("restorable = %#v", got.Restorable)
+	// What a client on another machine asks the server.
+	s := newLamServer()
+	ask := func(req request, payload any, into any) {
+		t.Helper()
+		data, _ := json.Marshal(payload)
+		resp, err := s.answer(req, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if into != nil {
+			if err := json.Unmarshal(resp, into); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	if r := dispatchRemoteRequest(remoteRequest{ID: 2, Op: "discard-restorable", Names: []string{"drop"}}); r.Error != "" {
-		t.Fatal(r.Error)
+	var entries []manifestEntry
+	ask(reqRestorable, nil, &entries)
+	if len(entries) != 2 {
+		t.Fatalf("restorable = %#v", entries)
 	}
+	ask(reqDiscardRestorable, []string{"drop"}, nil)
 	// A directory that no longer exists is reported and forgotten, and names
 	// outside the request are left alone.
-	got = dispatchRemoteRequest(remoteRequest{ID: 3, Op: "restore", Names: []string{"keep", "unknown"}})
+	var got restoreResult
+	ask(reqRestore, []string{"keep", "unknown"}, &got)
 	if got.Restored != 0 || len(got.Failures) != 1 {
 		t.Fatalf("restore = %#v", got)
 	}

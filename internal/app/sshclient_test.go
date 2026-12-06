@@ -1,12 +1,13 @@
 package app
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -39,10 +40,13 @@ type testSSHServer struct {
 	addr    string
 	hostKey ssh.Signer
 	closed  atomic.Bool
+	socket  atomic.Value // the lam server socket `lam remote` reports, a string
 }
 
-// startTestSSHServer runs an SSH server that accepts only authorized and runs
-// serveRemote in-process for every exec request.
+// startTestSSHServer runs an SSH server that accepts only authorized. It
+// answers every command as `lam remote` does, with the socket of the lam
+// server set in socket (this machine's by default), and forwards that socket
+// as sshd does (direct-streamlocal).
 func startTestSSHServer(t *testing.T, hostKey ssh.Signer, authorized ...ssh.PublicKey) *testSSHServer {
 	t.Helper()
 	cfg := &ssh.ServerConfig{
@@ -66,6 +70,7 @@ func startTestSSHServerConfig(t *testing.T, hostKey ssh.Signer, cfg *ssh.ServerC
 		t.Fatal(err)
 	}
 	srv := &testSSHServer{addr: ln.Addr().String(), hostKey: hostKey}
+	srv.socket.Store(serverSocket())
 	t.Cleanup(func() { srv.closed.Store(true); ln.Close() })
 	go func() {
 		for {
@@ -93,38 +98,61 @@ func (s *testSSHServer) serve(conn net.Conn, cfg *ssh.ServerConfig) {
 		}
 	}()
 	for newCh := range chans {
-		if newCh.ChannelType() != "session" {
+		switch newCh.ChannelType() {
+		case "session":
+			go s.session(newCh)
+		case "direct-streamlocal@openssh.com":
+			go streamLocal(newCh)
+		default:
 			_ = newCh.Reject(ssh.UnknownChannelType, "no")
-			continue
 		}
-		ch, chReqs, err := newCh.Accept()
-		if err != nil {
-			continue
-		}
-		go func() {
-			for r := range chReqs {
-				if r.Type != "exec" {
-					_ = r.Reply(false, nil)
-					continue
-				}
-				_ = r.Reply(true, nil)
-				go func() {
-					_ = serveRemote(ch, ch)
-					ch.Close()
-				}()
-			}
-		}()
 	}
 	_ = sconn.Close()
 }
 
-func useTestBackend(t *testing.T) *remoteTestBackend {
-	t.Helper()
-	previous := selectedBackend
-	backend := &remoteTestBackend{created: make(chan sessionInfo, 4)}
-	setBackend(backend)
-	t.Cleanup(func() { setBackend(previous) })
-	return backend
+// session runs a command: whatever it is, it prints what `lam remote` would.
+func (s *testSSHServer) session(newCh ssh.NewChannel) {
+	ch, reqs, err := newCh.Accept()
+	if err != nil {
+		return
+	}
+	for r := range reqs {
+		if r.Type != "exec" {
+			_ = r.Reply(false, nil)
+			continue
+		}
+		_ = r.Reply(true, nil)
+		fmt.Fprintf(ch, "lam %d %s\n", remoteProtocolVersion, s.socket.Load())
+		_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+		ch.Close()
+	}
+}
+
+// streamLocal connects a channel to the unix socket it asks for.
+func streamLocal(newCh ssh.NewChannel) {
+	var req struct {
+		Path      string
+		Reserved  string
+		Reserved2 uint32
+	}
+	if err := ssh.Unmarshal(newCh.ExtraData(), &req); err != nil {
+		_ = newCh.Reject(ssh.ConnectionFailed, err.Error())
+		return
+	}
+	conn, err := net.Dial("unix", req.Path)
+	if err != nil {
+		_ = newCh.Reject(ssh.ConnectionFailed, err.Error())
+		return
+	}
+	ch, reqs, err := newCh.Accept()
+	if err != nil {
+		conn.Close()
+		return
+	}
+	go ssh.DiscardRequests(reqs)
+	go func() { _, _ = io.Copy(ch, conn); _ = ch.CloseWrite() }()
+	_, _ = io.Copy(conn, ch)
+	_ = conn.(*net.UnixConn).CloseWrite()
 }
 
 // sshTestEnv is a temp HOME with a client key, ssh_config and known_hosts.
@@ -160,8 +188,10 @@ func newSSHTestEnv(t *testing.T) *sshTestEnv {
 
 func acceptAll(string, ssh.PublicKey) (bool, error) { return true, nil }
 
+// The phone's way to a host: the built-in client runs `lam remote` and
+// opens the server's socket over the connection.
 func TestBuiltinSSHRemoteOperations(t *testing.T) {
-	backend := useTestBackend(t)
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
 	env := newSSHTestEnv(t)
 	hostKey, _ := newTestSigner(t)
 	srv := startTestSSHServer(t, hostKey, env.signer.PublicKey())
@@ -176,28 +206,65 @@ func TestBuiltinSSHRemoteOperations(t *testing.T) {
 		}
 		return true, nil
 	}}
-	client, err := dialBuiltinRPC(host, false, opts)
+	if err := ensureServer(); err != nil { // as `lam remote` would
+		t.Fatal(err)
+	}
+	link, err := MobileConnectSSH(host, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rb := &remoteSessionBackend{name: "ssh:test", client: client}
-	if err := rb.Create("p", "/x", "claude"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case got := <-backend.created:
-		if got.Name != "p" || got.CWD != "/x" {
-			t.Fatalf("created %#v", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("create did not arrive")
-	}
-	if _, err := rb.List(); err != nil {
-		t.Fatal(err)
-	}
-	client.close()
 	if asked.Load() != 1 {
 		t.Fatalf("host asked %d times", asked.Load())
+	}
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := link.CompleteDir(filepath.Join(home, "pro"), ""); err != nil || len(got) != 1 || got[0] != filepath.Join(home, "projects")+"/" {
+		t.Fatalf("CompleteDir = %q, %v", got, err)
+	}
+	if _, err := link.Launchers(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := link.CreateSession("nonsense", ""); err == nil {
+		t.Fatal("an unknown agent was accepted")
+	}
+	if _, err := link.CreateSession("terminal", filepath.Join(home, "missing")); err == nil {
+		t.Fatal("a directory that does not exist was accepted")
+	}
+	name, err := link.CreateSession("terminal", filepath.Join(home, "projects"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, localClient, name)
+	list, err := link.Sessions()
+	if err != nil || len(list) != 1 || list[0].Name != name || list[0].CWD != filepath.Join(home, "projects") {
+		t.Fatalf("sessions = %+v, %v", list, err)
+	}
+	a, err := link.Attach(name, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if err := a.Resize(100, 30); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.WriteInput([]byte("echo over-the-phone\r")); err != nil {
+		t.Fatal(err)
+	}
+	var seen []byte
+	for !bytes.Contains(seen, []byte("over-the-phone")) {
+		out, err := a.ReadOutput()
+		if err != nil {
+			t.Fatalf("read: %v (so far %q)", err, seen)
+		}
+		seen = append(seen, out...)
+	}
+	link.Close()
+	select {
+	case <-link.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("closed link not done")
 	}
 
 	// The accepted key is in known_hosts: a second connection asks nothing.
@@ -205,15 +272,14 @@ func TestBuiltinSSHRemoteOperations(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), "ssh-ed25519") {
 		t.Fatalf("known_hosts = %q, %v", data, err)
 	}
-	client, err = dialBuiltinRPC(host, true, SSHOptions{DisableAgent: true})
+	link, err = MobileConnectSSH(host, SSHOptions{DisableAgent: true})
 	if err != nil {
 		t.Fatalf("second connect: %v", err)
 	}
-	client.close()
+	link.Close()
 }
 
 func TestBuiltinSSHUnknownHostRejected(t *testing.T) {
-	useTestBackend(t)
 	env := newSSHTestEnv(t)
 	hostKey, _ := newTestSigner(t)
 	srv := startTestSSHServer(t, hostKey, env.signer.PublicKey())
@@ -221,7 +287,7 @@ func TestBuiltinSSHUnknownHostRejected(t *testing.T) {
 		"nil callback": nil,
 		"declined":     func(string, ssh.PublicKey) (bool, error) { return false, nil },
 	} {
-		_, err := DialSSH("u@"+srv.addr, SSHOptions{DisableAgent: true, ConfirmHost: confirm})
+		_, err := dialSSH("u@"+srv.addr, SSHOptions{DisableAgent: true, ConfirmHost: confirm})
 		if err == nil {
 			t.Fatalf("%s: connected to an unknown host", name)
 		}
@@ -232,11 +298,10 @@ func TestBuiltinSSHUnknownHostRejected(t *testing.T) {
 }
 
 func TestBuiltinSSHChangedHostKeyFails(t *testing.T) {
-	useTestBackend(t)
 	env := newSSHTestEnv(t)
 	hostKey, _ := newTestSigner(t)
 	srv := startTestSSHServer(t, hostKey, env.signer.PublicKey())
-	stream, err := DialSSH("u@"+srv.addr, SSHOptions{DisableAgent: true, ConfirmHost: acceptAll})
+	stream, err := dialSSH("u@"+srv.addr, SSHOptions{DisableAgent: true, ConfirmHost: acceptAll})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +316,7 @@ func TestBuiltinSSHChangedHostKeyFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	_, err = DialSSH("u@"+srv2.addr, SSHOptions{DisableAgent: true, ConfirmHost: func(string, ssh.PublicKey) (bool, error) {
+	_, err = dialSSH("u@"+srv2.addr, SSHOptions{DisableAgent: true, ConfirmHost: func(string, ssh.PublicKey) (bool, error) {
 		called = true
 		return true, nil
 	}})
@@ -264,7 +329,6 @@ func TestBuiltinSSHChangedHostKeyFails(t *testing.T) {
 }
 
 func TestBuiltinSSHAuthWithAgent(t *testing.T) {
-	useTestBackend(t)
 	env := newSSHTestEnv(t)
 	// Remove the key file so only the agent can authenticate.
 	os.Remove(env.keyPath)
@@ -290,20 +354,19 @@ func TestBuiltinSSHAuthWithAgent(t *testing.T) {
 	}()
 	hostKey, _ := newTestSigner(t)
 	srv := startTestSSHServer(t, hostKey, agentSigner.PublicKey())
-	stream, err := DialSSH("u@"+srv.addr, SSHOptions{AgentSocket: sock, ConfirmHost: acceptAll})
+	stream, err := dialSSH("u@"+srv.addr, SSHOptions{AgentSocket: sock, ConfirmHost: acceptAll})
 	if err != nil {
 		t.Fatalf("agent auth: %v", err)
 	}
 	stream.Close()
 
 	// Without the agent there is nothing to authenticate with.
-	if _, err := DialSSH("u@"+srv.addr, SSHOptions{DisableAgent: true, ConfirmHost: acceptAll}); err == nil {
+	if _, err := dialSSH("u@"+srv.addr, SSHOptions{DisableAgent: true, ConfirmHost: acceptAll}); err == nil {
 		t.Fatal("connected with no credentials")
 	}
 }
 
 func TestBuiltinSSHAuthWithKeyFiles(t *testing.T) {
-	useTestBackend(t)
 	env := newSSHTestEnv(t)
 	hostKey, _ := newTestSigner(t)
 	srv := startTestSSHServer(t, hostKey, env.signer.PublicKey())
@@ -330,17 +393,17 @@ func TestBuiltinSSHAuthWithKeyFiles(t *testing.T) {
 	srv2 := startTestSSHServer(t, hostKey, authorized)
 	known := filepath.Join(t.TempDir(), "kh")
 	paths := SSHPaths{KnownHostsPath: known, IdentityFiles: []string{appKey}, DisableConfig: true}
-	stream, err := DialSSH("u@"+srv2.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll})
+	stream, err := dialSSH("u@"+srv2.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll})
 	if err != nil {
 		t.Fatalf("custom key: %v", err)
 	}
 	stream.Close()
 	// The home key is not tried when identities are given, so srv rejects it.
-	if _, err := DialSSH("u@"+srv.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll}); err == nil {
+	if _, err := dialSSH("u@"+srv.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll}); err == nil {
 		t.Fatal("authenticated with an unauthorized key")
 	}
 	// The default key in the temp HOME works.
-	stream, err = DialSSH("u@"+srv.addr, SSHOptions{DisableAgent: true, ConfirmHost: acceptAll})
+	stream, err = dialSSH("u@"+srv.addr, SSHOptions{DisableAgent: true, ConfirmHost: acceptAll})
 	if err != nil {
 		t.Fatalf("default key: %v", err)
 	}
@@ -348,7 +411,6 @@ func TestBuiltinSSHAuthWithKeyFiles(t *testing.T) {
 }
 
 func TestBuiltinSSHEncryptedKey(t *testing.T) {
-	useTestBackend(t)
 	env := newSSHTestEnv(t)
 	_, priv := newTestSigner(t)
 	block, err := ssh.MarshalPrivateKeyWithPassphrase(priv, "enc", []byte("secret"))
@@ -364,11 +426,11 @@ func TestBuiltinSSHEncryptedKey(t *testing.T) {
 	srv := startTestSSHServer(t, hostKey, signer.PublicKey())
 	paths := SSHPaths{IdentityFiles: []string{enc}, DisableConfig: true}
 	_ = env
-	_, err = DialSSH("u@"+srv.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll})
+	_, err = dialSSH("u@"+srv.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll})
 	if err == nil || !strings.Contains(err.Error(), "passphrase") {
 		t.Fatalf("err = %v, want a passphrase explanation", err)
 	}
-	stream, err := DialSSH("u@"+srv.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll,
+	stream, err := dialSSH("u@"+srv.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll,
 		Passphrase: func(string) ([]byte, error) { return []byte("secret"), nil }})
 	if err != nil {
 		t.Fatal(err)
@@ -464,7 +526,6 @@ func (c *blackholeConn) Read(p []byte) (int, error) {
 }
 
 func TestBuiltinSSHKeepaliveDetectsDeadLink(t *testing.T) {
-	useTestBackend(t)
 	env := newSSHTestEnv(t)
 	hostKey, _ := newTestSigner(t)
 	srv := startTestSSHServer(t, hostKey, env.signer.PublicKey())
@@ -478,16 +539,16 @@ func TestBuiltinSSHKeepaliveDetectsDeadLink(t *testing.T) {
 			return bh, err
 		},
 	}
-	client, err := dialBuiltinRPC("u@"+srv.addr, false, opts)
+	conn, err := dialSSH("u@"+srv.addr, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.close()
+	defer conn.Close()
 	bh.mu.Lock()
 	bh.dead = true
 	bh.mu.Unlock()
 	select {
-	case <-client.done:
+	case <-conn.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("dead link not detected")
 	}
@@ -512,7 +573,7 @@ func TestBuiltinSSHConnectTimeout(t *testing.T) {
 		}
 	}()
 	start := time.Now()
-	_, err = DialSSH("u@"+ln.Addr().String(), SSHOptions{DisableAgent: true, ConfirmHost: acceptAll, ConnectTimeout: 100 * time.Millisecond})
+	_, err = dialSSH("u@"+ln.Addr().String(), SSHOptions{DisableAgent: true, ConfirmHost: acceptAll, ConnectTimeout: 100 * time.Millisecond})
 	if err == nil || time.Since(start) > 5*time.Second {
 		t.Fatalf("err = %v after %v", err, time.Since(start))
 	}
@@ -525,7 +586,6 @@ func TestBuiltinSSHPasswordAuth(t *testing.T) {
 			name = "keyboard-interactive"
 		}
 		t.Run(name, func(t *testing.T) {
-			useTestBackend(t)
 			newSSHTestEnv(t)
 			cfg := &ssh.ServerConfig{}
 			if interactive {
@@ -552,7 +612,7 @@ func TestBuiltinSSHPasswordAuth(t *testing.T) {
 			paths := SSHPaths{IdentityFiles: []string{}, DisableConfig: true}
 
 			asked := 0
-			stream, err := DialSSH("u@"+srv.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll,
+			stream, err := dialSSH("u@"+srv.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll,
 				Password: func(user, host string) (string, error) {
 					asked++
 					if user != "u" || host != "127.0.0.1" {
@@ -569,7 +629,7 @@ func TestBuiltinSSHPasswordAuth(t *testing.T) {
 			}
 
 			asked = 0
-			_, err = DialSSH("u@"+srv.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll,
+			_, err = dialSSH("u@"+srv.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll,
 				Password: func(string, string) (string, error) { asked++; return "wrong", nil }})
 			if err == nil || !strings.Contains(err.Error(), "unable to authenticate") {
 				t.Fatalf("wrong password: err = %v", err)
@@ -579,7 +639,7 @@ func TestBuiltinSSHPasswordAuth(t *testing.T) {
 			}
 
 			// Without a callback there is no password login at all.
-			_, err = DialSSH("u@"+srv.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll})
+			_, err = dialSSH("u@"+srv.addr, SSHOptions{Paths: paths, DisableAgent: true, ConfirmHost: acceptAll})
 			if err == nil {
 				t.Fatal("login without credentials succeeded")
 			}
@@ -589,7 +649,6 @@ func TestBuiltinSSHPasswordAuth(t *testing.T) {
 
 // Answering a question slowly is not a timeout.
 func TestBuiltinSSHSlowAnswerIsNotATimeout(t *testing.T) {
-	useTestBackend(t)
 	env := newSSHTestEnv(t)
 	hostKey, _ := newTestSigner(t)
 	srv := startTestSSHServer(t, hostKey, env.signer.PublicKey())
@@ -598,40 +657,17 @@ func TestBuiltinSSHSlowAnswerIsNotATimeout(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 			return true, nil
 		}}
-	stream, err := DialSSH("tester@"+srv.addr, opts)
+	stream, err := dialSSH("tester@"+srv.addr, opts)
 	if err != nil {
 		t.Fatalf("a slow answer timed out: %v", err)
 	}
 	stream.Close()
 }
 
-func TestPermanentSSHFailureIsNotRetried(t *testing.T) {
-	for msg, want := range map[string]bool{
-		"ssh: handshake failed: ssh: unable to authenticate, attempted methods [none password]": true,
-		"REMOTE HOST IDENTIFICATION HAS CHANGED for x":                                          true,
-		"connect 10.0.0.1:22: i/o timeout":                                                      false,
-		"connection refused":                                                                    false,
-	} {
-		if got := permanentSSHFailure(msg); got != want {
-			t.Errorf("permanentSSHFailure(%q) = %v, want %v", msg, got, want)
-		}
-	}
-}
-
-// dialBuiltinRPC speaks lam's protocol over the built-in client, as the
-// Android app does.
-func dialBuiltinRPC(host string, _ bool, opts SSHOptions) (*muxClient, error) {
-	stream, err := DialSSH(host, opts)
-	if err != nil {
-		return nil, err
-	}
-	reader := bufio.NewReader(stream)
-	return muxHandshake(pipeRWC{Reader: reader, WriteCloser: stream}, reader, nil)
-}
-
 // Your ssh, through lam's shared connection: the first connection leaves a
-// master behind, the next ones go through it, and none waits on the master,
-// which outlives them in the background.
+// master behind, which forwards the host's server socket here; the next
+// connection goes through it, and none waits on the master, which outlives
+// them in the background.
 func TestManagedSSHSharesOneConnection(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("no ssh")
@@ -641,27 +677,35 @@ func TestManagedSSHSharesOneConnection(t *testing.T) {
 	srv := startTestSSHServer(t, hostKey, env.signer.PublicKey())
 	t.Setenv("HOME", env.home)
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	srv.socket.Store(otherServer(t))
 	host, port := splitHostPortForTest(t, srv.addr)
 	cfg := fmt.Sprintf("Host lamtest\n  HostName %s\n  Port %s\n  User tester\n  IdentityFile %s\n  IdentitiesOnly yes\n  UserKnownHostsFile %s\n  StrictHostKeyChecking accept-new\n  PasswordAuthentication no\n",
 		host, port, env.keyPath, filepath.Join(env.home, ".ssh", "known_hosts"))
 	if err := os.WriteFile(filepath.Join(env.home, ".ssh", "config"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := managedSSHArgs()
+	args, err := managedSSHArgs()
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { // the master would otherwise stay its ten minutes
 		_ = exec.Command("ssh", append(args, "-O", "exit", "lamtest")...).Run()
 	})
 	for i := range 2 {
 		start := time.Now()
-		client, err := startRemoteRPC("lamtest", true)
+		link, err := connectRemote("lamtest", func() {})
 		if err != nil {
 			t.Fatalf("connection %d: %v", i+1, err)
 		}
-		if _, err := client.call(remoteRequest{Op: "home"}); err != nil {
+		if err := link.Create("fwd", t.TempDir(), "sleep 60"); err != nil {
 			t.Fatalf("connection %d does not answer: %v", i+1, err)
 		}
+		if s := findSession(t, link.lamClient, "fwd"); s.Host != "lamtest" {
+			t.Fatalf("listed %+v", s)
+		}
+		killAndWait(t, link.lamClient, "fwd")
 		done := make(chan struct{})
-		go func() { client.close(); close(done) }()
+		go func() { link.Close(); close(done) }()
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):

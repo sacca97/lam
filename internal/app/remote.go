@@ -1,78 +1,64 @@
 package app
 
+// Another machine's sessions. Its lam server is reached as this machine's
+// is, on a unix socket: ssh forwards the host's server socket to one here,
+// over lam's shared connection to the host (ssh_managed.go). Every request
+// and every attached pane is a new connection to that socket.
+
 import (
-	"bufio"
-	"encoding/json"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
-	"unicode"
 )
 
-const remoteProtocolVersion = 3
+// remoteProtocolVersion is what the two ends must agree on: the server
+// protocol in native.go and the line `lam remote` prints.
+const remoteProtocolVersion = 4
 
-// readRemoteLine reads one newline-terminated line of at most limit bytes.
-func readRemoteLine(reader *bufio.Reader, limit int) ([]byte, error) {
-	var line []byte
-	for {
-		fragment, err := reader.ReadSlice('\n')
-		if len(line)+len(fragment) > limit {
-			return nil, fmt.Errorf("remote request exceeds %d bytes", limit)
-		}
-		line = append(line, fragment...)
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
-		}
-		return line, err
+// remoteCmd is `lam remote`, which a connecting lam runs on the host with
+// ssh: it makes sure the server runs and says where its socket is.
+func remoteCmd(w io.Writer) error {
+	// ssh runs this without a login shell, so the provider CLIs the profile
+	// puts on PATH would not be found by a server started from here.
+	useLoginShellPATH()
+	if err := ensureServer(); err != nil {
+		return err
 	}
+	_, err := fmt.Fprintf(w, "lam %d %s\n", remoteProtocolVersion, serverSocket())
+	return err
 }
 
-type remoteRequest struct {
-	ID      uint64   `json:"id"`
-	Op      string   `json:"op"`
-	Name    string   `json:"name,omitempty"`
-	NewName string   `json:"newName,omitempty"`
-	CWD     string   `json:"cwd,omitempty"`
-	Command string   `json:"command,omitempty"`
-	Text    string   `json:"text,omitempty"`
-	Path    string   `json:"path,omitempty"`
-	Base    string   `json:"base,omitempty"`
-	Names   []string `json:"names,omitempty"`
+// parseRemoteLine reads what `lam remote` printed: the protocol and the
+// server socket. A lam from before the socket was forwarded prints nothing.
+func parseRemoteLine(out string) (string, error) {
+	fields := strings.SplitN(strings.TrimSpace(out), " ", 3)
+	if len(fields) != 3 || fields[0] != "lam" {
+		return "", &protocolMismatchError{remote: 0}
+	}
+	if v, _ := strconv.Atoi(fields[1]); v != remoteProtocolVersion {
+		return "", &protocolMismatchError{remote: v}
+	}
+	return fields[2], nil
 }
 
-type remoteResponse struct {
-	ID          uint64          `json:"id"`
-	Error       string          `json:"error,omitempty"`
-	Protocol    int             `json:"protocol,omitempty"`
-	Version     string          `json:"version,omitempty"` // the build, from ping
-	Sessions    []sessionInfo   `json:"sessions,omitempty"`
-	Directory   string          `json:"directory,omitempty"`
-	Directories []string        `json:"directories,omitempty"`
-	Launchers   []string        `json:"launchers,omitempty"`
-	History     string          `json:"history,omitempty"`
-	Busy        bool            `json:"busy,omitempty"`
-	Clients     int             `json:"clients,omitempty"`
-	Restorable  []manifestEntry `json:"restorable,omitempty"`
-	Restored    int             `json:"restored,omitempty"`
-	Failures    []string        `json:"failures,omitempty"`
-}
+// protocolMismatchError means the two ends cannot talk at all.
+type protocolMismatchError struct{ remote int }
 
-type remoteRPCResult struct {
-	response remoteResponse
-	err      error
-}
-
-// pipeRWC joins the two ends of an ssh process's stdio into one connection.
-type pipeRWC struct {
-	io.Reader
-	io.WriteCloser
+func (e *protocolMismatchError) Error() string {
+	if e.remote < remoteProtocolVersion {
+		return fmt.Sprintf("the remote lam (protocol %d) is older than this one (%d): update lam on the remote host with `lam update`", e.remote, remoteProtocolVersion)
+	}
+	return fmt.Sprintf("the remote lam (protocol %d) is newer than this one (%d): run `lam update` here", e.remote, remoteProtocolVersion)
 }
 
 // validateSSHHost rejects what ssh would read as an option or several words.
@@ -83,80 +69,53 @@ func validateSSHHost(host string) error {
 	return nil
 }
 
-// startRemoteRPC connects to host's lam with your ssh.
-func startRemoteRPC(host string, unattended bool) (*muxClient, error) {
-	if err := validateSSHHost(host); err != nil {
-		return nil, err
+func remoteToolCommand(args ...string) string {
+	quotedArgs := make([]string, len(args))
+	for i, arg := range args {
+		quotedArgs[i] = shellQuote(arg)
 	}
-	cmd, tail, err := newSSHCommand(unattended, host, remoteToolCommand("remote"))
-	if err != nil {
-		return nil, err
-	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("open SSH input: %w", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		stdin.Close()
-		return nil, fmt.Errorf("open SSH output: %w", err)
-	}
-	if err := cmd.Start(); err != nil {
-		stdin.Close()
-		return nil, fmt.Errorf("start SSH: %w", err)
-	}
-	reader := bufio.NewReader(stdout)
-	client, err := muxHandshake(pipeRWC{Reader: reader, WriteCloser: stdin}, reader, func() {
-		// The host exits when its input closes; give it a moment, then stop ssh.
-		exited := make(chan struct{})
-		go func() { _ = cmd.Wait(); close(exited) }()
-		select {
-		case <-exited:
-		case <-time.After(3 * time.Second):
-			if cmd.Process != nil {
-				_ = cmd.Process.Kill()
-			}
-			<-exited
-		}
-	})
-	if err != nil {
-		return nil, fmt.Errorf("%w%s", err, tail.suffix())
-	}
-	return client, nil
+	command := strings.Join(quotedArgs, " ")
+	return "if [ -x \"$HOME/.local/bin/lam\" ]; then " +
+		"exec \"$HOME/.local/bin/lam\" " + command +
+		"; elif command -v lam >/dev/null 2>&1; then " +
+		"exec lam " + command +
+		"; else printf '%s\\n' 'LAM is not installed on this SSH host. Install it there with make install or add its binary to PATH.' >&2; exit 127; fi"
 }
 
-// sshArgs is the ssh command line for running a command on host. Keepalives
-// make ssh itself give up on a dead link in about 15 seconds. An unattended
-// connection (a reconnect while the interface is drawing) must never wait for
-// a password or a host-key question, so it fails instead.
-func sshArgs(unattended bool, host, command string) []string {
-	// Without a tty ssh marks its packets as bulk traffic (DSCP CS1), which
-	// Wi-Fi puts in the background queue; this connection carries keystrokes.
-	args := append(managedSSHArgs(), "-T", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "IPQoS=af21")
-	if unattended {
-		args = append(args, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10")
-	}
+// sshArgs is the ssh command line for running a command on host, on lam's
+// shared connection. It never waits for a password or a host-key question:
+// what ssh would have to ask is asked in a login pane (sshLoginCommand).
+func sshArgs(managed []string, host, command string) []string {
+	args := slices.Concat(managed, []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"})
 	port, dest := sshDestination(host)
 	args = append(args, port...)
 	return append(args, "--", dest, command)
 }
 
-// newSSHCommand prepares ssh to run command on host. An attended command shows
-// ssh's messages; an unattended one keeps them in the returned tail so a failure
-// can say why.
-func newSSHCommand(unattended bool, host, command string) (*exec.Cmd, *stderrTail, error) {
+// sshForwardArgs has the shared connection to host forward the socket remote
+// there to local here. A forward it has already is not an error.
+func sshForwardArgs(managed []string, cmd, host, local, remote string) []string {
+	args := slices.Concat(managed, []string{"-O", cmd, "-L", local + ":" + remote})
+	port, dest := sshDestination(host)
+	args = append(args, port...)
+	return append(args, "--", dest)
+}
+
+// runSSH runs ssh and returns what it printed; a failure says why, as ssh
+// put it.
+func runSSH(host string, args []string) (string, error) {
 	ssh, err := sshBinary()
 	if err != nil {
-		return nil, nil, err
+		return "", err
 	}
-	cmd := exec.Command(ssh, sshArgs(unattended, host, command)...)
+	cmd := exec.Command(ssh, args...)
 	tail := &stderrTail{}
-	if unattended {
-		cmd.Stderr = tail
-	} else {
-		cmd.Stderr = os.Stderr
+	cmd.Stderr = tail
+	out, err := cmd.Output()
+	if err != nil {
+		return "", newSSHError(host, err.Error()+tail.suffix())
 	}
-	return cmd, tail, nil
+	return string(out), nil
 }
 
 // stderrTail keeps the end of what ssh printed, to explain why it failed.
@@ -184,786 +143,320 @@ func (t *stderrTail) suffix() string {
 	return ""
 }
 
-// muxHandshake agrees on the protocol with the host and switches the
-// connection to frames. A host running an older lam is refused with a message
-// saying so; there is no slower fallback.
-func muxHandshake(rw io.ReadWriteCloser, reader *bufio.Reader, cleanup func()) (*muxClient, error) {
-	var cleanupOnce sync.Once
-	teardown := func() {
-		_ = rw.Close()
-		if cleanup != nil {
-			cleanupOnce.Do(cleanup)
-		}
-	}
-	type outcome struct {
-		client *muxClient
-		err    error
-	}
-	result := make(chan outcome)
-	done := make(chan struct{})
-	send := func(o outcome) {
-		select {
-		case result <- o:
-		case <-done:
-			if o.client != nil {
-				o.client.close()
-			}
-		}
-	}
-	go func() {
-		// Both requests go out at once: the host answers them in order, so the
-		// handshake costs one round trip instead of two.
-		var batch []byte
-		for _, request := range []remoteRequest{{ID: 1, Op: "ping"}, {ID: 2, Op: "mux"}} {
-			data, _ := json.Marshal(request)
-			batch = append(append(batch, data...), '\n')
-		}
-		if err := writeAll(rw, batch); err != nil {
-			send(outcome{err: err})
-			return
-		}
-		answer := func(request remoteRequest) (remoteResponse, error) {
-			line, err := readRemoteLine(reader, maxFramePayload)
-			if err != nil {
-				return remoteResponse{}, fmt.Errorf("the remote lam closed the connection: %w", err)
-			}
-			var response remoteResponse
-			if err := json.Unmarshal(line, &response); err != nil {
-				return remoteResponse{}, fmt.Errorf("unexpected reply from the remote lam: %w", err)
-			}
-			if response.Error != "" {
-				return remoteResponse{}, fmt.Errorf("remote %s: %s", request.Op, response.Error)
-			}
-			return response, nil
-		}
-		response, err := answer(remoteRequest{Op: "ping"})
-		if err == nil && response.Protocol != remoteProtocolVersion {
-			err = &protocolMismatchError{remote: response.Protocol, remoteVersion: response.Version}
-		}
-		if err == nil {
-			_, err = answer(remoteRequest{Op: "mux"})
-		}
-		if err != nil {
-			send(outcome{err: err})
-			return
-		}
-		client := newMuxClient(rw, reader, func() {
-			if cleanup != nil {
-				cleanupOnce.Do(cleanup)
-			}
-		})
-		client.version = response.Version
-		send(outcome{client: client})
-	}()
-	select {
-	case got := <-result:
-		if got.err != nil {
-			teardown()
-			return nil, got.err
-		}
-		return got.client, nil
-	case <-time.After(muxHandshakeWait):
-		close(done)
-		teardown()
-		return nil, errors.New("timed out waiting for the remote lam to answer: is it installed and up to date?")
-	}
+// sshFailure is what kind of failure an ssh connection had.
+type sshFailure uint8
+
+const (
+	sshTransient   sshFailure = iota // the network or the host: trying again may work
+	sshNeedsAnswer                   // ssh would have had to ask something: a password, a new host key
+	sshRefused                       // the host is not the one it was: trying again cannot help
+)
+
+// sshError is a failed ssh command, judged once from what ssh printed.
+type sshError struct {
+	host string
+	kind sshFailure
+	msg  string
 }
 
-// serveRemoteHandshake is the host's side of muxHandshake: it answers ping,
-// then on "mux" hands the connection to serveMux. Nothing else is accepted
-// before that.
-func serveRemoteHandshake(reader *bufio.Reader, w io.Writer, closer io.Closer) error {
-	for {
-		line, err := readRemoteLine(reader, 4096)
-		if err != nil {
-			if err == io.EOF {
-				return nil
-			}
-			return err
-		}
-		var request remoteRequest
-		if err := json.Unmarshal(line, &request); err != nil {
-			return fmt.Errorf("decode remote request: %w", err)
-		}
-		reply := func(response remoteResponse) error {
-			response.ID = request.ID
-			data, _ := json.Marshal(response)
-			return writeAll(w, append(data, '\n'))
-		}
-		switch request.Op {
-		case "ping":
-			if err := reply(remoteResponse{Protocol: remoteProtocolVersion, Version: version}); err != nil {
-				return err
-			}
-		case "mux":
-			if err := reply(remoteResponse{}); err != nil {
-				return err
-			}
-			return serveMux(w, reader, attachLocal, closer)
-		default:
-			if err := reply(remoteResponse{Error: "update lam: this host needs the multiplexed protocol"}); err != nil {
-				return err
-			}
-		}
+func newSSHError(host, msg string) *sshError {
+	kind := sshTransient
+	switch lower := strings.ToLower(msg); {
+	case strings.Contains(lower, "host identification has changed"):
+		kind = sshRefused
+	case containsAny(lower, "permission denied", "host key verification failed", "no more authentication methods",
+		"passphrase", "too many authentication failures", "signing failed"):
+		kind = sshNeedsAnswer
 	}
+	return &sshError{host: host, kind: kind, msg: msg}
 }
 
-// widenPATH is a variable so a test can see that serveRemote calls it.
-var widenPATH = useLoginShellPATH
-
-// serveRemote speaks to one client on stdio (the ssh case). A client that goes
-// silent is dropped: closing stdin cannot interrupt a blocked read, so the
-// caller is told to stop waiting instead. The process then exits and the
-// sessions, which are separate processes, keep running.
-func serveRemote(in io.Reader, out io.Writer) error {
-	// ssh runs this without a login shell, so the provider CLIs the profile puts
-	// on PATH would not be found: the launcher list would hold only the shell.
-	widenPATH()
-	dropped := &stdioDrop{in: in, out: out, done: make(chan struct{})}
-	result := make(chan error, 1)
-	go func() { result <- serveRemoteHandshake(bufio.NewReader(in), out, dropped) }()
-	select {
-	case err := <-result:
-		return err
-	case <-dropped.done:
-		return nil
-	}
-}
-
-// stdioDrop is the io.Closer given to serveMux for the stdio case.
-type stdioDrop struct {
-	in   io.Reader
-	out  io.Writer
-	once sync.Once
-	done chan struct{}
-}
-
-func (d *stdioDrop) Close() error {
-	d.once.Do(func() {
-		for _, x := range []any{d.in, d.out} {
-			if closer, ok := x.(io.Closer); ok {
-				_ = closer.Close()
-			}
-		}
-		close(d.done)
-	})
-	return nil
-}
-
-// streamAttacher is implemented by backends that attach sessions over their
-// connection instead of running a process.
-type streamAttacher interface {
-	OpenAttachStream(name string, cols, rows int) (io.ReadWriteCloser, error)
-}
-
-// attachLocal opens the stream of a session of this machine, for a remote
-// client.
-func attachLocal(name string, cols, rows int) (io.ReadWriteCloser, error) {
-	a, ok := backend().(streamAttacher)
-	if !ok {
-		return nil, fmt.Errorf("the %s backend cannot attach sessions", backend().Name())
-	}
-	return a.OpenAttachStream(name, cols, rows)
-}
-
-func (b *remoteSessionBackend) OpenAttachStream(name string, cols, rows int) (io.ReadWriteCloser, error) {
-	return b.cur().OpenStream(name, cols, rows)
-}
-
-// newSSHSessionBackendKeysFirst connects the way people expect: with your
-// ssh, asking nothing, on lam's shared connection (ssh_managed.go). When ssh
-// would have to ask (a password, a passphrase, a host it does not know yet)
-// it returns errSSHNeedsLogin, and the window opens a pane where you log in
-// with ssh itself; the connection after that goes through the login.
-func newSSHSessionBackendKeysFirst(host string) (*sshSessionBackend, error) {
-	client, err := startRemoteRPC(host, true) // BatchMode: never asks
-	if err == nil {
-		b := &sshSessionBackend{host: host, remoteSessionBackend: remoteSessionBackend{name: "ssh:" + host, client: client}}
-		b.supervise(func() (*muxClient, error) { return startRemoteRPC(host, true) })
-		return b, nil
-	}
-	if sshNeedsAnAnswer(err) {
-		return nil, &errSSHNeedsLogin{host: host, msg: err.Error()}
-	}
-	return nil, err
-}
-
-// sshNeedsAnAnswer is whether ssh, run with BatchMode, failed only because it
-// would have had to ask something.
-func sshNeedsAnAnswer(err error) bool {
-	for _, s := range []string{"Permission denied", "Host key verification failed", "No more authentication methods", "passphrase", "Too many authentication failures", "signing failed"} {
-		if strings.Contains(err.Error(), s) {
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
 			return true
 		}
 	}
 	return false
 }
 
-func remoteToolCommand(args ...string) string {
-	quotedArgs := make([]string, len(args))
-	for i, arg := range args {
-		quotedArgs[i] = shellQuote(arg)
+func (e *sshError) Error() string {
+	switch e.kind {
+	case sshNeedsAnswer:
+		return fmt.Sprintf("ssh needs you to log in to %s: %s", e.host, e.msg)
+	case sshTransient, sshRefused:
 	}
-	command := strings.Join(quotedArgs, " ")
-	return "if [ -x \"$HOME/.local/bin/lam\" ]; then " +
-		"exec \"$HOME/.local/bin/lam\" " + command +
-		"; elif command -v lam >/dev/null 2>&1; then " +
-		"exec lam " + command +
-		"; else printf '%s\\n' 'LAM is not installed on this SSH host. Install it there with make install or add its binary to PATH.' >&2; exit 127; fi"
+	return e.msg
 }
 
-type sshSessionBackend struct {
-	host string
-	remoteSessionBackend
+// sshNeedsLogin is whether err is ssh failing only because it would have had
+// to ask something.
+func sshNeedsLogin(err error) bool {
+	var se *sshError
+	return errors.As(err, &se) && se.kind == sshNeedsAnswer
 }
 
-type remoteSessionBackend struct {
-	name string
-
-	// The connection can be replaced: when it is lost, supervise dials a new one
-	// and the sessions on the remote host, which never stopped, are attached
-	// again. linkMu guards what follows up to dirs.
-	linkMu   sync.Mutex
-	client   *muxClient
-	gen      int // counts connections, so a pane can tell its own is gone
-	attempt  int // reconnect attempts since the link dropped; 0 while up
-	retryAt  time.Time
-	lastErr  string
-	stopping chan struct{}
-	stopOnce sync.Once
-	wake     chan struct{} // ends the wait before the next attempt
-
-	// watchPID is the remote server whose changes arrive (Watch), 0 while
-	// none do; watchOnce starts the watch once.
-	watchPID  atomic.Int64
-	watchOnce sync.Once
-
-	// dirs caches the remote home and working directory. They cannot change
-	// during a connection and are read while drawing, once per session row,
-	// so asking the remote host each time costs a network round trip per row
-	// per frame.
-	dirMu         sync.Mutex
-	dirs          map[string]cachedRemoteDir
-	dirRefreshing map[string]bool
+// permanentLinkFailure is a failure that waiting will not cure.
+func permanentLinkFailure(err error) bool {
+	var se *sshError
+	var mismatch *protocolMismatchError
+	return errors.As(err, &mismatch) || errors.As(err, &se) && se.kind != sshTransient
 }
 
-// linkStatus describes the connection for the interface.
-type linkStatus struct {
-	Up      bool
-	Gen     int // changes every time the connection is replaced
+// linkState is how the connection to a host is doing: linkUp, linkRetrying
+// or linkStopped.
+type linkState interface{ isLinkState() }
+
+type linkUp struct{}
+
+// linkRetrying is a connection lost and being made again: the next attempt
+// is at At.
+type linkRetrying struct {
 	Attempt int
-	RetryAt time.Time
+	At      time.Time
 	Err     string
 }
 
-// linkMonitor is implemented by backends whose connection can drop and return.
-type linkMonitor interface {
-	LinkStatus() linkStatus
-}
+// linkStopped is a connection that failed in a way waiting cannot cure:
+// nothing is tried until someone asks (Reconnect).
+type linkStopped struct{ Err string }
 
-// permanentSSHFailure is an error that waiting will not cure.
-func permanentSSHFailure(msg string) bool {
-	msg = strings.ToLower(msg)
-	for _, s := range []string{"unable to authenticate", "host identification has changed", "was not accepted",
-		"not in known_hosts", "no remembered password", "no password given", "no passphrase given", "no ssh credentials", "not supported by lam"} {
-		if strings.Contains(msg, s) {
-			return true
+func (*linkUp) isLinkState()       {}
+func (*linkRetrying) isLinkState() {}
+func (*linkStopped) isLinkState()  {}
+
+// linkNote describes a host's link for its row in the sidebar, "" while it
+// is up.
+func linkNote(st linkState) string {
+	switch st := st.(type) {
+	case *linkRetrying:
+		wait := time.Until(st.At).Round(time.Second)
+		if wait > 0 {
+			return fmt.Sprintf("Reconnecting in %s (attempt %d) · %s", wait, st.Attempt, st.Err)
 		}
+		return fmt.Sprintf("Reconnecting (attempt %d) · %s", st.Attempt, st.Err)
+	case *linkStopped:
+		return "Disconnected · click to reconnect · " + st.Err
+	case *linkUp:
 	}
-	return false
+	return ""
 }
 
-func (b *remoteSessionBackend) cur() *muxClient {
-	b.linkMu.Lock()
-	defer b.linkMu.Unlock()
-	return b.client
+// remoteLink keeps a host's server reachable at a socket on this machine.
+type remoteLink struct {
+	*lamClient
+	local   string // the forwarded socket here
+	home    string // the host's home folder
+	changed func() // the host's sessions changed, or may have
+
+	mu    sync.Mutex
+	state linkState
+	wake  chan struct{} // ends the wait before the next attempt
+	stop  chan struct{}
+	once  sync.Once
 }
 
-func (b *remoteSessionBackend) LinkStatus() linkStatus {
-	b.linkMu.Lock()
-	defer b.linkMu.Unlock()
-	// The supervisor learns of a drop a moment after the client does; until
-	// it has, the link is already not up.
-	dead := false
-	if b.client != nil {
-		select {
-		case <-b.client.done:
-			dead = true
-		default:
-		}
-	}
-	return linkStatus{Up: b.attempt == 0 && !dead, Gen: b.gen, Attempt: b.attempt, RetryAt: b.retryAt, Err: b.lastErr}
+// forwardedSocket is where a host's server socket is forwarded to: short, as
+// socket paths must be.
+func forwardedSocket(host string) string {
+	return filepath.Join(socketDir(), "ssh", fmt.Sprintf("fwd-%x", sha256.Sum256([]byte(host)))[:20]+".sock")
 }
 
-// Reconnect skips the wait before the next attempt.
-func (b *remoteSessionBackend) Reconnect() {
-	select {
-	case b.wake <- struct{}{}:
-	default:
+// connectRemote connects to host with your ssh, asking nothing. When ssh
+// would have to ask (a password, a passphrase, a host it does not know yet)
+// the error says so (sshNeedsLogin), and the window opens a pane where you
+// log in with ssh itself; the connection after that goes through the login.
+// changed is called whenever the host's sessions change.
+func connectRemote(host string, changed func()) (*remoteLink, error) {
+	if err := validateSSHHost(host); err != nil {
+		return nil, err
 	}
+	l := newRemoteLink(host, forwardedSocket(host), changed)
+	if err := l.forwardAfresh(); err != nil {
+		return nil, err
+	}
+	go l.supervise()
+	return l, nil
+}
+
+func newRemoteLink(host, local string, changed func()) *remoteLink {
+	l := &remoteLink{local: local, changed: changed, state: &linkUp{}, wake: make(chan struct{}, 1), stop: make(chan struct{})}
+	l.lamClient = &lamClient{host: host, dial: func(timeout time.Duration) (net.Conn, error) {
+		return net.DialTimeout("unix", l.local, timeout)
+	}}
+	return l
+}
+
+// forward makes the host's server answer at l.local again: a forward made
+// before that still works is kept (the host's server was only taken over by
+// a newer one, say).
+func (l *remoteLink) forward() error {
+	if l.helloed() == nil {
+		return nil
+	}
+	return l.forwardAfresh()
+}
+
+// forwardAfresh has lam on the host make sure its server runs and say where
+// its socket is, checking the two ends speak one protocol, and the shared
+// connection forward that socket here.
+func (l *remoteLink) forwardAfresh() error {
+	managed, err := managedSSHArgs()
+	if err != nil {
+		return err
+	}
+	out, err := runSSH(l.host, sshArgs(managed, l.host, remoteToolCommand("remote")))
+	if err != nil {
+		return err
+	}
+	remote, err := parseRemoteLine(out)
+	if err != nil {
+		return err
+	}
+	if conn, err := net.Dial("unix", l.local); err == nil {
+		conn.Close()
+	} else {
+		os.Remove(l.local) // left by a connection that ended: ssh cannot listen on it
+	}
+	if _, err := runSSH(l.host, sshForwardArgs(managed, "forward", l.host, l.local, remote)); err != nil {
+		return err
+	}
+	if err := l.helloed(); err != nil {
+		// Start afresh next time rather than keep a forward that leads nowhere.
+		_, _ = runSSH(l.host, sshForwardArgs(managed, "cancel", l.host, l.local, remote))
+		return fmt.Errorf("the lam server on %s does not answer: %w", l.host, err)
+	}
+	return nil
+}
+
+// helloed asks the host's server who it is, and keeps its home folder.
+func (l *remoteLink) helloed() error {
+	hello, err := l.hello(5 * time.Second)
+	if err == nil {
+		l.mu.Lock()
+		l.home = hello.Home
+		l.mu.Unlock()
+	}
+	return err
 }
 
 // remoteRetryDelays is the wait after each failed attempt; the last repeats.
 var remoteRetryDelays = []time.Duration{0, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second}
 
-// supervise watches the connection and replaces it when it is lost. dial makes
-// a new one without asking the user anything.
-func (b *remoteSessionBackend) supervise(dial func() (*muxClient, error)) {
-	b.wake = make(chan struct{}, 1)
-	b.linkMu.Lock()
-	if b.stopping == nil {
-		b.stopping = make(chan struct{})
-	}
-	stopping := b.stopping
-	b.linkMu.Unlock()
-	delays := remoteRetryDelays
-	go func() {
-		for {
-			current := b.cur()
-			select {
-			case <-current.done:
-			case <-stopping:
-				return
+// supervise watches the host's server, telling of each change, and connects
+// again when the watch is lost: the sessions there never stopped.
+func (l *remoteLink) supervise() {
+	for {
+		heard := false
+		lost := l.watch(l.stop, func(int) {
+			if !heard {
+				heard = true
+				l.setState(&linkUp{})
 			}
-			select { // Close ends the connection too, and must not start another
-			case <-stopping:
-				return
-			default:
+			l.changed()
+		})
+		if l.stopped() {
+			return
+		}
+		l.changed() // read the list again
+		first := 1
+		if !heard {
+			first = 2 // the server answered but would not be watched: not at once again
+		}
+		if !l.reconnect(first, lost) {
+			return
+		}
+	}
+}
+
+// reconnect forwards the socket again, waiting longer after each failed
+// attempt. It reports false when the link is closed meanwhile.
+func (l *remoteLink) reconnect(first int, lost error) bool {
+	for attempt := first; ; attempt++ {
+		delay := remoteRetryDelays[min(attempt-1, len(remoteRetryDelays)-1)]
+		l.setState(&linkRetrying{Attempt: attempt, At: time.Now().Add(delay), Err: lost.Error()})
+		if !l.pause(time.After(delay)) {
+			return false
+		}
+		lost = l.forward()
+		if lost == nil {
+			return true
+		}
+		if permanentLinkFailure(lost) {
+			// Retrying cannot help and may lock the account: wait for the
+			// person instead.
+			l.setState(&linkStopped{Err: lost.Error()})
+			if !l.pause(nil) {
+				return false
 			}
-			lost := current.cause()
-			for attempt := 1; ; attempt++ {
-				delay := delays[min(attempt-1, len(delays)-1)]
-				b.linkMu.Lock()
-				b.attempt, b.retryAt, b.lastErr = attempt, time.Now().Add(delay), lost
-				b.linkMu.Unlock()
-				if delay > 0 {
-					timer := time.NewTimer(delay)
-					select {
-					case <-timer.C:
-					case <-b.wake:
-						timer.Stop()
-					case <-stopping:
-						timer.Stop()
-						return
-					}
-				}
-				next, err := dial()
-				if err == nil {
-					// Close must not slip in between the check and the swap.
-					b.linkMu.Lock()
-					select {
-					case <-stopping:
-						b.linkMu.Unlock()
-						next.close()
-						return
-					default:
-					}
-					b.client = next
-					b.gen++
-					b.attempt, b.lastErr = 0, ""
-					b.linkMu.Unlock()
-					b.dirMu.Lock()
-					for op, c := range b.dirs {
-						if c.err != nil {
-							delete(b.dirs, op)
-						}
-					}
-					b.dirMu.Unlock()
-					break
-				}
-				select {
-				case <-stopping:
-					return
-				default:
-				}
-				lost = err.Error()
-				if permanentSSHFailure(lost) {
-					// Retrying cannot help and may lock the account: wait
-					// for the person (Reconnect) instead.
-					b.linkMu.Lock()
-					b.lastErr, b.retryAt = lost+" (not retrying; reconnect to try again)", time.Time{}
-					b.linkMu.Unlock()
-					select {
-					case <-b.wake:
-					case <-stopping:
-						return
-					}
-				}
-			}
+			attempt = first - 1
 		}
-	}()
-}
-
-type cachedRemoteDir struct {
-	value string
-	err   error
-	at    time.Time
-}
-
-// remoteDirErrorTTL is how long a failed lookup is remembered, so a
-// disconnected host does not stall every frame on repeated timeouts.
-const remoteDirErrorTTL = 10 * time.Second
-
-// remoteDirTimeout bounds one directory lookup, so a dead link shows an error
-// quickly instead of waiting for the heartbeat to give up.
-const remoteDirTimeout = 5 * time.Second
-
-// cachedDirectory returns the answer to a directory request, asking the
-// remote host only the first time (or again after a failed lookup expires).
-func (b *remoteSessionBackend) cachedDirectory(op string) (string, error) {
-	b.dirMu.Lock()
-	if c, ok := b.dirs[op]; ok && (c.err == nil || time.Since(c.at) < remoteDirErrorTTL) {
-		b.dirMu.Unlock()
-		return c.value, c.err
 	}
-	b.dirMu.Unlock()
-	// The lock is not held across the request: a stalled link must not block
-	// every other lookup behind it.
-	response, err := b.callWithTimeout(remoteRequest{Op: op}, remoteDirTimeout)
-	b.dirMu.Lock()
-	defer b.dirMu.Unlock()
-	if b.dirs == nil {
-		b.dirs = make(map[string]cachedRemoteDir)
-	}
-	b.dirs[op] = cachedRemoteDir{value: response.Directory, err: err, at: time.Now()}
-	return response.Directory, err
 }
 
-// cachedDirectoryNonBlocking returns a cached directory immediately if present
-// and fresh; otherwise it triggers a single background refresh and reports false.
-func (b *remoteSessionBackend) cachedDirectoryNonBlocking(op string) (string, bool) {
-	b.dirMu.Lock()
-	if c, ok := b.dirs[op]; ok && (c.err == nil || time.Since(c.at) < remoteDirErrorTTL) {
-		b.dirMu.Unlock()
-		if c.err != nil {
-			return "", false
-		}
-		return c.value, true
-	}
-	if b.dirRefreshing[op] {
-		b.dirMu.Unlock()
-		return "", false
-	}
-	if b.dirRefreshing == nil {
-		b.dirRefreshing = make(map[string]bool)
-	}
-	b.dirRefreshing[op] = true
-	b.dirMu.Unlock()
-	go func() {
-		defer func() {
-			b.dirMu.Lock()
-			delete(b.dirRefreshing, op)
-			b.dirMu.Unlock()
-		}()
-		_, _ = b.cachedDirectory(op)
-	}()
-	return "", false
-}
-
-// CachedHomeDirectory returns the cached remote home directory without
-// blocking. If the cache is cold or expired, it refreshes in the background.
-func (b *remoteSessionBackend) CachedHomeDirectory() (string, bool) {
-	return b.cachedDirectoryNonBlocking("home")
-}
-
-func (b *remoteSessionBackend) Name() string { return b.name }
-func (b *remoteSessionBackend) Close() {
-	b.stopOnce.Do(func() {
-		b.linkMu.Lock()
-		if b.stopping == nil {
-			b.stopping = make(chan struct{})
-		}
-		close(b.stopping)
-		b.linkMu.Unlock()
-	})
-	b.cur().close()
-}
-
-func (b *remoteSessionBackend) List() ([]sessionInfo, error) {
-	response, err := b.cur().call(remoteRequest{Op: "list"})
-	return cleanRemoteSessions(response.Sessions), err
-}
-
-// cleanRemoteSessions drops sessions whose name carries control characters and
-// strips them from the rest of what a host reports, as it is drawn as text in a
-// terminal: an escape sequence in a name or a folder must not reach it.
-func cleanRemoteSessions(list []sessionInfo) []sessionInfo {
-	isCtl := func(r rune) bool { return unicode.IsControl(r) }
-	out := list[:0]
-	for _, s := range list {
-		if strings.IndexFunc(s.Name, isCtl) >= 0 {
-			continue
-		}
-		s.CWD = strings.Map(func(r rune) rune {
-			if isCtl(r) {
-				return -1
-			}
-			return r
-		}, s.CWD)
-		s.Title, s.Notice, s.Command = cleanSignalText(s.Title), cleanSignalText(s.Notice), cleanSignalText(s.Command)
-		out = append(out, s)
-	}
-	return out
-}
-
-func (b *remoteSessionBackend) Create(name, cwd, command string) error {
-	_, err := b.cur().call(remoteRequest{Op: "create", Name: name, CWD: cwd, Command: command})
-	return err
-}
-
-func (b *remoteSessionBackend) Kill(name string) error {
-	_, err := b.cur().call(remoteRequest{Op: "kill", Name: name})
-	return err
-}
-
-func (b *remoteSessionBackend) Rename(name, newName string) error {
-	_, err := b.cur().call(remoteRequest{Op: "rename", Name: name, NewName: newName})
-	return err
-}
-
-func (b *remoteSessionBackend) History(name string) (string, error) {
-	response, err := b.cur().call(remoteRequest{Op: "history", Name: name})
-	return response.History, err
-}
-
-func (b *remoteSessionBackend) Send(name, text string) error {
-	_, err := b.cur().call(remoteRequest{Op: "send", Name: name, Text: text})
-	return err
-}
-
-func (b *remoteSessionBackend) SessionWorkingDirectory(name string) (string, error) {
-	response, err := b.callWithTimeout(remoteRequest{Op: "session-cwd", Name: name}, time.Second)
-	return response.Directory, err
-}
-
-func (b *remoteSessionBackend) SessionStatus(name string) (bool, int, error) {
-	response, err := b.callWithTimeout(remoteRequest{Op: "session-status", Name: name}, time.Second)
-	return response.Busy, response.Clients, err
-}
-
-func (b *remoteSessionBackend) callWithTimeout(request remoteRequest, timeout time.Duration) (remoteResponse, error) {
-	type result struct {
-		response remoteResponse
-		err      error
-	}
-	completed := make(chan result, 1)
-	go func() {
-		response, err := b.cur().callFor(request, timeout+time.Second)
-		completed <- result{response: response, err: err}
-	}()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
+// pause waits for after (forever when nil) or Reconnect, and reports false
+// when the link is closed.
+func (l *remoteLink) pause(after <-chan time.Time) bool {
 	select {
-	case got := <-completed:
-		return got.response, got.err
-	case <-timer.C:
-		return remoteResponse{}, fmt.Errorf("remote %s timed out after %s", request.Op, timeout)
+	case <-after:
+	case <-l.wake:
+	case <-l.stop:
+		return false
 	}
+	return true
 }
 
-func (b *remoteSessionBackend) RestorableSessions() ([]manifestEntry, error) {
-	response, err := b.callWithTimeout(remoteRequest{Op: "restorable"}, 5*time.Second)
-	return response.Restorable, err
+func (l *remoteLink) setState(s linkState) {
+	l.mu.Lock()
+	l.state = s
+	l.mu.Unlock()
 }
 
-func (b *remoteSessionBackend) RestoreSessions(names []string) (int, []string, error) {
-	response, err := b.callWithTimeout(remoteRequest{Op: "restore", Names: names}, 2*time.Minute)
-	return response.Restored, response.Failures, err
+// State is how the connection is doing.
+func (l *remoteLink) State() linkState {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.state
 }
 
-func (b *remoteSessionBackend) DiscardRestorable(names []string) error {
-	_, err := b.cur().call(remoteRequest{Op: "discard-restorable", Names: names})
-	return err
-}
-
-func (b *remoteSessionBackend) ClearUnread(name string) error {
-	_, err := b.cur().call(remoteRequest{Op: "clear-unread", Name: name})
-	return err
-}
-
-func (b *remoteSessionBackend) WorkingDirectory() (string, error) { return b.cachedDirectory("cwd") }
-
-func (b *remoteSessionBackend) HomeDirectory() (string, error) { return b.cachedDirectory("home") }
-
-func (b *remoteSessionBackend) ResolveSessionDir(input, base string) (string, error) {
-	response, err := b.cur().call(remoteRequest{Op: "resolve-dir", Path: input, Base: base})
-	return response.Directory, err
-}
-
-func (b *remoteSessionBackend) CompleteSessionDir(input, base string) ([]string, error) {
-	response, err := b.cur().call(remoteRequest{Op: "complete-dir", Path: input, Base: base})
-	return response.Directories, err
-}
-
-func (b *remoteSessionBackend) AvailableLaunchers() ([]string, error) {
-	response, err := b.cur().call(remoteRequest{Op: "launchers"})
-	return response.Launchers, err
-}
-
-func dispatchRemoteRequest(request remoteRequest) remoteResponse {
-	response := remoteResponse{ID: request.ID}
-	fail := func(err error) remoteResponse {
-		response.Error = err.Error()
-		return response
-	}
-	switch request.Op {
-	case "ping":
-		response.Protocol = remoteProtocolVersion
-		response.Version = version
-	case "list":
-		sessions, err := listSessionsWithError()
-		if err != nil {
-			return fail(err)
-		}
-		response.Sessions = sessions
-	case "create":
-		if err := newSession(request.Name, request.CWD, request.Command); err != nil {
-			return fail(err)
-		}
-	case "kill":
-		if err := killSession(request.Name); err != nil {
-			return fail(err)
-		}
-	case "rename":
-		if err := renameSession(request.Name, request.NewName); err != nil {
-			return fail(err)
-		}
-	case "history":
-		history, err := backend().History(request.Name)
-		if err != nil {
-			return fail(err)
-		}
-		response.History = history
-	case "send":
-		if err := sendToSession(request.Name, request.Text); err != nil {
-			return fail(err)
-		}
-	case "clear-unread":
-		clearUnread(request.Name)
-	case "restorable":
-		response.Restorable = restorableSessions()
-	case "restore":
-		response.Restored, response.Failures = restoreNamed(request.Names)
-	case "discard-restorable":
-		manifestForget(request.Names...)
-	case "cwd":
-		cwd, err := startDirectory()
-		if err != nil {
-			return fail(err)
-		}
-		response.Directory = cwd
-	case "home":
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return fail(err)
-		}
-		response.Directory = home
-	case "resolve-dir":
-		dir, err := resolveSessionDir(request.Path, request.Base)
-		if err != nil {
-			return fail(err)
-		}
-		response.Directory = dir
-	case "complete-dir":
-		directories, err := completeSessionDirs(request.Path, request.Base)
-		if err != nil {
-			return fail(err)
-		}
-		response.Directories = directories
-	case "launchers":
-		response.Launchers = installedLaunchers()
-	case "session-cwd":
-		cwd, err := sessionProcessWorkingDirectory(request.Name)
-		if err != nil {
-			return fail(err)
-		}
-		response.Directory = cwd
-	case "session-status":
-		busy, clients, err := sessionRuntimeStatus(request.Name)
-		if err != nil {
-			return fail(err)
-		}
-		response.Busy = busy
-		response.Clients = clients
+// Reconnect skips the wait before the next attempt.
+func (l *remoteLink) Reconnect() {
+	select {
+	case l.wake <- struct{}{}:
 	default:
-		return fail(fmt.Errorf("unknown operation %q", request.Op))
 	}
-	return response
 }
 
-// protocolMismatchError means the two ends cannot talk at all.
-type protocolMismatchError struct {
-	remote        int
-	remoteVersion string
+func (l *remoteLink) stopped() bool {
+	select {
+	case <-l.stop:
+		return true
+	default:
+		return false
+	}
 }
 
-func (e *protocolMismatchError) Error() string {
-	if e.remote < remoteProtocolVersion {
-		return fmt.Sprintf("the remote lam (protocol %d) is older than this one (%d): update lam on the remote host with `lam update`", e.remote, remoteProtocolVersion)
+// Close stops watching the host. The forward stays with the shared
+// connection, which ends on its own when unused; the sessions keep running.
+func (l *remoteLink) Close() { l.once.Do(func() { close(l.stop) }) }
+
+// The host's folders, for the folder picker: the server's own folder is "/",
+// so a new session there starts at home.
+func (l *remoteLink) WorkingDirectory() (string, error) { return l.HomeDirectory() }
+
+func (l *remoteLink) HomeDirectory() (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.home == "" {
+		return "", fmt.Errorf("the home folder of %s is not known", l.host)
 	}
-	return fmt.Sprintf("the remote lam (protocol %d) is newer than this one (%d): run `lam update` here", e.remote, remoteProtocolVersion)
+	return l.home, nil
 }
 
-// Watch has the remote tell this side when its sessions change, over the
-// same connection, and calls signal each time (also when the watch is lost,
-// so the list is read again). It follows the connection across reconnects
-// until Close. A remote from before the watch refuses it, and is asked
-// again now and then; the list is then read on a timer as before.
-func (b *remoteSessionBackend) Watch(signal func()) {
-	b.watchOnce.Do(func() {
-		b.linkMu.Lock()
-		if b.stopping == nil {
-			b.stopping = make(chan struct{})
-		}
-		stopping := b.stopping
-		b.linkMu.Unlock()
-		go func() {
-			for {
-				heard, opened := false, false
-				if st, err := b.cur().OpenWatch(); err == nil {
-					opened = true
-					r := bufio.NewReader(st)
-					for {
-						line, err := r.ReadString('\n')
-						if err != nil {
-							break
-						}
-						pid, _ := strconv.ParseInt(strings.TrimSpace(line), 10, 64)
-						b.watchPID.Store(pid)
-						heard = true
-						signal()
-					}
-					st.Close()
-				}
-				if b.watchPID.Swap(0) != 0 {
-					signal()
-				}
-				wait := 2 * time.Second
-				if opened && !heard {
-					wait = 30 * time.Second // refused at once: an older remote
-				}
-				select {
-				case <-stopping:
-					return
-				case <-time.After(wait):
-				}
-			}
-		}()
-	})
+func (l *remoteLink) ResolveSessionDir(input, base string) (string, error) {
+	return l.ResolveDir(input, base)
 }
 
-// listEvery is how often the remote's sessions are still listed: rarely
-// while its server tells this side what changed, and 0 (the usual pace)
-// while it does not, or some session there is not in that server.
-func (b *remoteSessionBackend) listEvery(sessions []sessionInfo) time.Duration {
-	pid := int(b.watchPID.Load())
-	if pid == 0 {
-		return 0
-	}
-	for _, s := range sessions {
-		if s.HostPID != 0 && s.HostPID != pid {
-			return 0
-		}
-	}
-	return 30 * time.Second
+func (l *remoteLink) CompleteSessionDir(input, base string) ([]string, error) {
+	return l.CompleteDir(input, base)
 }

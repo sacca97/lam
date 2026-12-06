@@ -86,12 +86,6 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
-func clearUnread(name string) {
-	if b, ok := backend().(interface{ ClearUnread(string) error }); ok {
-		_ = b.ClearUnread(name)
-	}
-}
-
 // expandHomePath replaces a leading ~ or ~/ with the user's home directory.
 func expandHomePath(path string) (string, error) {
 	if path != "~" && !strings.HasPrefix(path, "~/") {

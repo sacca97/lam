@@ -263,28 +263,6 @@ func restoreCmd(args []string) error {
 	return nil
 }
 
-// sessionRestorer is implemented by backends that can reopen sessions that
-// ended with a reboot or crash: the local backend and remote hosts.
-type sessionRestorer interface {
-	RestorableSessions() ([]manifestEntry, error)
-	RestoreSessions(names []string) (restored int, failures []string, err error)
-	DiscardRestorable(names []string) error
-}
-
-func (nativeBackend) RestorableSessions() ([]manifestEntry, error) {
-	return restorableSessions(), nil
-}
-
-func (nativeBackend) RestoreSessions(names []string) (int, []string, error) {
-	restored, failures := restoreNamed(names)
-	return restored, failures, nil
-}
-
-func (nativeBackend) DiscardRestorable(names []string) error {
-	manifestForget(names...)
-	return nil
-}
-
 // restoreNamed restores the restorable sessions called names. The commands
 // come from this machine's manifest, never from the caller.
 func restoreNamed(names []string) (int, []string) {

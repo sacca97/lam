@@ -76,12 +76,12 @@ func isHomeDir(dir string) bool {
 // A session someone named keeps that name.
 
 // displayName is a session's name on screen: its label when labelSessions
-// gave it one, otherwise its own name without the host.
+// gave it one, otherwise its own name.
 func displayName(s sessionInfo) string {
 	if s.Label != "" {
 		return s.Label
 	}
-	return shortName(s.Name)
+	return s.Name
 }
 
 // labelSessions sets the Label of every session in list, numbering those
@@ -91,7 +91,7 @@ func labelSessions(list []sessionInfo) {
 	for i := range list {
 		base := autoName(list[i])
 		if base == "" {
-			list[i].Label = shortName(list[i].Name)
+			list[i].Label = list[i].Name
 			continue
 		}
 		list[i].Label = base
@@ -118,7 +118,7 @@ func labelSessions(list []sessionInfo) {
 // or agent-folder while an agent runs in it. It is "" for a session that
 // was named, by a rename or by a name lam would not have made up.
 func autoName(s sessionInfo) string {
-	if s.Named || s.CWD == "" || !generatedName(shortName(s.Name), s.CWD) {
+	if s.Named || s.CWD == "" || !generatedName(s.Name, s.CWD) {
 		return ""
 	}
 	folder := folderName(s.CWD)

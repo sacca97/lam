@@ -7,13 +7,12 @@ import (
 	"strings"
 )
 
+// sessionDirectorySource is a machine's folders, for picking where a session
+// starts: this one's (localDirectorySource) or a host's (remoteLink).
 type sessionDirectorySource interface {
 	WorkingDirectory() (string, error)
 	HomeDirectory() (string, error)
 	ResolveSessionDir(input, base string) (string, error)
-}
-
-type sessionDirectoryCompleter interface {
 	CompleteSessionDir(input, base string) ([]string, error)
 }
 

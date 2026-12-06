@@ -144,7 +144,7 @@ func tailCmd(args []string) error {
 	if name == "" {
 		return fmt.Errorf("usage: lam tail <session> [-f]")
 	}
-	prev, err := backend().History(name)
+	prev, err := localClient.History(name)
 	if err != nil {
 		return err
 	}
@@ -154,7 +154,7 @@ func tailCmd(args []string) error {
 	}
 	for {
 		time.Sleep(time.Second)
-		cur, err := backend().History(name)
+		cur, err := localClient.History(name)
 		if err != nil {
 			return err
 		}
@@ -174,5 +174,5 @@ func sendCmd(args []string) error {
 	if len(args) < 2 {
 		return fmt.Errorf("usage: lam send <session> <text>")
 	}
-	return backend().Send(args[0], strings.Join(args[1:], " "))
+	return localClient.Send(args[0], strings.Join(args[1:], " "))
 }

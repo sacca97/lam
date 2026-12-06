@@ -50,6 +50,7 @@ type dialog struct {
 	err         string
 	target      sessionInfo
 	restore     []manifestEntry
+	restoreOn   *lamClient // the machine they are on
 	wizard      sessionWizard
 	row         int  // settings row
 	scroll      int  // pixels the content of a tall dialog is scrolled up
@@ -59,7 +60,7 @@ type dialog struct {
 	busy        bool // connecting or renaming
 	palCache    []paletteItem
 	palQuery    string
-	palSelected string
+	palSelected sessionRef
 	palVer      uint64
 	palValid    bool
 }
@@ -207,7 +208,6 @@ func (g *guiApp) sessionsOn(host string) []sessionInfo {
 	var out []sessionInfo
 	for _, s := range g.allSessions() {
 		if s.Host == host {
-			s.Name = shortName(s.Name)
 			out = append(out, s)
 		}
 	}
@@ -336,14 +336,9 @@ func (g *guiApp) completeWorkdir() {
 		w.showCompletions = true
 		return
 	}
-	completer, ok := w.src.(sessionDirectoryCompleter)
-	if !ok {
-		w.error = "Directory completion is unavailable"
-		return
-	}
-	defaultDir := w.defaultDir
+	src, defaultDir := w.src, w.defaultDir
 	go func() {
-		matches, err := completer.CompleteSessionDir(input, defaultDir)
+		matches, err := src.CompleteSessionDir(input, defaultDir)
 		g.onUI(func() {
 			if g.dlg.kind != dlgNewSession || g.dlg.field.String() != input {
 				return
@@ -394,33 +389,36 @@ func (g *guiApp) confirmDialog() {
 			d.err = err.Error()
 			return
 		}
-		old := d.target.Name
+		old := d.target.ref()
 		unchanged := newName == displayName(d.target) // the name it goes by, left as it was: it keeps following its folder and agent
-		newName = hostPrefix(d.target.Host) + newName
-		if newName == old || unchanged {
+		renamed := sessionRef{Host: old.Host, Name: newName}
+		if renamed == old || unchanged {
 			g.closeDialog()
 			return
 		}
 		d.busy, d.err = true, ""
 		go func() {
-			err := renameSession(old, newName)
+			c, err := g.clientFor(old.Host)
+			if err == nil {
+				err = c.Rename(old.Name, newName)
+			}
 			if err == nil {
 				g.refreshSessions()
 			}
 			g.onUI(func() {
 				if err != nil {
-					if g.dlg.kind == dlgRename && g.dlg.target.Name == old {
+					if g.dlg.kind == dlgRename && g.dlg.target.ref() == old {
 						g.dlg.busy = false
 						g.dlg.err = err.Error()
 					}
 					return
 				}
-				g.layouts.rename(old, newName)
+				g.layouts.rename(old, renamed)
 				g.saveLayouts()
 				g.dropPane(old)
 				g.filter = ""
-				g.selectSession(newName)
-				if g.dlg.kind == dlgRename && g.dlg.target.Name == old {
+				g.selectSession(renamed)
+				if g.dlg.kind == dlgRename && g.dlg.target.ref() == old {
 					g.closeDialog()
 				}
 			})
@@ -430,10 +428,13 @@ func (g *guiApp) confirmDialog() {
 		g.closeDialog()
 		// The pane goes at once; the stop, which lists the sessions to be sure
 		// of which one it is, runs aside.
-		g.forgetPane(t.Name)
+		g.forgetPane(t.ref())
 		go func() {
-			err := killSessionIdentity(t)
-			clearUnread(t.Name)
+			c, err := g.clientFor(t.Host)
+			if err == nil {
+				err = c.killIdentity(t)
+				_ = c.ClearUnread(t.Name)
+			}
 			g.onUI(func() {
 				if err != nil {
 					g.say("Stop %s: %v", displayName(t), err)
@@ -445,7 +446,7 @@ func (g *guiApp) confirmDialog() {
 		g.closeDialog()
 		sessions := g.allSessions()
 		go func() {
-			failed := stopAllSessions(sessions)
+			failed := g.stopAll(sessions)
 			g.onUI(func() {
 				if len(failed) > 0 {
 					g.say("Stop %s", strings.Join(failed, "; "))
@@ -456,11 +457,11 @@ func (g *guiApp) confirmDialog() {
 			})
 		}()
 	case dlgRestore:
-		names := restoreEntryNames(d.restore)
+		names, c := restoreEntryNames(d.restore), d.restoreOn
 		g.closeDialog()
 		g.say("Restoring %d session(s)…", len(names))
 		go func() { // each agent is started again: this takes a while
-			restored, failures, err := g.restorer.RestoreSessions(names)
+			restored, failures, err := c.Restore(names)
 			g.onUI(func() {
 				switch {
 				case err != nil:
@@ -486,9 +487,9 @@ func restoreEntryNames(entries []manifestEntry) []string {
 }
 
 func (g *guiApp) discardRestore() {
-	names := restoreEntryNames(g.dlg.restore)
+	names, c := restoreEntryNames(g.dlg.restore), g.dlg.restoreOn
 	g.closeDialog()
-	if err := g.restorer.DiscardRestorable(names); err != nil {
+	if err := c.DiscardRestorable(names); err != nil {
 		g.say("Discard restorable sessions: %v", err)
 	}
 }
@@ -511,8 +512,12 @@ func (g *guiApp) advanceNewSession() {
 	go func() {
 		dir, err := src.ResolveSessionDir(input, defaultDir)
 		name := ""
+		var c *lamClient
 		if err == nil {
-			name, err = newShellSession(hostPrefix(host), g.sessionsOn(host), dir)
+			c, err = g.clientFor(host)
+		}
+		if err == nil {
+			name, err = newShellSession(c, g.sessionsOn(host), dir)
 		}
 		if err == nil {
 			g.refreshSessions() // so the new row exists when it is selected
@@ -529,7 +534,7 @@ func (g *guiApp) advanceNewSession() {
 			}
 			g.closeDialog()
 			g.filter = ""
-			g.selectSession(name)
+			g.selectSession(sessionRef{Host: host, Name: name})
 		})
 	}()
 }
@@ -726,7 +731,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 	case dlgQuitAll:
 		title, ok, cancel, danger = "Stop everything", "Stop all", "Cancel", true
 		body = quitAllBody(g.allSessions(), false)
-		if g.remote.Load() {
+		if g.link.Load() != nil {
 			body[0] = strings.Replace(body[0], "session(s)", "session(s) here and on the remote host", 1)
 		}
 		body[0] = strings.Replace(body[0], " and quit?", " and close lam?", 1)
@@ -738,8 +743,7 @@ func (g *guiApp) layoutDialog(gtx layout.Context) {
 		if d.busy {
 			ok = ""
 		}
-		if g.remote.Load() {
-			_, host := g.mb.Remote()
+		if host := g.remoteHost(); host != "" {
 			body = []string{"Connected to " + host + ". Leave it empty to disconnect."}
 		}
 	case dlgUpdate:
@@ -1037,7 +1041,7 @@ func (g *guiApp) fieldText(gtx layout.Context, f *textField, area image.Rectangl
 // rowMenu is the context menu of a session in the sidebar.
 type rowMenu struct {
 	s     sessionInfo
-	front string          // the session in front when the menu opened, which "Show beside" keeps there
+	front sessionRef      // the session in front when the menu opened, which "Show beside" keeps there
 	at    image.Point     // window position
 	rect  image.Rectangle // relative to at, set when drawn
 }
@@ -1054,7 +1058,7 @@ func (g *guiApp) openRowMenu(s sessionInfo) {
 	g.mu.Lock()
 	front := g.selected
 	g.mu.Unlock()
-	g.selectSession(s.Name)
+	g.selectSession(s.ref())
 	g.menu = &rowMenu{s: s, front: front, at: g.lastPress}
 }
 
@@ -1065,14 +1069,14 @@ func (g *guiApp) layoutMenu(gtx layout.Context) {
 		{"New session here…", icFolderPlus, false, func() { g.openNewSessionIn(m.s.CWD, m.s.Host) }},
 		{"Stop…", icStop, true, func() { g.openStop(m.s) }},
 	}
-	if g.layouts.of(m.s.Name) != nil {
-		items = slices.Insert(items, 0, menuItem{"Take out of the split", icTakeOut, false, func() { g.dropFromLayouts(m.s.Name) }})
+	if g.layouts.of(m.s.ref()) != nil {
+		items = slices.Insert(items, 0, menuItem{"Take out of the split", icTakeOut, false, func() { g.dropFromLayouts(m.s.ref()) }})
 	}
-	if m.front != "" && m.front != m.s.Name {
+	if m.front.Name != "" && m.front != m.s.ref() {
 		front := m.front
 		items = slices.Insert(items, 0,
-			menuItem{"Split right with " + shortName(front), icSplitRight, false, func() { g.selectSession(front); g.placeBeside(m.s.Name, splitRight) }},
-			menuItem{"Split down with " + shortName(front), icSplitDown, false, func() { g.selectSession(front); g.placeBeside(m.s.Name, splitDown) }})
+			menuItem{"Split right with " + front.Name, icSplitRight, false, func() { g.selectSession(front); g.placeBeside(m.s.ref(), splitRight) }},
+			menuItem{"Split down with " + front.Name, icSplitDown, false, func() { g.selectSession(front); g.placeBeside(m.s.ref(), splitDown) }})
 	}
 	itemH, w, pad := gtx.Dp(listRowH), gtx.Dp(250), gtx.Dp(5)
 	h := len(items)*itemH + 2*pad

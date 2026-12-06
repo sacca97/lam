@@ -152,7 +152,7 @@ func benchSidebarApp(n int) *guiApp {
 		list = append(list, s)
 	}
 	g.applySessions(list, nil)
-	g.selected = "agent-005"
+	g.selected = localRef("agent-005")
 	return g
 }
 

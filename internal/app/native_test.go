@@ -80,7 +80,7 @@ func TestCommandName(t *testing.T) {
 }
 
 // findSession polls List until the named session appears.
-func findSession(t *testing.T, b SessionBackend, name string) sessionInfo {
+func findSession(t *testing.T, b *lamClient, name string) sessionInfo {
 	t.Helper()
 	for i := 0; i < 30; i++ {
 		sessions, err := b.List()
@@ -102,7 +102,7 @@ func findSession(t *testing.T, b SessionBackend, name string) sessionInfo {
 // frame the server sends first.
 func attachSnapshot(t *testing.T, name string) string {
 	t.Helper()
-	conn, err := openAttach(name, 80, 24, false)
+	conn, err := localClient.Attach(name, 80, 24, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestRunAttachConnectionReportsStdoutWriteError(t *testing.T) {
 
 func TestNativeLifecycle(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
-	b := nativeBackend{}
+	b := localClient
 	cwd := t.TempDir()
 	if err := b.Create("lam-test", cwd, "echo NATIVE-OK; sleep 60"); err != nil {
 		t.Fatal(err)
@@ -193,7 +193,7 @@ func TestNativeLifecycle(t *testing.T) {
 
 func TestNativeReattachRestoresScreen(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
-	b := nativeBackend{}
+	b := localClient
 	if err := b.Create("lam-cat", t.TempDir(), "cat"); err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestNativeListIncludesSessionsFromDifferentWorkingDirectories(t *testing.T)
 	t.Setenv("XDG_RUNTIME_DIR", shortTempDir(t))
 	projectA := t.TempDir()
 	projectB := t.TempDir()
-	b := nativeBackend{}
+	b := localClient
 	for name, cwd := range map[string]string{"project-a": projectA, "project-b": projectB} {
 		if err := b.Create(name, cwd, "sleep 60"); err != nil {
 			t.Fatal(err)
@@ -247,7 +247,7 @@ func TestNativeListIncludesSessionsFromDifferentWorkingDirectories(t *testing.T)
 // all, say there is no such session.
 func TestNativeMissingSession(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
-	b := nativeBackend{}
+	b := localClient
 	if sessions, err := b.List(); err != nil || len(sessions) != 0 {
 		t.Fatalf("with no server: %v, %v", sessions, err)
 	}
@@ -262,7 +262,7 @@ func TestNativeMissingSession(t *testing.T) {
 		"kill":    b.Kill("ghost"),
 		"send":    b.Send("ghost", "x"),
 		"history": func() error { _, err := b.History("ghost"); return err }(),
-		"attach":  func() error { _, err := b.OpenAttachStream("ghost", 80, 24); return err }(),
+		"attach":  func() error { _, err := b.Attach("ghost", 80, 24, true); return err }(),
 	} {
 		if !errors.Is(err, errNoSession) || !strings.Contains(err.Error(), `"ghost"`) {
 			t.Errorf("%s of a missing session: %v", what, err)
@@ -275,7 +275,7 @@ func TestNativeMissingSession(t *testing.T) {
 
 func TestNativeSessionEndsOnItsOwn(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
-	b := nativeBackend{}
+	b := localClient
 	if err := b.Create("lam-short", t.TempDir(), "sleep 0.1"); err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestNativeSessionEndsOnItsOwn(t *testing.T) {
 
 func TestNativeReattachRestoresModes(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
-	b := nativeBackend{}
+	b := localClient
 	// A program that enables mouse reporting, bracketed paste and the alt screen.
 	cmd := `printf '\033[?1049h\033[?1000h\033[?2004hMODES-OK'; sleep 60`
 	if err := b.Create("lam-modes", t.TempDir(), cmd); err != nil {
@@ -313,7 +313,7 @@ func TestNativeReattachRestoresModes(t *testing.T) {
 
 func TestNativeSnapshotIsViewportOnly(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
-	b := nativeBackend{}
+	b := localClient
 	// 200 lines overflow the 24-row screen into scrollback; the snapshot must not replay them all.
 	if err := b.Create("lam-scroll", t.TempDir(), `i=0; while [ $i -lt 200 ]; do echo SCROLL-LINE-$i; i=$((i+1)); done; sleep 60`); err != nil {
 		t.Fatal(err)
@@ -350,11 +350,11 @@ func shortTempDir(t *testing.T) string {
 
 // killAndWait stops a session and waits for the server to let it go, so its
 // last writes to the state directory land before the test removes it.
-func killAndWait(t *testing.T, b nativeBackend, name string) {
+func killAndWait(t *testing.T, b *lamClient, name string) {
 	t.Helper()
 	_ = b.Kill(name)
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if _, _, err := b.SessionStatus(name); errors.Is(err, errNoSession) {
+		if _, err := b.Status(name); errors.Is(err, errNoSession) {
 			return
 		}
 	}
@@ -364,12 +364,12 @@ func killAndWait(t *testing.T, b nativeBackend, name string) {
 // takes the next name instead of failing.
 func TestNewShellSessionPassesOverATakenName(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
-	b := nativeBackend{}
+	b := localClient
 	if err := b.Create("shell", t.TempDir(), "sleep 60"); err != nil {
 		t.Fatal(err)
 	}
 	defer killAndWait(t, b, "shell")
-	name, err := newShellSession("", nil, t.TempDir())
+	name, err := newShellSession(b, nil, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

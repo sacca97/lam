@@ -70,26 +70,24 @@ type guiApp struct {
 	fb          *fallbackFonts
 	settings    uiSettings
 	launchDir   string
-	localHost   string // cached name of this machine
-	autoConnect string // a host to connect to once the window is up (lam ssh HOST)
-	pathSource  sessionDirectorySource
-	remote      atomic.Bool
-	mb          *multiBackend // this machine's sessions and the connected host's
-	restorer    sessionRestorer
-	upd         guiUpdate // the newer release, if any, and the install
+	localHost   string                     // cached name of this machine
+	autoConnect string                     // a host to connect to once the window is up (lam ssh HOST)
+	link        atomic.Pointer[remoteLink] // the host connected, nil when none
+	upd         guiUpdate                  // the newer release, if any, and the install
 
 	// Shared with the list refresher and notification callbacks.
 	mu            sync.Mutex
 	sessions      []sessionInfo
+	lastRemote    []sessionInfo // the host's last listing that worked, shown while its link is down
 	rowsVer       atomic.Uint64 // bumped when sessions change in place, for the row cache
 	listed        bool          // the list was read at least once
 	listErr       string
-	openReq       string
+	openReq       sessionRef
 	windowFocused bool
 	mute          bool
-	nsView        uintptr              // the macOS window's view, to style its title bar
-	statusSince   map[string]time.Time // when each session's status last changed
-	lastStatus    map[string]string
+	nsView        uintptr                  // the macOS window's view, to style its title bar
+	statusSince   map[sessionRef]time.Time // when each session's status last changed
+	lastStatus    map[sessionRef]string
 	connRes       *connectResult // a finished connection attempt
 	login         *sshLogin      // a pane where ssh asks to log in
 	loginTried    string         // the host just logged in to: if ssh still asks, say so
@@ -97,7 +95,7 @@ type guiApp struct {
 	// Everything below belongs to the UI goroutine.
 	connID      int          // the connection attempt that counts
 	gen         atomic.Int64 // counts backend switches
-	selected    string
+	selected    sessionRef
 	filter      string
 	title       string // the window title now set
 	toasts      []toast
@@ -108,23 +106,24 @@ type guiApp struct {
 	shapes      map[shapeKey]shapedLine
 	shapesOld   map[shapeKey]shapedLine
 
-	layouts    paneLayouts          // the split layouts, saved in the settings
-	single     *paneNode            // the layout of a session shown alone
-	panes      map[string]*guiPane  // the sessions attached for drawing
-	pending    map[string]time.Time // panes whose session was started but is not listed yet
-	zoomed     bool                 // the selected pane fills the main area
-	probe      *termView            // measures the grid of a pane not attached yet
-	termFont   *termFont            // shared terminal font across panes
+	layouts    paneLayouts              // the split layouts, saved in the settings
+	single     *paneNode                // the layout of a session shown alone
+	panes      map[sessionRef]*guiPane  // the sessions attached for drawing
+	pending    map[sessionRef]time.Time // panes whose session was started but is not listed yet
+	zoomed     bool                     // the selected pane fills the main area
+	probe      *termView                // measures the grid of a pane not attached yet
+	termFont   *termFont                // shared terminal font across panes
 	termFontPx float64
-	attachFail map[string]time.Time
-	attaching  map[string]bool // remote panes whose attach is under way
-	emptyTried bool            // a shell was started for an empty machine
+	attachFail map[sessionRef]time.Time
+	attaching  map[sessionRef]bool // remote panes whose attach is under way
+	emptyTried bool                // a shell was started for an empty machine
 
 	dlg     dialog
 	message string
 
-	rowClicks  map[string]*widget.Clickable
-	rowTags    map[string]*bool
+	rowClicks  map[sessionRef]*widget.Clickable
+	rowTags    map[sessionRef]*bool
+	hostTags   map[string]*bool // the machines' rows, for their menus
 	keyFilters []event.Filter
 	headers    map[string]*widget.Clickable
 	buttons    map[string]*widget.Clickable
@@ -142,11 +141,11 @@ type guiApp struct {
 	lastMods  key.Modifiers
 	skipEdits bool // drop typed text until the next key press
 	hideSide  bool
-	sideShown bool   // whether the sidebar is drawn in the current frame
-	sideHost  string // the machine whose sessions the sidebar lists; "" is this one
-	holdName  string // a session read by selecting it stays under Unread until another is selected
-	sideTag   bool   // sidebar edge drag
-	dragging  int    // 0 none, 1 sidebar edge
+	sideShown bool       // whether the sidebar is drawn in the current frame
+	sideHost  string     // the machine whose sessions the sidebar lists; "" is this one
+	holdName  sessionRef // a session read by selecting it stays under Unread until another is selected
+	sideTag   bool       // sidebar edge drag
+	dragging  int        // 0 none, 1 sidebar edge
 	lastEdge  time.Time
 	menu      *rowMenu
 	ctxMenu   *contextMenu
@@ -188,7 +187,7 @@ func guiCmd(args []string) {
 	go useLoginShellPATH()
 	go upgradeServerIfOlder() // a newer lam takes the session server over
 	go refreshFontCache(10 * time.Second)
-	g := newGUIApp(nil)
+	g := newGUIApp()
 	if len(args) >= 2 && args[0] == "ssh" {
 		// Connected from inside the window, so a host key, a password or a
 		// failure is shown there: this process has no terminal of its own.
@@ -196,8 +195,8 @@ func guiCmd(args []string) {
 	}
 	go func() {
 		err := g.run()
-		if c, ok := backend().(interface{ Close() }); ok {
-			c.Close()
+		if l := g.link.Load(); l != nil {
+			l.Close()
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "lam gui:", err)
@@ -217,19 +216,18 @@ func newGUIState() *guiApp {
 		finishes:    newFinishWatcher(),
 		list:        layout.List{Axis: layout.Vertical},
 		foldedHosts: map[string]bool{},
-		attachFail:  map[string]time.Time{},
-		attaching:   map[string]bool{},
-		panes:       map[string]*guiPane{},
-		pending:     map[string]time.Time{},
-		rowClicks:   map[string]*widget.Clickable{},
-		rowTags:     map[string]*bool{},
+		attachFail:  map[sessionRef]time.Time{},
+		attaching:   map[sessionRef]bool{},
+		panes:       map[sessionRef]*guiPane{},
+		pending:     map[sessionRef]time.Time{},
+		rowClicks:   map[sessionRef]*widget.Clickable{},
+		rowTags:     map[sessionRef]*bool{},
+		hostTags:    map[string]*bool{},
 		headers:     map[string]*widget.Clickable{},
 		buttons:     map[string]*widget.Clickable{},
 		hits:        map[string]bool{},
-		statusSince: map[string]time.Time{},
-		lastStatus:  map[string]string{},
-		pathSource:  localDirectorySource{},
-		mb:          newMultiBackend(nativeBackend{}),
+		statusSince: map[sessionRef]time.Time{},
+		lastStatus:  map[sessionRef]string{},
 	}
 	if g.settings.GUIFontSize < minGUIFontSize || g.settings.GUIFontSize > maxGUIFontSize {
 		g.settings.GUIFontSize = 0 // follow the desktop
@@ -257,28 +255,16 @@ func newGUIState() *guiApp {
 	return g
 }
 
-// newGUIApp builds the application on this machine's sessions, plus a remote
-// host's when one is given.
-func newGUIApp(remote SessionBackend) *guiApp {
+// newGUIApp builds the application on this machine's sessions.
+func newGUIApp() *guiApp {
 	g := newGUIState()
-	if remote != nil {
-		g.mb.SetRemote(remote)
-		g.remote.Store(true)
-	}
-	setBackend(g.mb)
-	if src, ok := g.mb.local.(sessionDirectorySource); ok {
-		g.pathSource = src
-	}
-	if dir, err := g.pathSource.WorkingDirectory(); err == nil {
+	if dir, err := startDirectory(); err == nil {
 		g.launchDir = dir
 	}
-	g.selected = lastSelectedSession()
+	g.selected = sessionRef{Name: lastSelectedSession()}
 	g.applySessions(listSessionsWithError())
-	if r, ok := g.mb.local.(sessionRestorer); ok {
-		g.restorer = r
-		if entries, err := r.RestorableSessions(); err == nil && len(entries) > 0 {
-			g.dlg = dialog{kind: dlgRestore, restore: entries}
-		}
+	if entries, err := localClient.Restorable(); err == nil && len(entries) > 0 {
+		g.dlg = dialog{kind: dlgRestore, restore: entries, restoreOn: localClient}
 	}
 	return g
 }
@@ -314,14 +300,14 @@ func (g *guiApp) applySessions(list []sessionInfo, err error) (changed bool) {
 	// Note when each session's status changes, for "working · 4m". A status
 	// seen for the first time has no known start.
 	now := time.Now()
-	seen := map[string]bool{}
+	seen := map[sessionRef]bool{}
 	for _, s := range list {
-		seen[s.Name] = true
+		seen[s.ref()] = true
 		status := s.Phase().String()
-		if prev, ok := g.lastStatus[s.Name]; ok && prev != status {
-			g.statusSince[s.Name] = now
+		if prev, ok := g.lastStatus[s.ref()]; ok && prev != status {
+			g.statusSince[s.ref()] = now
 		}
-		g.lastStatus[s.Name] = status
+		g.lastStatus[s.ref()] = status
 	}
 	for name := range g.lastStatus {
 		if !seen[name] {
@@ -347,7 +333,7 @@ func (g *guiApp) refreshAsync() {
 // needs a redraw because of it.
 func (g *guiApp) refreshSessions() (changed bool) {
 	gen := g.gen.Load()
-	list, err := listSessionsWithError()
+	list, err := g.listAll()
 	if g.gen.Load() != gen {
 		return false // the window moved to another host meanwhile
 	}
@@ -358,7 +344,7 @@ func (g *guiApp) refreshSessions() (changed bool) {
 	g.mu.Lock()
 	selected, focused, mute := g.selected, g.windowFocused, g.mute
 	g.mu.Unlock()
-	if g.remote.Load() {
+	if g.link.Load() != nil {
 		// The agents run elsewhere; this machine must stay up to keep the link.
 		for _, s := range list {
 			if s.Host != "" && s.Working() {
@@ -373,22 +359,22 @@ func (g *guiApp) refreshSessions() (changed bool) {
 	now := time.Now()
 	visible := list
 	for _, s := range g.notices.update(visible) {
-		if !mute && !(focused && s.Name == selected) {
-			g.notifyOpen(s.Name, s.Name, s.Notice)
+		if !mute && !(focused && s.ref() == selected) {
+			g.notifyOpen(s.ref(), s.Name, s.Notice)
 		}
 	}
 	for _, s := range g.finishes.update(visible, now) {
-		if mute || (focused && s.Name == selected) || noticedRecently(s, now) {
+		if mute || (focused && s.ref() == selected) || noticedRecently(s, now) {
 			continue
 		}
 		title, body := finishNotification(s, shortenHomePath(s.CWD, g.sourceFor(s.Host)), hostOrNative(s.Host))
-		g.notifyOpen(s.Name, title, body)
+		g.notifyOpen(s.ref(), title, body)
 	}
 	return changed
 }
 
 // notifyOpen posts a notification that brings the window up on the session.
-func (g *guiApp) notifyOpen(name, title, body string) {
+func (g *guiApp) notifyOpen(name sessionRef, title, body string) {
 	notify(title, body, func() {
 		g.mu.Lock()
 		g.openReq = name
@@ -400,17 +386,17 @@ func (g *guiApp) notifyOpen(name, title, body string) {
 
 // clearSeen drops the Done mark of the session in front of the person: it
 // finished while they watched.
-func (g *guiApp) clearSeen(name string) bool {
+func (g *guiApp) clearSeen(name sessionRef) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for i := range g.sessions {
-		if g.sessions[i].Name == name && g.sessions[i].Unread {
+		if g.sessions[i].ref() == name && g.sessions[i].Unread {
 			sessions := slices.Clone(g.sessions)
 			sessions[i].Unread = false
 			g.sessions = sessions
 			g.holdName = name // it stays where it was in the list
 			g.rowsVer.Add(1)
-			go clearUnread(name)
+			go g.clearUnread(name)
 			return true
 		}
 	}
@@ -418,43 +404,22 @@ func (g *guiApp) clearSeen(name string) bool {
 }
 
 // pollInterval is how long to wait between session list reads: a window nobody
-// is looking at polls less often, and so does a remote host, where each read
-// costs a round trip.
+// is looking at polls less often.
 //
 // This machine's sessions are not polled while its server says when they
 // change (server.go): then the list is read on each change, and every 30s
-// in case.
+// in case. A host's server always says (remoteLink.supervise).
 func (g *guiApp) pollInterval() time.Duration {
-	usual := time.Second
+	d := time.Second
 	g.mu.Lock()
 	if !g.windowFocused {
-		usual = 3 * time.Second
+		d = 3 * time.Second
 	}
 	g.mu.Unlock()
-	var remote []sessionInfo
-	for _, s := range g.allSessions() {
-		if s.Host != "" {
-			remote = append(remote, s)
-		}
-	}
-	d := usual
 	if g.watch != nil {
 		d = max(d, g.watch.listEvery())
 	}
-	if !g.remote.Load() {
-		return d
-	}
-	// A remote host's list costs a round trip: twice the usual pace, unless
-	// its server says when it changes (remoteSessionBackend.Watch).
-	r := 2 * usual
-	if rb, _ := g.mb.Remote(); rb != nil {
-		if sb, ok := rb.(*sshSessionBackend); ok {
-			if every := sb.listEvery(remote); every > 0 {
-				r = every
-			}
-		}
-	}
-	return min(d, r)
+	return d
 }
 
 var guiAwake = newKeepAwake()
@@ -555,7 +520,7 @@ func (g *guiApp) visible() []sessionInfo { return filteredSessions(g.allSessions
 
 func (g *guiApp) selectedInfo() (sessionInfo, bool) {
 	for _, s := range g.visible() {
-		if s.Name == g.selected {
+		if s.ref() == g.selected {
 			return s, true
 		}
 	}
@@ -619,13 +584,13 @@ func (g *guiApp) sayAction(label string, act func(), format string, args ...any)
 	}
 }
 
-func (g *guiApp) selectSession(name string) {
-	if name == "" {
+func (g *guiApp) selectSession(name sessionRef) {
+	if name.Name == "" {
 		return
 	}
-	g.sideHost = hostOfName(name)
+	g.sideHost = name.Host
 	g.mu.Lock()
-	hold := ""
+	var hold sessionRef
 	if name == g.selected {
 		hold = g.holdName
 	}
@@ -633,7 +598,7 @@ func (g *guiApp) selectSession(name string) {
 	g.revealSel = true
 	cloned := false
 	for i := range g.sessions {
-		if g.sessions[i].Name == name && g.sessions[i].Unread {
+		if g.sessions[i].ref() == name && g.sessions[i].Unread {
 			if !cloned {
 				g.sessions = slices.Clone(g.sessions)
 				cloned = true
@@ -648,8 +613,10 @@ func (g *guiApp) selectSession(name string) {
 		g.rowsVer.Add(1)
 	}
 	g.mu.Unlock()
-	rememberSelectedSessionAsync(name)
-	go clearUnread(name)
+	if name.Host == "" {
+		rememberSelectedSessionAsync(name.Name)
+	}
+	go g.clearUnread(name)
 }
 
 func (g *guiApp) stepSession(step int) {
@@ -662,12 +629,12 @@ func (g *guiApp) stepSession(step int) {
 	if len(list) == 0 {
 		return
 	}
-	i := slices.IndexFunc(list, func(s sessionInfo) bool { return s.Name == g.selected })
+	i := slices.IndexFunc(list, func(s sessionInfo) bool { return s.ref() == g.selected })
 	if i < 0 {
-		g.selectSession(list[0].Name)
+		g.selectSession(list[0].ref())
 		return
 	}
-	g.selectSession(list[(i+step+len(list))%len(list)].Name)
+	g.selectSession(list[(i+step+len(list))%len(list)].ref())
 }
 
 // toggleHost folds or unfolds a machine in the sidebar and remembers it.
@@ -691,20 +658,21 @@ func (g *guiApp) ensureShell() {
 	g.mu.Lock()
 	empty := g.listed && g.listErr == "" && len(g.sessions) == 0
 	g.mu.Unlock()
-	if !empty || g.emptyTried || g.remote.Load() {
+	if !empty || g.emptyTried || g.link.Load() != nil {
 		return
 	}
 	g.emptyTried = true
 	dir := g.launchDir
 	go func() {
-		name, err := newShellSession("", g.sessionsOn(""), dir)
+		name, err := newShellSession(localClient, g.sessionsOn(""), dir)
 		g.onUI(func() {
 			if err != nil {
 				g.say("Start shell: %v", err)
 				return
 			}
-			g.pending[name] = time.Now()
-			g.selectSession(name)
+			ref := sessionRef{Name: name}
+			g.pending[ref] = time.Now()
+			g.selectSession(ref)
 			g.refreshAsync()
 		})
 	}()
@@ -777,9 +745,9 @@ func (g *guiApp) layout(gtx layout.Context) layout.Dimensions {
 	g.dirty.Store(false)
 	g.mu.Lock()
 	req := g.openReq
-	g.openReq = ""
+	g.openReq = sessionRef{}
 	g.mu.Unlock()
-	if req != "" {
+	if req.Name != "" {
 		g.filter = ""
 		g.selectSession(req)
 	}
@@ -931,9 +899,9 @@ func (g *guiApp) layoutMain(gtx layout.Context) {
 	paint.FillShape(gtx.Ops, g.th.TermBg, clip.Rect{Max: size}.Op())
 	headerH := gtx.Dp(g.th.HeaderH)
 	if _, ok := g.selectedInfo(); !ok {
-		if _, starting := g.pending[g.selected]; !starting || g.selected == "" {
+		if _, starting := g.pending[g.selected]; !starting || g.selected.Name == "" {
 			if list := g.visible(); len(list) > 0 {
-				g.selectSession(list[0].Name)
+				g.selectSession(list[0].ref())
 			}
 		}
 	}
@@ -1468,8 +1436,8 @@ func (g *guiApp) filterKey(ev key.Event) {
 	case key.NameEscape:
 		g.filter, g.focus = "", focusMain
 	case key.NameReturn, key.NameEnter:
-		if list := g.visible(); len(list) > 0 && !slices.ContainsFunc(list, func(s sessionInfo) bool { return s.Name == g.selected }) {
-			g.selectSession(list[0].Name)
+		if list := g.visible(); len(list) > 0 && !slices.ContainsFunc(list, func(s sessionInfo) bool { return s.ref() == g.selected }) {
+			g.selectSession(list[0].ref())
 		}
 		g.focus = focusMain
 	case key.NameDownArrow:
@@ -1514,7 +1482,7 @@ type rowCache struct {
 	first      *sessionInfo
 	n          int
 	filter     string
-	selected   string
+	selected   sessionRef
 	hostLabel  string
 	remoteHost string
 	tabHost    string
@@ -1531,7 +1499,7 @@ func (g *guiApp) cachedRows() []guiRow {
 	if len(all) > 0 {
 		first = &all[0]
 	}
-	_, rhost := g.mb.Remote()
+	rhost := g.remoteHost()
 	hostLabel, tabHost, guiGroup, ver := g.hostLabel(), g.tabHost(), g.settings.GUIGroup, g.rowsVer.Load()
 	if c.valid && c.first == first && c.n == len(all) && c.filter == g.filter && c.selected == g.selected &&
 		c.hostLabel == hostLabel && c.remoteHost == rhost && c.tabHost == tabHost && c.guiGroup == guiGroup &&
@@ -1549,10 +1517,8 @@ func (g *guiApp) cachedRows() []guiRow {
 // new session opens there. A host that is no longer connected falls back to
 // this machine.
 func (g *guiApp) tabHost() string {
-	if g.sideHost != "" {
-		if r, h := g.mb.Remote(); r != nil && h == g.sideHost {
-			return h
-		}
+	if g.sideHost != "" && g.sideHost == g.remoteHost() {
+		return g.sideHost
 	}
 	return ""
 }
@@ -1575,7 +1541,7 @@ func (g *guiApp) setGroupByState(on bool) {
 // under "Spaces", each machine (this computer, the host connected, then hosts
 // connected to before) with its sessions under it, by folder or by state.
 func (g *guiApp) sidebarRowsInto(dst []guiRow, list []sessionInfo) []guiRow {
-	_, remote := g.mb.Remote()
+	remote := g.remoteHost()
 	var hostBuf [8]string
 	hosts := hostBuf[:0]
 	hosts = append(hosts, "")
@@ -1629,13 +1595,13 @@ func (g *guiApp) appendStateRows(rows []guiRow, list []sessionInfo, host string)
 			continue
 		}
 		st := list[i].Phase()
-		if list[i].Name == hold && st == stateIdle {
+		if list[i].ref() == hold && st == stateIdle {
 			st = stateUnread // read by selecting it: it stays until another is selected, or it works again
 		}
 		buckets[st] = append(buckets[st], i)
 	}
 	for _, b := range buckets {
-		slices.SortStableFunc(b, func(x, y int) int { return g.statusSince[list[y].Name].Compare(g.statusSince[list[x].Name]) })
+		slices.SortStableFunc(b, func(x, y int) int { return g.statusSince[list[y].ref()].Compare(g.statusSince[list[x].ref()]) })
 	}
 	g.mu.Unlock()
 	first := true
@@ -1787,16 +1753,13 @@ func (g *guiApp) pruneGone() {
 	} else {
 		g.pruned.ver, g.pruned.n, g.pruned.first = ver, len(list), first
 	}
-	live := make(map[string]bool, len(list))
-	machines := map[string]bool{"": true}
-	if _, remote := g.mb.Remote(); remote != "" {
-		machines[remote] = true
-	}
+	live := make(map[sessionRef]bool, len(list))
+	machines := map[string]bool{"": true, g.remoteHost(): true}
 	for _, h := range g.settings.GUIHosts {
 		machines[h] = true
 	}
 	for _, s := range list {
-		live[s.Name] = true
+		live[s.ref()] = true
 		machines[s.Host] = true
 	}
 	for n := range g.rowClicks {
@@ -1808,6 +1771,7 @@ func (g *guiApp) pruneGone() {
 	for k := range g.headers {
 		if !machines[k] {
 			delete(g.headers, k)
+			delete(g.hostTags, k)
 		}
 	}
 	for n := range g.attachFail {
@@ -1817,7 +1781,7 @@ func (g *guiApp) pruneGone() {
 	}
 	g.pruneLayouts(live)
 	for n := range g.panes {
-		if _, starting := g.pending[n]; !live[n] && !starting && hostOfName(n) == "" {
+		if _, starting := g.pending[n]; !live[n] && !starting && n.Host == "" {
 			g.dropPane(n) // a session of this machine that ended: nothing to go back to
 		}
 	}
@@ -1825,14 +1789,10 @@ func (g *guiApp) pruneGone() {
 
 // sourceFor is where folders are browsed for the machine a session is on.
 func (g *guiApp) sourceFor(host string) sessionDirectorySource {
-	if host != "" {
-		if r, h := g.mb.Remote(); r != nil && h == host {
-			if src, ok := r.(sessionDirectorySource); ok {
-				return src
-			}
-		}
+	if l := g.link.Load(); host != "" && l != nil && l.host == host {
+		return l
 	}
-	return g.pathSource
+	return localDirectorySource{}
 }
 
 func hostOrNative(host string) string {

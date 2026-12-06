@@ -391,7 +391,7 @@ var errServerCurrent = errors.New("the running server is as new as this one")
 // takeOver asks the running server for its sessions. It reports false when
 // there is none, and errServerCurrent when it is not older than this lam.
 func (s *lamServer) takeOver() (bool, error) {
-	hello, err := askServerHello(300 * time.Millisecond)
+	hello, err := localClient.hello(300 * time.Millisecond)
 	if err != nil {
 		return false, nil
 	}

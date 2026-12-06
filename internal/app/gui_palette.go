@@ -44,7 +44,7 @@ func (g *guiApp) paletteAll() []paletteItem {
 		mod = "⌘"
 	}
 	for _, s := range g.allSessions() {
-		name := s.Name
+		name := s.ref()
 		label := displayName(s)
 		where := providerName(s)
 		if s.CWD != "" {
@@ -53,8 +53,7 @@ func (g *guiApp) paletteAll() []paletteItem {
 		items = append(items, paletteItem{label: label, detail: where, s: &s, run: func() { g.selectSession(name); g.setFocus(focusMain) }})
 	}
 	add(icPlus, "New session", mod+"N", g.openNewSession)
-	if g.remote.Load() {
-		_, host := g.mb.Remote()
+	if host := g.remoteHost(); host != "" {
 		add(icServer, "Disconnect from "+host, "", g.openConnect)
 	}
 	add(icServer, "Connect to a host", mod+"O", g.openConnect)
@@ -68,13 +67,13 @@ func (g *guiApp) paletteAll() []paletteItem {
 		}
 		add(icSplitDown, "Split down", splitDownKeys, func() { g.splitPane(splitDown) })
 		add(icZoomIn, "Zoom the pane", mod+"Z", func() { g.zoomed = !g.zoomed })
-		if g.layouts.of(s.Name) != nil {
-			add(icTakeOut, "Take "+displayName(s)+" out of the split", "", func() { g.dropFromLayouts(s.Name) })
+		if g.layouts.of(s.ref()) != nil {
+			add(icTakeOut, "Take "+displayName(s)+" out of the split", "", func() { g.dropFromLayouts(s.ref()) })
 		}
 	}
 	shown := g.currentLayout().names()
 	for _, o := range g.allSessions() {
-		if name := o.Name; g.selected != "" && !slices.Contains(shown, name) {
+		if name := o.ref(); g.selected.Name != "" && !slices.Contains(shown, name) {
 			add(icSplitRight, "Show "+displayName(o)+" beside", "", func() { g.placeBeside(name, splitRight) })
 		}
 	}

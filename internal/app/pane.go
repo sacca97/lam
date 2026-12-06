@@ -13,9 +13,9 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// A pane: the window's view of one session, attached through its socket
-// (this machine) or a channel of the remote connection (a host), with the
-// terminal emulator that keeps its screen.
+// A pane: the window's view of one session, attached through its server's
+// socket (this machine's, or a host's forwarded here), with the terminal
+// emulator that keeps its screen.
 
 // paneRestartHold is how long a pane that ended is kept before attaching again.
 const paneRestartHold = 3 * time.Second
@@ -23,7 +23,7 @@ const paneRestartHold = 3 * time.Second
 type embedded struct {
 	name           string
 	identity       string
-	stream         io.ReadWriteCloser // the session's channel: its socket or the remote connection
+	stream         io.ReadWriteCloser // the connection to the session's server
 	out            chan []byte        // frames for the writer goroutine
 	send           func([]byte)       // how the interface's own reports (mouse) reach the session
 	em             *termEmu
@@ -33,39 +33,15 @@ type embedded struct {
 	cwdMu          sync.RWMutex
 	cwd            string
 	done           atomic.Bool
-	linkGen        int // which remote connection this pane attached over
 	started        time.Time
 }
 
-// currentLinkStatus is the state of the remote connection; a local backend is
-// always up.
-func currentLinkStatus() linkStatus {
-	if m, ok := backend().(linkMonitor); ok {
-		return m.LinkStatus()
-	}
-	return linkStatus{Up: true}
-}
-
-func startEmbedded(name string, cols, rows int, dirty *dirtyFlag) (*embedded, error) {
-	// A session is attached over its socket, or a remote one over the connection.
-	b, short, err := routeBackend(name)
+func startEmbedded(c *lamClient, name string, cols, rows int, dirty *dirtyFlag) (*embedded, error) {
+	stream, err := c.Attach(name, cols, rows, true)
 	if err != nil {
 		return nil, err
 	}
-	attacher, ok := b.(streamAttacher)
-	if !ok {
-		return nil, fmt.Errorf("the %s backend cannot attach sessions", b.Name())
-	}
-	gen := currentLinkStatus().Gen // before attaching: the link may be replaced meanwhile
-	stream, err := attacher.OpenAttachStream(short, cols, rows)
-	if err != nil {
-		return nil, err
-	}
-	p, err := startStreamPane(name, stream, cols, rows, dirty)
-	if p != nil {
-		p.linkGen = gen
-	}
-	return p, err
+	return startStreamPane(name, stream, cols, rows, dirty)
 }
 
 // newEmbedded builds a pane and its emulator. What the terminal sends back

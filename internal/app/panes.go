@@ -13,10 +13,10 @@ const (
 	splitDown                      // one above the other
 )
 
-// paneNode is a layout: a leaf shows the session Name; a split shows A and B,
+// paneNode is a layout: a leaf shows its session; a split shows A and B,
 // A taking Ratio of the room.
 type paneNode struct {
-	Name  string    `json:"name,omitempty"`
+	sessionRef
 	Dir   splitDir  `json:"dir,omitempty"`
 	Ratio float32   `json:"ratio,omitempty"`
 	A     *paneNode `json:"a,omitempty"`
@@ -31,22 +31,22 @@ type paneNode struct {
 func (n *paneNode) leaf() bool { return n.A == nil || n.B == nil }
 
 // names are the sessions of the layout, in reading order.
-func (n *paneNode) names() []string {
+func (n *paneNode) names() []sessionRef {
 	if n == nil {
 		return nil
 	}
 	if n.leaf() {
-		return []string{n.Name}
+		return []sessionRef{n.sessionRef}
 	}
 	return append(n.A.names(), n.B.names()...)
 }
 
-func (n *paneNode) find(name string) *paneNode {
+func (n *paneNode) find(name sessionRef) *paneNode {
 	if n == nil {
 		return nil
 	}
 	if n.leaf() {
-		if n.Name == name {
+		if n.sessionRef == name {
 			return n
 		}
 		return nil
@@ -58,20 +58,20 @@ func (n *paneNode) find(name string) *paneNode {
 }
 
 // splitAt puts name next to the leaf at, which keeps its place.
-func (n *paneNode) splitAt(at, name string, dir splitDir) {
+func (n *paneNode) splitAt(at, name sessionRef, dir splitDir) {
 	if leaf := n.find(at); leaf != nil {
-		*leaf = paneNode{Dir: dir, Ratio: 0.5, A: &paneNode{Name: at}, B: &paneNode{Name: name}}
+		*leaf = paneNode{Dir: dir, Ratio: 0.5, A: &paneNode{sessionRef: at}, B: &paneNode{sessionRef: name}}
 	}
 }
 
 // without is the layout with the leaves keep rejects taken out; its sibling
 // takes a removed leaf's place. Nil when nothing is left.
-func (n *paneNode) without(drop func(string) bool) *paneNode {
+func (n *paneNode) without(drop func(sessionRef) bool) *paneNode {
 	if n == nil {
 		return nil
 	}
 	if n.leaf() {
-		if drop(n.Name) {
+		if drop(n.sessionRef) {
 			return nil
 		}
 		return n
@@ -86,9 +86,9 @@ func (n *paneNode) without(drop func(string) bool) *paneNode {
 	return n
 }
 
-func (n *paneNode) renamed(old, name string) {
+func (n *paneNode) renamed(old, name sessionRef) {
 	if leaf := n.find(old); leaf != nil {
-		leaf.Name = name
+		leaf.sessionRef = name
 	}
 }
 
@@ -97,7 +97,7 @@ func (n *paneNode) renamed(old, name string) {
 type paneLayouts []*paneNode
 
 // of is the layout a session is in, or nil.
-func (ls paneLayouts) of(name string) *paneNode {
+func (ls paneLayouts) of(name sessionRef) *paneNode {
 	for _, l := range ls {
 		if l.find(name) != nil {
 			return l
@@ -107,8 +107,8 @@ func (ls paneLayouts) of(name string) *paneNode {
 }
 
 // place puts name next to at, taking it out of any layout it was in.
-func (ls *paneLayouts) place(at, name string, dir splitDir) {
-	if at == "" || name == "" || at == name {
+func (ls *paneLayouts) place(at, name sessionRef, dir splitDir) {
+	if at.Name == "" || name.Name == "" || at == name {
 		return
 	}
 	ls.drop(name)
@@ -116,14 +116,14 @@ func (ls *paneLayouts) place(at, name string, dir splitDir) {
 		l.splitAt(at, name, dir)
 		return
 	}
-	root := &paneNode{Name: at}
+	root := &paneNode{sessionRef: at}
 	root.splitAt(at, name, dir)
 	*ls = append(*ls, root)
 }
 
 // drop takes sessions out of their layouts and reports whether any was in one.
-func (ls *paneLayouts) drop(names ...string) bool {
-	gone := func(n string) bool {
+func (ls *paneLayouts) drop(names ...sessionRef) bool {
+	gone := func(n sessionRef) bool {
 		for _, x := range names {
 			if x == n {
 				return true
@@ -147,7 +147,7 @@ func (ls *paneLayouts) drop(names ...string) bool {
 	return changed
 }
 
-func (ls paneLayouts) rename(old, name string) {
+func (ls paneLayouts) rename(old, name sessionRef) {
 	for _, l := range ls {
 		l.renamed(old, name)
 	}
@@ -165,8 +165,8 @@ func loadLayouts(saved []*paneNode) paneLayouts {
 }
 
 // nearestPane is the pane whose rectangle is next to from in the direction
-// (dx, dy), or "" when there is none on that side.
-func nearestPane(from image.Rectangle, rects map[string]image.Rectangle, dx, dy int) string {
+// (dx, dy), or the zero sessionRef when there is none on that side.
+func nearestPane(from image.Rectangle, rects map[sessionRef]image.Rectangle, dx, dy int) sessionRef {
 	mid := func(r image.Rectangle) image.Point { return r.Min.Add(r.Max).Div(2) }
 	dist := func(a, b int) int {
 		if a < b {
@@ -174,7 +174,8 @@ func nearestPane(from image.Rectangle, rects map[string]image.Rectangle, dx, dy 
 		}
 		return a - b
 	}
-	best, bestD := "", 1<<30
+	var best sessionRef
+	bestD := 1 << 30
 	for name, r := range rects {
 		if r.Empty() || r == from {
 			continue
@@ -192,7 +193,7 @@ func nearestPane(from image.Rectangle, rects map[string]image.Rectangle, dx, dy 
 		default:
 			continue
 		}
-		if d < bestD || d == bestD && name < best {
+		if d < bestD || d == bestD && refLess(name, best) {
 			best, bestD = name, d
 		}
 	}

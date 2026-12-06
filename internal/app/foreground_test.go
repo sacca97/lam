@@ -40,7 +40,7 @@ func TestSessionShowsTheAgentInFront(t *testing.T) {
 	if err := os.WriteFile(agent, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	b := nativeBackend{}
+	b := localClient
 	if err := b.Create("lam-fg", dir, "sleep 0.1; "+agent+"; sleep 30"); err != nil {
 		t.Fatal(err)
 	}

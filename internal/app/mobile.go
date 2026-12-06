@@ -26,39 +26,36 @@ type MobileSession struct {
 	Clients  int
 }
 
-// MobileLink is a handshaken connection to a remote lam.
+// MobileLink is a connection to a remote lam's server.
 type MobileLink struct {
-	b *remoteSessionBackend
+	c   *lamClient
+	ssh *sshConn
 }
 
-// MobileConnectSSH dials host with the built-in SSH client and runs `lam
-// remote` there.
+// MobileConnectSSH dials host with the built-in SSH client, runs `lam
+// remote` there to find its server, and talks to the server over the
+// connection.
 func MobileConnectSSH(host string, opts SSHOptions) (*MobileLink, error) {
-	stream, err := DialSSH(host, opts)
+	conn, err := dialSSH(host, opts)
 	if err != nil {
 		return nil, err
 	}
-	link, err := MobileConnectConn(stream, stream)
-	if err != nil {
-		return nil, fmt.Errorf("%w%s", err, stream.Stderr.suffix())
+	out, err := conn.run(remoteToolCommand("remote"))
+	socket := ""
+	if err == nil {
+		socket, err = parseRemoteLine(out)
 	}
-	return link, nil
-}
-
-// MobileConnectConn runs the mux handshake over rw, which must carry the
-// stdio of `lam remote` (reads from its stdout, writes to its stdin).
-func MobileConnectConn(r io.Reader, rw io.ReadWriteCloser) (*MobileLink, error) {
-	reader := bufio.NewReader(r)
-	client, err := muxHandshake(pipeRWC{Reader: reader, WriteCloser: rw}, reader, nil)
 	if err != nil {
+		conn.Close()
 		return nil, err
 	}
-	return &MobileLink{b: &remoteSessionBackend{name: "mobile", client: client, stopping: make(chan struct{})}}, nil
+	dial := func(time.Duration) (net.Conn, error) { return conn.client.Dial("unix", socket) }
+	return &MobileLink{c: &lamClient{host: host, dial: dial}, ssh: conn}, nil
 }
 
 // Sessions lists the host's sessions.
 func (l *MobileLink) Sessions() ([]MobileSession, error) {
-	list, err := l.b.List()
+	list, err := l.c.List()
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +69,7 @@ func (l *MobileLink) Sessions() ([]MobileSession, error) {
 // Launchers lists the agents installed on the host, in the usual order. A plain
 // terminal is always possible and is not listed.
 func (l *MobileLink) Launchers() ([]string, error) {
-	got, err := l.b.AvailableLaunchers()
+	got, err := l.c.Launchers()
 	if err != nil {
 		return nil, err
 	}
@@ -80,26 +77,26 @@ func (l *MobileLink) Launchers() ([]string, error) {
 }
 
 // Home is the host's home directory, where a new session starts by default.
-func (l *MobileLink) Home() (string, error) { return l.b.HomeDirectory() }
+func (l *MobileLink) Home() (string, error) { return l.c.Home() }
 
 // CompleteDir lists the host's directories that continue input, as the
 // desktop's Tab completion does.
 func (l *MobileLink) CompleteDir(input, base string) ([]string, error) {
-	return l.b.CompleteSessionDir(input, base)
+	return l.c.CompleteDir(input, base)
 }
 
 // CreateSession starts a session on the host in dir (empty means home) and
 // returns its name, made like the desktop's: tool and folder, such as
 // claude-api. launcher "terminal" starts a shell.
 func (l *MobileLink) CreateSession(launcher, dir string) (string, error) {
-	home, err := l.b.HomeDirectory()
+	home, err := l.c.Home()
 	if err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(dir) == "" {
 		dir = home
 	}
-	cwd, err := l.b.ResolveSessionDir(strings.TrimSpace(dir), home)
+	cwd, err := l.c.ResolveDir(strings.TrimSpace(dir), home)
 	if err != nil {
 		return "", err
 	}
@@ -110,25 +107,22 @@ func (l *MobileLink) CreateSession(launcher, dir string) (string, error) {
 		}
 		command = launcherCmd(launcher, "")
 	}
-	existing, err := l.b.List()
+	existing, err := l.c.List()
 	if err != nil {
 		return "", err
 	}
 	name := launcherSessionName(launcher, existing)
-	if err := l.b.Create(name, cwd, command); err != nil {
+	if err := l.c.Create(name, cwd, command); err != nil {
 		return "", err
 	}
 	return name, nil
 }
 
 // Done is closed when the connection is lost.
-func (l *MobileLink) Done() <-chan struct{} { return l.b.cur().done }
-
-// Err says why the connection ended.
-func (l *MobileLink) Err() string { return l.b.cur().cause() }
+func (l *MobileLink) Done() <-chan struct{} { return l.ssh.done }
 
 // Close ends the connection.
-func (l *MobileLink) Close() { l.b.Close() }
+func (l *MobileLink) Close() { l.ssh.Close() }
 
 // MobileAttach is a session attached over a link.
 type MobileAttach struct {
@@ -140,7 +134,7 @@ type MobileAttach struct {
 // Attach attaches to a session at the given terminal size. The first output is
 // a redraw of the current screen.
 func (l *MobileLink) Attach(name string, cols, rows int) (*MobileAttach, error) {
-	stream, err := l.b.OpenAttachStream(name, cols, rows)
+	stream, err := l.c.Attach(name, cols, rows, true)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +147,7 @@ func (a *MobileAttach) ReadOutput() ([]byte, error) {
 	for {
 		typ, payload, err := readFrame(a.reader)
 		if err != nil {
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				err = errors.New("session closed")
 			}
 			return nil, err
@@ -192,140 +186,3 @@ func (a *MobileAttach) Resize(cols, rows int) error {
 
 // Close detaches.
 func (a *MobileAttach) Close() { _ = a.stream.Close() }
-
-// ---- demo host ----
-
-var demoMu sync.Mutex
-var demoStarted bool
-
-// StartMobileDemo starts an in-process `lam remote` with two fake sessions and
-// returns the client's end of the connection to it. Nothing leaves the
-// process: the server side runs serveRemote over a net.Pipe, and the sessions
-// are goroutines speaking the session stream's frames.
-func StartMobileDemo() (io.Reader, io.ReadWriteCloser, error) {
-	demoMu.Lock()
-	defer demoMu.Unlock()
-	if !demoStarted {
-		setBackend(demoBackend{})
-		widenPATH = func() {} // no login shell to ask on a phone
-		demoStarted = true
-	}
-	clientEnd, serverEnd := net.Pipe()
-	go func() {
-		_ = serveRemote(serverEnd, serverEnd)
-		serverEnd.Close()
-	}()
-	return clientEnd, clientEnd, nil
-}
-
-type demoSessionInfo struct {
-	Name, CWD, Command, Activity string
-	Banner                       string
-}
-
-var demoSessions = []demoSessionInfo{
-	{Name: "claude-demo", CWD: "/home/demo/lam", Command: "claude", Activity: "active", Banner: "Claude Code"},
-	{Name: "shell", CWD: "/home/demo", Command: "bash", Activity: "quiet", Banner: "bash"},
-}
-
-type demoBackend struct{}
-
-func (demoBackend) Name() string { return "demo" }
-func (demoBackend) Create(name, cwd, command string) error {
-	return errors.New("the demo host cannot create sessions")
-}
-func (demoBackend) Kill(string) error { return errors.New("the demo host cannot kill sessions") }
-func (demoBackend) History(string) (string, error) {
-	return "", nil
-}
-func (demoBackend) Send(string, string) error { return nil }
-func (demoBackend) List() ([]sessionInfo, error) {
-	var out []sessionInfo
-	for i, s := range demoSessions {
-		out = append(out, sessionInfo{Name: s.Name, CWD: s.CWD, Command: s.Command, Activity: s.Activity,
-			Created: time.Now().Add(-time.Duration(i+1) * time.Hour)})
-	}
-	return out, nil
-}
-
-// OpenAttachStream attaches to a demo session.
-func (demoBackend) OpenAttachStream(name string, _, _ int) (io.ReadWriteCloser, error) {
-	for _, s := range demoSessions {
-		if s.Name == name {
-			client, session := net.Pipe()
-			go demoSession(session, s)
-			return client, nil
-		}
-	}
-	return nil, noSession(name)
-}
-
-// demoSession plays one attached client: it sends a screen, streams scripted
-// colored output, and echoes what is typed.
-func demoSession(conn net.Conn, info demoSessionInfo) {
-	defer conn.Close()
-	reader := bufio.NewReader(conn)
-	var wmu sync.Mutex
-	send := func(typ frameType, text string) error {
-		wmu.Lock()
-		defer wmu.Unlock()
-		return writeFrame(conn, typ, []byte(text))
-	}
-	const prompt = "\x1b[1;32mdemo@lam\x1b[0m:\x1b[1;34m~\x1b[0m$ "
-	if send(frameSnapshot, "\x1b[2J\x1b[H") != nil {
-		return
-	}
-	script := []string{
-		"\x1b[1;38;2;140;200;140m  lam demo: " + info.Banner + "\x1b[0m\r\n",
-		"\x1b[2m  scripted output, nothing here is a real host\x1b[0m\r\n\r\n",
-		"\x1b[31mred\x1b[0m \x1b[32mgreen\x1b[0m \x1b[33myellow\x1b[0m \x1b[34mblue\x1b[0m \x1b[35mmagenta\x1b[0m \x1b[36mcyan\x1b[0m\r\n",
-		"\x1b[1mbold\x1b[0m \x1b[3mitalic\x1b[0m \x1b[4munderline\x1b[0m \x1b[7mreverse\x1b[0m\r\n",
-		"\x1b[38;5;208m256-color orange\x1b[0m  \x1b[38;2;140;200;140mtruecolor green\x1b[0m\r\n\r\n",
-		"\x1b[32m+\x1b[0m added a thing\r\n\x1b[31m-\x1b[0m removed a thing\r\n\r\n",
-		"Type something; it is echoed back.\r\n" + prompt,
-	}
-	go func() {
-		for _, line := range script {
-			if send(frameOutput, line) != nil {
-				return
-			}
-			time.Sleep(150 * time.Millisecond)
-		}
-	}()
-	line := 0
-	for {
-		typ, payload, err := readFrame(reader)
-		if err != nil {
-			return
-		}
-		switch typ {
-		case frameInput:
-			var echo []byte
-			for _, b := range payload {
-				switch b {
-				case '\r':
-					echo = append(echo, "\r\n"+prompt...)
-					line = 0
-				case 0x7f:
-					if line > 0 {
-						echo = append(echo, "\b \b"...)
-						line--
-					}
-				default:
-					echo = append(echo, b)
-					line++
-				}
-			}
-			if send(frameOutput, string(echo)) != nil {
-				return
-			}
-		case frameResize:
-			if cols, rows, ok := parseResize(payload); ok {
-				if send(frameOutput, fmt.Sprintf("\x1b[2m[resized to %dx%d]\x1b[0m\r\n", cols, rows)) != nil {
-					return
-				}
-			}
-		case frameOutput, frameSnapshot: // only sessions send these
-		}
-	}
-}

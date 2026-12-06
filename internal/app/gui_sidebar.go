@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"gioui.org/f32"
 	"gioui.org/font"
@@ -32,7 +33,7 @@ func providerName(s sessionInfo) string {
 	}
 	kind := strings.ToLower(commandName(s.Command))
 	if kind == "" {
-		kind = strings.ToLower(strings.SplitN(shortName(s.Name), "-", 2)[0])
+		kind = strings.ToLower(strings.SplitN(s.Name, "-", 2)[0])
 	}
 	switch {
 	case s.Shell, kind == "shell", kind == "terminal", kind == "bash", kind == "zsh", kind == "fish", kind == "sh":
@@ -118,7 +119,7 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 			g.mu.Lock()
 			sel := g.selected
 			g.mu.Unlock()
-			if i := slices.IndexFunc(rows, func(r guiRow) bool { return r.isSession() && r.s.Name == sel }); i >= 0 {
+			if i := slices.IndexFunc(rows, func(r guiRow) bool { return r.isSession() && r.s.ref() == sel }); i >= 0 {
 				if p := g.list.Position; i < p.First {
 					g.list.ScrollTo(i)
 				} else if i >= p.First+p.Count-1 && p.Count > 1 {
@@ -252,7 +253,7 @@ func (g *guiApp) layoutEmptyList(gtx layout.Context, listErr string, pad int) {
 		y += gtx.Dp(40)
 	}
 	label := "Connect to a host"
-	if g.remote.Load() {
+	if g.link.Load() != nil {
 		label = "Change host"
 	}
 	g.buttonStyled(gtx, "empty-connect", label, image.Pt(x, y), false, false, false)
@@ -383,11 +384,11 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int) layout.Dimensi
 	w := gtx.Constraints.Max.X
 	h := gtx.Dp(sidebarRowH)
 	s := r.s
-	click := g.rowClicks[s.Name]
+	click := g.rowClicks[s.ref()]
 	if click == nil {
 		click = new(widget.Clickable)
-		g.rowClicks[s.Name] = click
-		g.rowTags[s.Name] = new(bool)
+		g.rowClicks[s.ref()] = click
+		g.rowTags[s.ref()] = new(bool)
 	}
 	for {
 		ev, ok := click.Update(gtx)
@@ -395,7 +396,7 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int) layout.Dimensi
 			break
 		}
 		if ev.NumClicks > 0 {
-			g.selectSession(s.Name)
+			g.selectSession(s.ref())
 			g.focus = focusMain
 			if ev.NumClicks == 2 {
 				g.openRename(s)
@@ -403,7 +404,7 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int) layout.Dimensi
 		}
 	}
 	// Right click opens the session's menu where the pointer is.
-	tag := g.rowTags[s.Name]
+	tag := g.rowTags[s.ref()]
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
 		if !ok {
@@ -413,9 +414,9 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int) layout.Dimensi
 			g.openRowMenu(s)
 		}
 	}
-	selected := s.Name == g.selected
+	selected := s.ref() == g.selected
 	hovered := click.Hovered()
-	menuOpen := g.menu != nil && g.menu.s.Name == s.Name
+	menuOpen := g.menu != nil && g.menu.s.ref() == s.ref()
 	inner := image.Rect(pad/2, gtx.Dp(1), w-pad/2, h-gtx.Dp(1))
 	dims := click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		rr := clip.UniformRRect(inner, gtx.Dp(g.th.ItemRadius))
@@ -490,7 +491,7 @@ func (g *guiApp) rowPhase(s sessionInfo) sessionPhase {
 	g.mu.Lock()
 	hold := g.holdName
 	g.mu.Unlock()
-	if s.Name == hold && st == stateIdle {
+	if s.ref() == hold && st == stateIdle {
 		return stateUnread
 	}
 	return st
@@ -553,8 +554,9 @@ func (g *guiApp) layoutStateLabel(gtx layout.Context, r guiRow, pad int) layout.
 }
 
 // layoutMachineRow is a machine, as herdr shows one: its icon and name, then
-// + (a new session there), a dot (green while connected) and the chevron that
-// folds it. A host not connected connects when clicked.
+// + (a new session there), a dot (green while connected, yellow while the
+// link comes back, red once it gave up) and the chevron that folds it. A
+// host not connected connects when clicked, one that gave up tries again.
 func (g *guiApp) layoutMachineRow(gtx layout.Context, r guiRow, pad int) layout.Dimensions {
 	w := gtx.Constraints.Max.X
 	h := gtx.Dp(32)
@@ -563,11 +565,19 @@ func (g *guiApp) layoutMachineRow(gtx layout.Context, r guiRow, pad int) layout.
 		c = new(widget.Clickable)
 		g.headers[r.host] = c
 	}
+	var link linkState = &linkUp{}
+	if l := g.link.Load(); r.connected && l != nil && l.host == r.host {
+		link = l.State()
+	}
+	_, up := link.(*linkUp)
 	if c.Clicked(gtx) {
-		if r.connected {
-			g.toggleHost(r.host)
-		} else {
+		switch {
+		case !r.connected:
 			g.connectTo(r.host)
+		case !up:
+			g.link.Load().Reconnect()
+		default:
+			g.toggleHost(r.host)
 		}
 	}
 	inner := image.Rect(pad/2, gtx.Dp(1), w-pad/2, h-gtx.Dp(1))
@@ -598,7 +608,18 @@ func (g *guiApp) layoutMachineRow(gtx layout.Context, r guiRow, pad int) layout.
 	// The dot: green while connected, hollow for a host to connect to.
 	dot := f32.Pt(float32(right-gtx.Dp(4)), float32(cy)+0.5)
 	if r.connected {
-		fillCircle(gtx, dot, float32(gtx.Dp(3.5)), g.th.Palette16[2])
+		dotColor := g.th.Palette16[2]
+		switch link.(type) {
+		case *linkRetrying:
+			dotColor = g.th.Palette16[3]
+		case *linkStopped:
+			dotColor = g.th.Palette16[1]
+		case *linkUp:
+		}
+		fillCircle(gtx, dot, float32(gtx.Dp(3.5)), dotColor)
+		if !up {
+			gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(time.Second)}) // the countdown
+		}
 	} else {
 		strokeCircle(gtx, dot, float32(gtx.Dp(3)), float32(max(1, gtx.Dp(1.2))), g.th.TextFaint)
 	}
@@ -620,6 +641,8 @@ func (g *guiApp) layoutMachineRow(gtx layout.Context, r guiRow, pad int) layout.
 	if c.Hovered() && !g.clickable("machine-new-"+r.host).Hovered() {
 		switch {
 		case r.host == "":
+		case linkNote(link) != "":
+			g.tooltip(gtx, image.Rect(0, 0, w, h), linkNote(link))
 		case r.connected:
 			g.tooltip(gtx, image.Rect(0, 0, w, h), "Connected · disconnect or forget from the right-click menu")
 		default:
@@ -648,13 +671,13 @@ func (g *guiApp) machineMenu(gtx layout.Context, r guiRow, size image.Point) {
 			if r.connected {
 				items = append(items, menuItem{"Disconnect", icX, true, func() {
 					g.connID++
-					g.switchBackend(nil)
+					g.switchLink(nil)
 				}})
 			}
 			items = append(items, menuItem{"Forget", icStop, true, func() {
 				if r.connected {
 					g.connID++
-					g.switchBackend(nil)
+					g.switchLink(nil)
 				}
 				g.forgetHost(host)
 			}})
@@ -670,11 +693,10 @@ func (g *guiApp) machineMenu(gtx layout.Context, r guiRow, size image.Point) {
 
 // machineTag is what a machine row's right clicks are delivered to.
 func (g *guiApp) machineTag(host string) *bool {
-	key := "\x02" + host
-	t := g.rowTags[key]
+	t := g.hostTags[host]
 	if t == nil {
 		t = new(bool)
-		g.rowTags[key] = t
+		g.hostTags[host] = t
 	}
 	return t
 }

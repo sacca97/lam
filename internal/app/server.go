@@ -17,7 +17,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/signal"
@@ -42,9 +41,10 @@ func serverSocket() string { return filepath.Join(socketDir(), ".server.sock") }
 
 // serverHello says which lam a server is, so a newer one can take over.
 type serverHello struct {
-	PID     int   `json:"pid"`
-	Built   int64 `json:"built"` // modification time of its executable, unix nanoseconds
-	Version int   `json:"handoff"`
+	PID     int    `json:"pid"`
+	Built   int64  `json:"built"` // modification time of its executable, unix nanoseconds
+	Version int    `json:"handoff"`
+	Home    string `json:"home,omitempty"` // the home folder of its machine, for clients on another
 }
 
 // binaryBuilt is when the lam at path was built (installed), for telling an
@@ -71,6 +71,7 @@ type lamServer struct {
 
 	watchMu  sync.Mutex
 	watchers map[chan struct{}]struct{}
+	watching int // clients watching, who keep the server from exiting (guarded by mu)
 }
 
 func newLamServer() *lamServer {
@@ -168,7 +169,7 @@ func claimServerSocket() (*net.UnixListener, error) {
 		return nil, err
 	}
 	defer func() { _ = syscall.Flock(int(dir.Fd()), syscall.LOCK_UN) }()
-	if _, err := askServerHello(300 * time.Millisecond); err == nil {
+	if _, err := localClient.hello(300 * time.Millisecond); err == nil {
 		return nil, errServerRunning
 	}
 	os.Remove(serverSocket()) // stale socket from a server that died without cleaning up
@@ -209,7 +210,8 @@ func (s *lamServer) handle(conn *net.UnixConn) {
 	case reqWatch:
 		_ = conn.SetDeadline(time.Time{})
 		s.watch(conn)
-	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqSend, reqStatus, reqClearUnread:
+	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqSend, reqStatus, reqClearUnread,
+		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable:
 		resp, err := s.answer(req, payload)
 		switch {
 		case errors.Is(err, errNoSession):
@@ -227,7 +229,8 @@ func (s *lamServer) handle(conn *net.UnixConn) {
 func (s *lamServer) answer(req request, payload []byte) ([]byte, error) {
 	switch req {
 	case reqHello:
-		return json.Marshal(serverHello{PID: os.Getpid(), Built: s.built, Version: servedHandoffVersion()})
+		home, _ := os.UserHomeDir()
+		return json.Marshal(serverHello{PID: os.Getpid(), Built: s.built, Version: servedHandoffVersion(), Home: home})
 	case reqCreate:
 		var r createRequest
 		if err := json.Unmarshal(payload, &r); err != nil {
@@ -259,9 +262,50 @@ func (s *lamServer) answer(req request, payload []byte) ([]byte, error) {
 			return nil, errNoSession
 		}
 		return h.answer(req)
+	case reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable:
+		return answerAboutMachine(req, payload)
 	case reqAttach, reqHandoff, reqWatch:
 	}
 	return nil, fmt.Errorf("request %d is not answered once", req)
+}
+
+// answerAboutMachine serves what a client on another machine asks about this
+// one: its folders, its agents and its sessions to restore.
+func answerAboutMachine(req request, payload []byte) ([]byte, error) {
+	switch req {
+	case reqResolveDir, reqCompleteDir:
+		var r dirRequest
+		if err := json.Unmarshal(payload, &r); err != nil {
+			return nil, err
+		}
+		if req == reqResolveDir {
+			dir, err := resolveSessionDir(r.Input, r.Base)
+			return []byte(dir), err
+		}
+		dirs, err := completeSessionDirs(r.Input, r.Base)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(dirs)
+	case reqLaunchers:
+		return json.Marshal(installedLaunchers())
+	case reqRestorable:
+		return json.Marshal(restorableSessions())
+	case reqRestore, reqDiscardRestorable:
+		var names []string
+		if err := json.Unmarshal(payload, &names); err != nil {
+			return nil, err
+		}
+		if req == reqDiscardRestorable {
+			manifestForget(names...)
+			return nil, nil
+		}
+		restored, failures := restoreNamed(names)
+		return json.Marshal(restoreResult{Restored: restored, Failures: failures})
+	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqSend, reqStatus, reqClearUnread,
+		reqAttach, reqHandoff, reqWatch:
+	}
+	return nil, fmt.Errorf("request %d is not about the machine", req)
 }
 
 // attach makes conn the stream of the session it names. It reports true
@@ -323,9 +367,17 @@ func (s *lamServer) nameTakenLocked(name string) bool {
 	return starting || s.findLocked(name) != nil
 }
 
+// create starts a session. One asked for from another machine comes with no
+// environment and maybe no folder: it gets the server's, and the home folder.
 func (s *lamServer) create(req createRequest) error {
 	if err := validSessionName(req.Name); err != nil {
 		return err
+	}
+	if req.CWD == "" {
+		req.CWD, _ = os.UserHomeDir()
+	}
+	if st, err := os.Stat(req.CWD); err != nil || !st.IsDir() {
+		return fmt.Errorf("directory %q does not exist", req.CWD)
 	}
 	s.mu.Lock()
 	if s.stopping || s.handing {
@@ -404,8 +456,20 @@ func (s *lamServer) notify() {
 }
 
 // watch keeps conn until the client goes, sending an event after each
-// change. The first event says the watch is set up.
+// change. The first event says the watch is set up. While a client watches,
+// the server stays: a window connected to this machine from another has its
+// sessions to show, or none, rather than a server that went away.
 func (s *lamServer) watch(conn *net.UnixConn) {
+	s.mu.Lock()
+	s.watching++
+	s.checkIdleLocked()
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.watching--
+		s.checkIdleLocked()
+		s.mu.Unlock()
+	}()
 	ch := make(chan struct{}, 1)
 	s.watchMu.Lock()
 	if s.watchers == nil {
@@ -487,33 +551,10 @@ func (w *sessionWatch) signal() {
 // next) at once.
 func (w *sessionWatch) run() {
 	for {
-		hello, err := askServerHello(time.Second)
-		var conn net.Conn
-		if err == nil {
-			conn, err = net.DialTimeout("unix", serverSocket(), time.Second)
-		}
-		if err == nil && writeFrame(conn, reqWatch, nil) == nil {
-			stop := make(chan struct{})
-			go func() { // a finished watch closes the connection to end the read
-				select {
-				case <-w.done:
-					conn.Close()
-				case <-stop:
-				}
-			}()
-			for {
-				typ, _, err := readRawFrame(conn)
-				if err != nil || answer(typ) != answerEvent {
-					break
-				}
-				w.pid.Store(int64(hello.PID))
-				w.signal()
-			}
-			close(stop)
-		}
-		if conn != nil {
-			conn.Close()
-		}
+		_ = localClient.watch(w.done, func(pid int) {
+			w.pid.Store(int64(pid))
+			w.signal()
+		})
 		if w.pid.Swap(0) != 0 {
 			w.signal() // look again: the sessions may have moved on
 			if !w.sleep(100 * time.Millisecond) {
@@ -551,12 +592,19 @@ func (s *lamServer) checkIdleLocked() {
 		s.exitLocked()
 		return
 	}
+	if s.watching > 0 {
+		if s.idle != nil {
+			s.idle.Stop()
+			s.idle = nil
+		}
+		return
+	}
 	if s.idle == nil {
 		s.idle = time.AfterFunc(serverIdle(), func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.idle = nil
-			if len(s.sessions) == 0 && len(s.starting) == 0 && !s.handing && !s.stopping {
+			if len(s.sessions) == 0 && len(s.starting) == 0 && s.watching == 0 && !s.handing && !s.stopping {
 				s.stopping = true
 				s.exitLocked()
 			}
@@ -602,44 +650,10 @@ func (s *lamServer) stopAll(sig os.Signal) {
 
 // --- Clients ---
 
-// askServer sends one request to the server and returns its answer. A server
-// that hangs up without one is older than this lam and does not know the
-// request: it is taken over, and asked again.
-func askServer(req request, payload []byte, timeout time.Duration) ([]byte, error) {
-	resp, err := askServerOnce(req, payload, timeout)
-	if errors.Is(err, io.EOF) && req != reqHello {
-		upgradeServerIfOlder()
-		resp, err = askServerOnce(req, payload, timeout)
-	}
-	return resp, err
-}
-
-func askServerOnce(req request, payload []byte, timeout time.Duration) ([]byte, error) {
-	conn, err := net.DialTimeout("unix", serverSocket(), timeout)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(max(timeout, 10*time.Second)))
-	if err := writeFrame(conn, req, payload); err != nil {
-		return nil, err
-	}
-	return readAnswer(conn)
-}
-
 // noServer reports whether err means no server listens on the socket.
 func noServer(err error) bool {
 	var op *net.OpError
 	return errors.As(err, &op) && op.Op == "dial"
-}
-
-func askServerHello(timeout time.Duration) (serverHello, error) {
-	var hello serverHello
-	resp, err := askServer(reqHello, nil, timeout)
-	if err == nil {
-		err = json.Unmarshal(resp, &hello)
-	}
-	return hello, err
 }
 
 // startServerProcess starts `lam server` detached, so it outlives lam.
@@ -659,14 +673,14 @@ func startServerProcess(args ...string) error {
 // ensureServer makes sure a server runs, and that it is not older than this
 // lam: an older one is taken over first.
 func ensureServer() error {
-	hello, err := askServerHello(300 * time.Millisecond)
+	hello, err := localClient.hello(300 * time.Millisecond)
 	if err != nil {
 		if err := startServerProcess(); err != nil {
 			return err
 		}
 		wait := 2 * time.Millisecond
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
-			if hello, err = askServerHello(200 * time.Millisecond); err == nil {
+			if hello, err = localClient.hello(200 * time.Millisecond); err == nil {
 				break
 			}
 			time.Sleep(wait)
@@ -704,7 +718,7 @@ func upgradeServer(old serverHello) error {
 		return err
 	}
 	for deadline := time.Now().Add(handoffTimeout + 5*time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if hello, err := askServerHello(200 * time.Millisecond); err == nil && hello.PID != old.PID {
+		if hello, err := localClient.hello(200 * time.Millisecond); err == nil && hello.PID != old.PID {
 			return nil
 		}
 	}
@@ -714,7 +728,7 @@ func upgradeServer(old serverHello) error {
 // upgradeServerIfOlder takes a running server over if it is older than this
 // lam. It starts none.
 func upgradeServerIfOlder() {
-	hello, err := askServerHello(300 * time.Millisecond)
+	hello, err := localClient.hello(300 * time.Millisecond)
 	if err == nil && serverOutdated(hello) {
 		if err := upgradeServer(hello); err != nil {
 			logEvent("server upgrade: %v", err)
@@ -733,7 +747,7 @@ func serverCreate(name, cwd, command string) error {
 		if err := ensureServer(); err != nil {
 			return fmt.Errorf("%w: %v", errNoServer, err)
 		}
-		_, err := askServer(reqCreate, req, time.Second)
+		_, err := localClient.ask(reqCreate, req, time.Second)
 		var refusal serverRefusal
 		if err == nil || errors.As(err, &refusal) && string(refusal) != errServerBusy {
 			return err

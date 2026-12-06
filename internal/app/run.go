@@ -94,13 +94,12 @@ func Run() {
 			fmt.Fprintf(os.Stderr, "opened %s in a window\n", host)
 			return
 		case "remote":
-			// The other end of `lam ssh`: speaks the protocol on stdin and stdout.
-			if len(os.Args) != 2 && !(len(os.Args) == 3 && os.Args[2] == "--stdio") {
-				fmt.Fprintln(os.Stderr, "usage: lam remote [--stdio] (run by `lam ssh` on the remote host)")
+			// What `lam ssh` runs on the host: its server, and where it listens.
+			if len(os.Args) != 2 {
+				fmt.Fprintln(os.Stderr, "usage: lam remote (run by `lam ssh` on the remote host)")
 				os.Exit(2)
 			}
-			go upgradeServerIfOlder() // a newer lam takes the session server over
-			if err := serveRemote(os.Stdin, os.Stdout); err != nil {
+			if err := remoteCmd(os.Stdout); err != nil {
 				fmt.Fprintf(os.Stderr, "remote: %v\n", err)
 				os.Exit(1)
 			}
