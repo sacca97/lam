@@ -8,17 +8,17 @@ import (
 
 // uiSettings are the interface preferences kept between runs.
 type uiSettings struct {
-	SidebarWidth      int         `json:"sidebarWidth,omitempty"`      // 0 keeps the default
-	FoldedHosts       []string    `json:"foldedHosts,omitempty"`       // machines folded in the sidebar, "" for this one
-	MuteNotifications bool        `json:"muteNotifications,omitempty"` // no desktop notification when an agent finishes
-	GUIFontSize       float32     `json:"guiFontSize,omitempty"`       // terminal text size in lam-gui, in sp
-	GUILastHost       string      `json:"guiLastHost,omitempty"`       // the host lam-gui last connected to
-	GUIGroup          string      `json:"guiGroup,omitempty"`          // the sidebar lists sessions by project (default) or by "state"
-	GUIHosts          []string    `json:"guiHosts,omitempty"`          // hosts lam-gui connected to, latest first: shown in the sidebar to connect again
-	NoUpdateCheck     bool        `json:"noUpdateCheck,omitempty"`     // do not look for a newer release in the window
-	GUITheme          string      `json:"guiTheme,omitempty"`          // "dark" (default) or "light"
-	GUISidebarWidth   float32     `json:"guiSidebarWidth,omitempty"`   // lam-gui sidebar width in dp; 0 keeps the default
-	Layouts           []*paneNode `json:"layouts,omitempty"`           // the split panes, by session name, in the window
+	SidebarWidth      int          `json:"sidebarWidth,omitempty"`      // 0 keeps the default
+	FoldedHosts       []string     `json:"foldedHosts,omitempty"`       // machines folded in the sidebar, "" for this one
+	MuteNotifications bool         `json:"muteNotifications,omitempty"` // no desktop notification when an agent finishes
+	GUIFontSize       float32      `json:"guiFontSize,omitempty"`       // terminal text size in lam-gui, in sp
+	GUILastHost       string       `json:"guiLastHost,omitempty"`       // the host lam-gui last connected to
+	GUIGroup          string       `json:"guiGroup,omitempty"`          // the sidebar lists sessions by project (default) or by "state"
+	GUIHosts          []string     `json:"guiHosts,omitempty"`          // hosts lam-gui connected to, latest first: shown in the sidebar to connect again
+	NoUpdateCheck     bool         `json:"noUpdateCheck,omitempty"`     // do not look for a newer release in the window
+	GUITheme          string       `json:"guiTheme,omitempty"`          // "dark" (default) or "light"
+	GUISidebarWidth   float32      `json:"guiSidebarWidth,omitempty"`   // lam-gui sidebar width in dp; 0 keeps the default
+	Layouts           []*savedPane `json:"layouts,omitempty"`           // the split panes, by session name, in the window
 }
 
 func settingsPath() string { return filepath.Join(stateDir(), "settings.json") }

@@ -3,7 +3,6 @@
 package app
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 	"strings"
@@ -150,7 +149,7 @@ func (g *guiApp) layoutMenu(gtx layout.Context, m *menu) {
 	defer op.Offset(m.at).Push(gtx.Ops).Pop()
 	g.panel(gtx, m.rect)
 	for i, it := range m.items {
-		c := g.clickable(fmt.Sprintf("menu-%d", i))
+		c := g.clickable(clickID{name: "menu", i: i})
 		if c.Clicked(gtx) {
 			g.overlay = nil
 			gtx.Execute(op.InvalidateCmd{})
@@ -188,7 +187,7 @@ const (
 
 // button draws a button with words with its right (alignRight) or left edge
 // at pt.X, centred on pt.Y, and returns its width and whether it was clicked.
-func (g *guiApp) button(gtx layout.Context, id, label string, pt image.Point, alignRight bool, kind buttonKind) (int, bool) {
+func (g *guiApp) button(gtx layout.Context, id clickID, label string, pt image.Point, alignRight bool, kind buttonKind) (int, bool) {
 	gl, tw, _ := g.shape(gtx, g.th.SmallSize, font.Medium, label, 1<<20)
 	padX, h, radius := gtx.Dp(14), gtx.Dp(32), gtx.Dp(g.th.ItemRadius)
 	if kind == btnToast {
@@ -245,7 +244,7 @@ func (g *guiApp) button(gtx layout.Context, id, label string, pt image.Point, al
 
 // iconButton draws a square icon button, transparent until hovered (red
 // when danger), with a tooltip, and reports whether it was clicked.
-func (g *guiApp) iconButton(gtx layout.Context, id string, r image.Rectangle, tip string, danger bool, icon func(layout.Context, image.Point, color.NRGBA)) bool {
+func (g *guiApp) iconButton(gtx layout.Context, id clickID, r image.Rectangle, tip string, danger bool, icon func(layout.Context, image.Point, color.NRGBA)) bool {
 	c := g.clickable(id)
 	clicked := c.Clicked(gtx)
 	hovered := c.Hovered()

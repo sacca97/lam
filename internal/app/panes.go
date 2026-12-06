@@ -1,6 +1,9 @@
 package app
 
-import "image"
+import (
+	"image"
+	"slices"
+)
 
 // Every pane is a terminal, and every terminal is a session. A layout splits
 // the window's main area into panes, right or down, as deep as wanted. The
@@ -13,93 +16,62 @@ const (
 	splitDown                      // one above the other
 )
 
-// paneNode is a layout: a leaf shows its session; a split shows A and B,
-// A taking Ratio of the room.
-type paneNode struct {
-	sessionRef
-	Dir   splitDir  `json:"dir,omitempty"`
-	Ratio float32   `json:"ratio,omitempty"`
-	A     *paneNode `json:"a,omitempty"`
-	B     *paneNode `json:"b,omitempty"`
+// paneNode is a layout: a pane showing one session, or a split of two.
+type paneNode interface{ isPaneNode() }
 
-	rect  image.Rectangle // laid out last frame, in main-area coordinates
-	tag   bool            // the divider, for dragging
-	hover bool            // the pointer is over the divider, or drags it
-	drag  bool            // the divider is being dragged
+type paneLeaf struct{ ref sessionRef }
+
+// paneSplit shows a and b side by side (splitRight) or one above the other,
+// a taking ratio of the room.
+type paneSplit struct {
+	dir   splitDir
+	ratio float32
+	a, b  paneNode
 }
 
-func (n *paneNode) leaf() bool { return n.A == nil || n.B == nil }
+func (*paneLeaf) isPaneNode()  {}
+func (*paneSplit) isPaneNode() {}
 
-// names are the sessions of the layout, in reading order.
-func (n *paneNode) names() []sessionRef {
-	if n == nil {
-		return nil
+// paneNames are the sessions of a layout, in reading order.
+func paneNames(n paneNode) []sessionRef {
+	switch n := n.(type) {
+	case *paneLeaf:
+		return []sessionRef{n.ref}
+	case *paneSplit:
+		return append(paneNames(n.a), paneNames(n.b)...)
 	}
-	if n.leaf() {
-		return []sessionRef{n.sessionRef}
-	}
-	return append(n.A.names(), n.B.names()...)
+	return nil
 }
 
-func (n *paneNode) find(name sessionRef) *paneNode {
-	if n == nil {
-		return nil
-	}
-	if n.leaf() {
-		if n.sessionRef == name {
-			return n
+// mapLeaves puts f's answer for each leaf in its place; a split one of
+// whose sides becomes nil is replaced by the other side. Splits are changed
+// in place, so they keep their identity.
+func mapLeaves(n paneNode, f func(*paneLeaf) paneNode) paneNode {
+	switch n := n.(type) {
+	case *paneLeaf:
+		return f(n)
+	case *paneSplit:
+		a, b := mapLeaves(n.a, f), mapLeaves(n.b, f)
+		switch {
+		case a == nil:
+			return b
+		case b == nil:
+			return a
 		}
-		return nil
-	}
-	if f := n.A.find(name); f != nil {
-		return f
-	}
-	return n.B.find(name)
-}
-
-// splitAt puts name next to the leaf at, which keeps its place.
-func (n *paneNode) splitAt(at, name sessionRef, dir splitDir) {
-	if leaf := n.find(at); leaf != nil {
-		*leaf = paneNode{Dir: dir, Ratio: 0.5, A: &paneNode{sessionRef: at}, B: &paneNode{sessionRef: name}}
-	}
-}
-
-// without is the layout with the leaves keep rejects taken out; its sibling
-// takes a removed leaf's place. Nil when nothing is left.
-func (n *paneNode) without(drop func(sessionRef) bool) *paneNode {
-	if n == nil {
-		return nil
-	}
-	if n.leaf() {
-		if drop(n.sessionRef) {
-			return nil
-		}
+		n.a, n.b = a, b
 		return n
 	}
-	n.A, n.B = n.A.without(drop), n.B.without(drop)
-	switch {
-	case n.A == nil:
-		return n.B
-	case n.B == nil:
-		return n.A
-	}
-	return n
-}
-
-func (n *paneNode) renamed(old, name sessionRef) {
-	if leaf := n.find(old); leaf != nil {
-		leaf.sessionRef = name
-	}
+	return nil
 }
 
 // paneLayouts are the splits kept between runs. A session is in one layout
 // at most; a layout of one pane is not kept, since a session alone needs none.
-type paneLayouts []*paneNode
+type paneLayouts []*paneSplit
 
 // of is the layout a session is in, or nil.
-func (ls paneLayouts) of(name sessionRef) *paneNode {
+func (ls paneLayouts) of(name sessionRef) *paneSplit {
 	for _, l := range ls {
-		if l.find(name) != nil {
+		if slices.Contains(paneNames(l), name) {
 			return l
 		}
 	}
@@ -113,34 +85,31 @@ func (ls *paneLayouts) place(at, name sessionRef, dir splitDir) {
 	}
 	ls.drop(name)
 	if l := ls.of(at); l != nil {
-		l.splitAt(at, name, dir)
+		mapLeaves(l, func(l *paneLeaf) paneNode {
+			if l.ref == at {
+				return &paneSplit{dir: dir, ratio: 0.5, a: l, b: &paneLeaf{name}}
+			}
+			return l
+		})
 		return
 	}
-	root := &paneNode{sessionRef: at}
-	root.splitAt(at, name, dir)
-	*ls = append(*ls, root)
+	*ls = append(*ls, &paneSplit{dir: dir, ratio: 0.5, a: &paneLeaf{at}, b: &paneLeaf{name}})
 }
 
 // drop takes sessions out of their layouts and reports whether any was in one.
 func (ls *paneLayouts) drop(names ...sessionRef) bool {
-	gone := func(n sessionRef) bool {
-		for _, x := range names {
-			if x == n {
-				return true
-			}
-		}
-		return false
-	}
-	out := (*ls)[:0]
 	changed := false
+	out := (*ls)[:0]
 	for _, l := range *ls {
-		before := len(l.names())
-		l = l.without(gone)
-		if l == nil || len(l.names()) != before {
-			changed = true
-		}
-		if l != nil && !l.leaf() {
-			out = append(out, l)
+		kept := mapLeaves(l, func(leaf *paneLeaf) paneNode {
+			if slices.Contains(names, leaf.ref) {
+				changed = true
+				return nil
+			}
+			return leaf
+		})
+		if kept, ok := kept.(*paneSplit); ok {
+			out = append(out, kept)
 		}
 	}
 	*ls = out
@@ -149,15 +118,58 @@ func (ls *paneLayouts) drop(names ...sessionRef) bool {
 
 func (ls paneLayouts) rename(old, name sessionRef) {
 	for _, l := range ls {
-		l.renamed(old, name)
+		mapLeaves(l, func(leaf *paneLeaf) paneNode {
+			if leaf.ref == old {
+				leaf.ref = name
+			}
+			return leaf
+		})
 	}
 }
 
+// savedPane is a layout as the settings keep it: a leaf names its session,
+// a split has A and B.
+type savedPane struct {
+	sessionRef
+	Dir   splitDir   `json:"dir,omitempty"`
+	Ratio float32    `json:"ratio,omitempty"`
+	A     *savedPane `json:"a,omitempty"`
+	B     *savedPane `json:"b,omitempty"`
+}
+
+func (ls paneLayouts) saved() []*savedPane {
+	var save func(paneNode) *savedPane
+	save = func(n paneNode) *savedPane {
+		switch n := n.(type) {
+		case *paneLeaf:
+			return &savedPane{sessionRef: n.ref}
+		case *paneSplit:
+			return &savedPane{Dir: n.dir, Ratio: n.ratio, A: save(n.a), B: save(n.b)}
+		}
+		return nil
+	}
+	out := make([]*savedPane, len(ls))
+	for i, l := range ls {
+		out[i] = save(l)
+	}
+	return out
+}
+
 // loadLayouts keeps the saved layouts that still split something.
-func loadLayouts(saved []*paneNode) paneLayouts {
+func loadLayouts(saved []*savedPane) paneLayouts {
+	var load func(*savedPane) paneNode
+	load = func(p *savedPane) paneNode {
+		if p.A == nil || p.B == nil {
+			return &paneLeaf{p.sessionRef}
+		}
+		return &paneSplit{dir: p.Dir, ratio: p.Ratio, a: load(p.A), b: load(p.B)}
+	}
 	var out paneLayouts
-	for _, l := range saved {
-		if l != nil && !l.leaf() {
+	for _, p := range saved {
+		if p == nil {
+			continue
+		}
+		if l, ok := load(p).(*paneSplit); ok {
 			out = append(out, l)
 		}
 	}

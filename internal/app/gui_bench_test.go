@@ -172,15 +172,11 @@ func BenchmarkLayoutSidebar200(b *testing.B) {
 
 func BenchmarkSidebarRows200(b *testing.B) {
 	g := benchSidebarApp(200)
-	vis := g.visible()
-	var rows []guiRow
-	rows = g.sidebarRowsInto(rows[:0], vis)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		rows = g.sidebarRowsInto(rows[:0], vis)
+		_ = g.sidebarRows()
 	}
-	_ = rows
 }
 
 func BenchmarkHoverLink(b *testing.B) {
@@ -213,7 +209,6 @@ func BenchmarkPaletteMatches200(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		d.cache.valid = false
 		_ = d.matches(g)
 	}
 }

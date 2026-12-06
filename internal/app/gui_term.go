@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unsafe"
 
 	"gioui.org/f32"
 	"gioui.org/io/clipboard"
@@ -68,8 +69,6 @@ type termView struct {
 	gesture    termGesture // what the press in progress does; nil when none
 	hoverBar   bool
 	blinkStart time.Time
-	curOp      paint.ImageOp // the block cursor's image, kept while its key holds
-	curKey     cursorKey
 	gbuf       []byte
 	onPress    func()            // a click in the pane: it takes the keyboard
 	onLink     func(string) bool // a Ctrl or Cmd click on a link: reports whether it opened
@@ -82,6 +81,7 @@ type termView struct {
 	pending float32
 
 	legibleCache map[[3]color.NRGBA]color.NRGBA
+	style        ghosttyStyle
 }
 
 type termModes struct {
@@ -91,12 +91,12 @@ type termModes struct {
 }
 
 type termRenderKey struct {
-	font   *termFont
-	fbGen  uint64
-	cols   int
-	cellW  int
-	cellH  int
-	bg     color.NRGBA
+	font  *termFont
+	fbGen uint64
+	cols  int
+	cellW int
+	cellH int
+	bg    color.NRGBA
 }
 
 // termLine is one screen row: its cells as last read, and the image they
@@ -126,8 +126,8 @@ type termCell struct {
 type termGesture interface{ isTermGesture() }
 
 type (
-	selecting   struct{}                         // drags out a selection
-	draggingBar struct{}                         // moves the scrollbar's thumb
+	selecting   struct{}                          // drags out a selection
+	draggingBar struct{}                          // moves the scrollbar's thumb
 	toProgram   struct{ buttons pointer.Buttons } // goes to the program, which tracks the mouse
 )
 
@@ -386,12 +386,12 @@ func (v *termView) update() {
 
 func (v *termView) renderKey() termRenderKey {
 	return termRenderKey{
-		font:   v.font,
-		fbGen:  v.fbGen,
-		cols:   v.cols,
-		cellW:  v.font.cellW,
-		cellH:  v.font.cellH,
-		bg:     rgbOf(v.colors.Background),
+		font:  v.font,
+		fbGen: v.fbGen,
+		cols:  v.cols,
+		cellW: v.font.cellW,
+		cellH: v.font.cellH,
+		bg:    rgbOf(v.colors.Background),
 	}
 }
 
@@ -548,20 +548,34 @@ func (v *termView) readRow(line *termLine) {
 	}
 }
 
+// ghosttyStyle mirrors libghostty's GhosttyStyle, so that the underline of
+// a cell is read without Style()'s allocations.
+type ghosttyStyle struct {
+	size   uintptr
+	colors [3]struct {
+		tag, _ int32
+		value  [8]byte
+	} // foreground, background, underline
+	flags     [8]bool // bold to overline
+	underline int32
+}
+
 // underlineStyle is the cell's underline and its colour, def when it has none.
 func (v *termView) underlineStyle(def color.NRGBA) (gh.SGRUnderline, color.NRGBA) {
-	st, err := v.rc.Style()
-	if err != nil {
+	st := &v.style
+	*st = ghosttyStyle{size: unsafe.Sizeof(*st)}
+	keys, vals := [1]gh.RenderStateRowCellsData{gh.RenderStateRowCellsDataStyle}, [1]unsafe.Pointer{unsafe.Pointer(st)}
+	if v.rc.GetMulti(keys[:], vals[:]) != nil {
 		return gh.UnderlineNone, def
 	}
-	switch c := st.UnderlineColor(); c.Tag {
+	switch c := st.colors[2]; gh.StyleColorTag(c.tag) {
 	case gh.StyleColorRGB:
-		def = rgbOf(c.RGB)
+		def = color.NRGBA{R: c.value[0], G: c.value[1], B: c.value[2], A: 255}
 	case gh.StyleColorPalette:
-		def = rgbOf(v.colors.Palette[c.Palette])
+		def = rgbOf(v.colors.Palette[c.value[0]])
 	case gh.StyleColorNone:
 	}
-	return st.Underline(), def
+	return gh.SGRUnderline(st.underline), def
 }
 
 // legible is fg, moved toward black or white until it reads on bg: a program
@@ -771,17 +785,6 @@ func (v *termView) Layout(gtx layout.Context, focused bool) layout.Dimensions {
 	return layout.Dimensions{Size: size}
 }
 
-// cursorKey is everything the block cursor's image depends on.
-type cursorKey struct {
-	size    image.Point
-	col, bg color.NRGBA
-	text    string
-	style   uint8
-	span    int
-	font    *termFont
-	gen     uint64
-}
-
 const cursorBlink = 530 * time.Millisecond
 
 func (v *termView) drawCursor(gtx layout.Context, focused bool, cw, ch int) {
@@ -801,17 +804,15 @@ func (v *termView) drawCursor(gtx layout.Context, focused bool, cw, ch int) {
 	if c.WideTail && x > 0 {
 		x--
 	}
-	span := 1
-	var cell termCell
+	cell := termCell{span: 1}
 	if cells := v.lines[y+1].cells; x < len(cells) {
 		cell = cells[x]
-		span = int(cell.span)
 	}
 	col := v.th.Cursor
 	if v.colors.CursorHasValue {
 		col = rgbOf(v.colors.Cursor)
 	}
-	r := image.Rect(x*cw, y*ch, (x+span)*cw, (y+1)*ch).Add(image.Pt(0, v.subPx()))
+	r := image.Rect(x*cw, y*ch, (x+int(cell.span))*cw, (y+1)*ch).Add(image.Pt(0, v.subPx()))
 	style := c.VisualStyle
 	if !focused {
 		style = gh.CursorVisualStyleBlockHollow
@@ -824,28 +825,25 @@ func (v *termView) drawCursor(gtx layout.Context, focused bool, cw, ch int) {
 		paint.FillShape(gtx.Ops, col, clip.Rect{Min: image.Pt(r.Min.X, r.Max.Y-t), Max: r.Max}.Op())
 	case gh.CursorVisualStyleBlockHollow:
 		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: clip.Rect(r).Path(), Width: float32(t)}.Op())
-	default:
-		// A block, with the character under it drawn in the background color.
-		key := cursorKey{size: r.Size(), col: col, bg: rgbOf(v.colors.Background), text: cell.text, style: cell.style, span: span, font: v.font, gen: v.fbGen}
-		if v.curOp == (paint.ImageOp{}) || key != v.curKey {
-			img := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
-			fillRGBA(img, img.Rect, col)
-			if cell.text != "" {
-				if g := v.font.glyph(cell.text, cell.style, span); g != nil {
-					stamp(img, g, 0, rgbOf(v.colors.Background))
-				}
-			}
-			v.curOp = paint.NewImageOp(img)
-			v.curOp.Filter = paint.FilterNearest
-			v.curKey = key
-		}
-		st := op.Offset(r.Min).Push(gtx.Ops)
-		cl := clip.Rect{Max: r.Size()}.Push(gtx.Ops)
-		v.curOp.Add(gtx.Ops)
-		paint.PaintOp{}.Add(gtx.Ops)
-		cl.Pop()
-		st.Pop()
+	case gh.CursorVisualStyleBlock:
+		v.blockCursor(gtx, r, col, cell)
 	}
+}
+
+// blockCursor is a block, with the character under it drawn in the
+// background color.
+func (v *termView) blockCursor(gtx layout.Context, r image.Rectangle, col color.NRGBA, cell termCell) {
+	img := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+	fillRGBA(img, img.Rect, col)
+	if g := v.font.glyph(cell.text, cell.style, max(1, int(cell.span))); g != nil {
+		stamp(img, g, 0, rgbOf(v.colors.Background))
+	}
+	im := paint.NewImageOp(img)
+	im.Filter = paint.FilterNearest
+	defer op.Offset(r.Min).Push(gtx.Ops).Pop()
+	defer clip.Rect{Max: r.Size()}.Push(gtx.Ops).Pop()
+	im.Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
 }
 
 // The scrollbar is a thin overlay that shows while scrolled back, just after

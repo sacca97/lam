@@ -440,7 +440,7 @@ func TestGUIButtonsRespondToClicks(t *testing.T) {
 			for x := xs[0]; x < xs[1]; x += 6 {
 				d.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(x, y)})
 				d.frame()
-				if g.clickable(id).Hovered() {
+				if g.clickable(clickID{name: id}).Hovered() {
 					return f32.Pt(x+3, y), true
 				}
 			}
@@ -731,7 +731,7 @@ func TestGUIExitClosesThePaneQuietly(t *testing.T) {
 				gone = false
 			}
 		}
-		if gone && g.panes[localRef("bye")] == nil {
+		if gone && g.pane(localRef("bye")) == nil {
 			t.Logf("pane closed %v after exit", time.Since(start))
 			if time.Since(start) > 500*time.Millisecond {
 				t.Errorf("closing took %v", time.Since(start))
@@ -929,7 +929,7 @@ func TestGUISplitsPanes(t *testing.T) {
 	g.placeBeside(localRef("gui-two"), splitRight)
 	d.frame()
 	d.frame()
-	if g.panes[localRef("gui-one")] == nil || g.panes[localRef("gui-two")] == nil || g.selected != localRef("gui-two") {
+	if g.pane(localRef("gui-one")) == nil || g.pane(localRef("gui-two")) == nil || g.selected != localRef("gui-two") {
 		t.Fatalf("panes = %v, selected %q", g.panes, g.selected)
 	}
 	if len(loadSettings().Layouts) != 1 {
@@ -954,27 +954,27 @@ func TestGUISplitsPanes(t *testing.T) {
 		t.Fatal("no shell was split off")
 	}
 	defer killAndWait(t, b, shell.Name)
-	for i := 0; i < 200 && g.panes[shell] == nil; i++ {
+	for i := 0; i < 200 && g.pane(shell) == nil; i++ {
 		g.refreshSessions()
 		d.frame()
 		time.Sleep(20 * time.Millisecond)
 	}
-	if got := g.currentLayout().names(); len(got) != 3 || g.panes[shell] == nil {
+	if got := paneNames(g.currentLayout()); len(got) != 3 || g.pane(shell) == nil {
 		t.Fatalf("layout = %v", got)
 	}
 	g.dropFromLayouts(localRef("gui-two"))
-	if got := g.currentLayout().names(); len(got) != 2 {
+	if got := paneNames(g.currentLayout()); len(got) != 2 {
 		t.Fatalf("after taking one out: %v", got)
 	}
 	d.frame()
 	// A pane no longer shown stays attached for a while, so going back is
 	// instant; one hidden for long is let go.
-	if g.panes[localRef("gui-two")] == nil {
+	if g.pane(localRef("gui-two")) == nil {
 		t.Fatal("a pane just hidden was let go")
 	}
-	g.panes[localRef("gui-two")].lastSeen = time.Now().Add(-hiddenPaneKeep - time.Second)
+	g.pane(localRef("gui-two")).lastSeen = time.Now().Add(-hiddenPaneKeep - time.Second)
 	d.frame()
-	if g.panes[localRef("gui-two")] != nil {
+	if g.pane(localRef("gui-two")) != nil {
 		t.Fatal("a pane hidden for long stayed attached")
 	}
 }
@@ -985,9 +985,9 @@ func TestGUISplitsPanes(t *testing.T) {
 func TestGUISidebarListsEveryMachine(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
-	local := len(g.sidebarRowsInto(nil, g.sessions))
-	for _, r := range g.sidebarRowsInto(nil, g.sessions)[2:] {
-		if r.machine {
+	local := len(g.sidebarRows())
+	for _, r := range g.sidebarRows()[2:] {
+		if _, ok := r.(*machineRow); ok {
 			t.Fatal("a second machine with no host connected")
 		}
 	}
@@ -997,26 +997,24 @@ func TestGUISidebarListsEveryMachine(t *testing.T) {
 		sessionInfo{Name: "shell-data", Host: "build-box", CWD: "/srv/data", Activity: agentIdle},
 	)
 	g.sessions = sortedCopy(g.sessions)
-	rows := g.sidebarRowsInto(nil, g.sessions)
-	var machines []guiRow
+	rows := g.sidebarRows()
+	var machines []*machineRow
 	host := "?"
 	for _, r := range rows {
-		if r.machine {
-			machines, host = append(machines, r), r.host
-			continue
-		}
-		if r.isSession() && r.s.Host != host {
-			t.Fatalf("%s listed under machine %q", r.s.Name, host)
+		if m, ok := r.(*machineRow); ok {
+			machines, host = append(machines, m), m.host
+		} else if s, ok := r.(*sessionRow); ok && s.s.Host != host {
+			t.Fatalf("%s listed under machine %q", s.s.Name, host)
 		}
 	}
 	if len(machines) != 2 || machines[0].host != "" || machines[1].host != "build-box" {
 		t.Fatalf("machine rows = %+v", machines)
 	}
-	if rows[0].label != "Spaces" || len(rows) != local+1+2 { // the host's row and its two sessions
+	if !isSpaces(rows[0]) || len(rows) != local+1+2 { // the host's row and its two sessions
 		t.Fatalf("rows = %d, want %d", len(rows), local+3)
 	}
 	g.toggleHost("build-box")
-	if got := len(g.sidebarRowsInto(nil, g.sessions)); got != local+1 {
+	if got := len(g.sidebarRows()); got != local+1 {
 		t.Fatalf("rows with the host folded = %d, want %d", got, local+1)
 	}
 	g.toggleHost("build-box")
@@ -1036,26 +1034,28 @@ func TestGUISidebarListsMachinesAndTheirSessions(t *testing.T) {
 		{Name: "shell-b", CWD: "/x/b", Activity: agentIdle},
 	}
 	g.mu.Unlock()
-	rows := g.sidebarRowsInto(nil, g.sessions)
-	if len(rows) != 6 || !rows[0].section || rows[0].label != "Spaces" {
+	rows := g.sidebarRows()
+	if len(rows) != 6 || !isSpaces(rows[0]) {
 		t.Fatalf("rows = %+v", rows)
 	}
-	if m := rows[1]; !m.machine || m.host != "" || !m.connected || m.label != "This computer" {
-		t.Fatalf("this computer = %+v", m)
+	if m, ok := rows[1].(*machineRow); !ok || m.host != "" || m.kind != machineLocal || m.label() != "This computer" {
+		t.Fatalf("this computer = %+v", rows[1])
 	}
 	for _, r := range rows[2:5] {
-		if !r.isSession() {
+		if !isSessionRow(r) {
 			t.Fatalf("not a session row: %+v", r)
 		}
 	}
-	if m := rows[5]; !m.machine || m.host != "fedora" || m.connected {
-		t.Fatalf("a host connected to before = %+v", m)
+	if m, ok := rows[5].(*machineRow); !ok || m.host != "fedora" || m.kind != machineSaved {
+		t.Fatalf("a host connected to before = %+v", rows[5])
 	}
 	g.toggleHost("")
-	if got := len(g.sidebarRowsInto(nil, g.sessions)); got != 3 { // folded: Spaces and the two machines
+	if got := len(g.sidebarRows()); got != 3 { // folded: Spaces and the two machines
 		t.Fatalf("rows with this computer folded = %d", got)
 	}
 }
+
+func isSpaces(r guiRow) bool { _, ok := r.(*spacesRow); return ok }
 
 func sortedCopy(list []sessionInfo) []sessionInfo {
 	out := append([]sessionInfo(nil), list...)
@@ -1130,13 +1130,13 @@ func TestGUISidebarToggleButtons(t *testing.T) {
 	d := &guiDriver{t: t, g: g}
 	d.frame()
 	d.frame()
-	if _, ok := g.buttons["side-toggle"]; !ok {
+	if _, ok := g.clicks[clickID{name: "side-toggle"}]; !ok {
 		t.Fatal("no hide button in the sidebar")
 	}
 	g.hideSide = true
 	d.frame()
 	d.frame()
-	if _, ok := g.buttons["side-show"]; !ok {
+	if _, ok := g.clicks[clickID{name: "side-show"}]; !ok {
 		t.Fatal("no show button in the header")
 	}
 }
@@ -1157,7 +1157,7 @@ func TestGUIToastsStackAndAct(t *testing.T) {
 	d.frame()
 	// The newest message is the lowest; its button is at its right end.
 	p := f32.Pt(550, 665)
-	for ; p.X < 1100 && !g.clickable("toast-act-1").Hovered(); p.X += 4 {
+	for ; p.X < 1100 && !g.clickable(clickID{name: "toast-act", i: 1}).Hovered(); p.X += 4 {
 		d.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: p})
 		d.frame()
 	}
@@ -1189,9 +1189,9 @@ func TestGUISidebarGroupsByState(t *testing.T) {
 	}
 	g.mu.Unlock()
 	var heads []sessionPhase
-	for _, r := range g.sidebarRowsInto(nil, g.sessions) {
-		if r.stateHead {
-			heads = append(heads, r.state)
+	for _, r := range g.sidebarRows() {
+		if r, ok := r.(*stateRow); ok {
+			heads = append(heads, r.phase)
 		}
 	}
 	if want := []sessionPhase{stateBlocked, stateUnread, stateWorking, stateIdle}; !slices.Equal(heads, want) {
@@ -1212,10 +1212,9 @@ func TestGUISidebarStepsThroughDoneWithoutSkipping(t *testing.T) {
 		{Name: "c", CWD: "/x/c", Command: "claude"},
 	}
 	g.mu.Unlock()
-	g.rowsVer.Add(1)
 	order := func() (names []string) {
-		for _, r := range g.cachedRows() {
-			if r.isSession() {
+		for _, r := range g.sidebarRows() {
+			if r, ok := r.(*sessionRow); ok {
 				names = append(names, r.s.Name)
 			}
 		}

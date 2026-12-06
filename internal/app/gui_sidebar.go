@@ -19,7 +19,6 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
-	"gioui.org/widget"
 )
 
 // The sidebar, as herdr's window has it: a top row with the window's buttons
@@ -66,7 +65,7 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 	moveArea(gtx, image.Rect(0, 0, size.X, top))
 	b := gtx.Dp(30)
 	tr := image.Rect(size.X-pad/2-b, top/2-b/2, size.X-pad/2, top/2-b/2+b)
-	if g.iconButton(gtx, "side-toggle", tr, "Hide sidebar  "+keySidebar.String(), false, icon(icSidebar)) {
+	if g.iconButton(gtx, clickID{name: "side-toggle"}, tr, "Hide sidebar  "+keySidebar.String(), false, icon(icSidebar)) {
 		g.setHideSide(true)
 		gtx.Execute(op.InvalidateCmd{})
 	}
@@ -82,13 +81,13 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 
 	footer := gtx.Dp(44)
 	listArea := image.Rect(0, sr.Max.Y+gtx.Dp(8), size.X, size.Y-footer)
-	rows := g.cachedRows()
+	rows := g.sidebarRows()
 	func() {
 		defer op.Offset(listArea.Min).Push(gtx.Ops).Pop()
 		lg := gtx
 		lg.Constraints = layout.Exact(listArea.Size())
 		defer clip.Rect{Max: listArea.Size()}.Push(gtx.Ops).Pop()
-		if listErr != "" && !slices.ContainsFunc(rows, guiRow.isSession) {
+		if listErr != "" && !slices.ContainsFunc(rows, isSessionRow) {
 			g.layoutEmptyList(lg, listErr, pad)
 			return
 		}
@@ -97,7 +96,7 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 			g.mu.Lock()
 			sel := g.selected
 			g.mu.Unlock()
-			if i := slices.IndexFunc(rows, func(r guiRow) bool { return r.isSession() && r.s.ref() == sel }); i >= 0 {
+			if i := slices.IndexFunc(rows, func(r guiRow) bool { s, ok := r.(*sessionRow); return ok && s.s.ref() == sel }); i >= 0 {
 				if p := g.list.Position; i < p.First {
 					g.list.ScrollTo(i)
 				} else if i >= p.First+p.Count-1 && p.Count > 1 {
@@ -124,13 +123,13 @@ func (g *guiApp) layoutSideFooter(gtx layout.Context, r image.Rectangle, pad int
 	cy := (r.Min.Y + r.Max.Y) / 2
 	b := gtx.Dp(30)
 	gr := image.Rect(r.Max.X-pad/2-b, cy-b/2, r.Max.X-pad/2, cy-b/2+b)
-	if g.iconButton(gtx, "settings", gr, "Settings  "+keySettings.String(), false, icon(icSettings)) {
+	if g.iconButton(gtx, clickID{name: "settings"}, gr, "Settings  "+keySettings.String(), false, icon(icSettings)) {
 		g.openSettings()
 	}
 	right := gr.Min.X - gtx.Dp(6)
 	// A newer release: a quiet button before the wheel.
 	if tag, ok := g.upd.available(); ok {
-		w, hit := g.button(gtx, "update-chip", "↑ "+tag, image.Pt(right, cy), true, btnSecondary)
+		w, hit := g.button(gtx, clickID{name: "update-chip"}, "↑ "+tag, image.Pt(right, cy), true, btnSecondary)
 		if hit {
 			g.openUpdate()
 		}
@@ -145,7 +144,7 @@ func (g *guiApp) layoutSideFooter(gtx layout.Context, r image.Rectangle, pad int
 	is := iconSizeSmall(gtx)
 	_, lw, _ := g.shape(gtx, g.th.SmallSize, font.Normal, label, max(1, right-pad-is*3))
 	mr := image.Rect(pad/2, cy-b/2, min(right, pad/2+gtx.Dp(8)+is+gtx.Dp(10)+lw+gtx.Dp(8)+is+gtx.Dp(8)), cy-b/2+b)
-	c := g.clickable("machine-pick")
+	c := g.clickable(clickID{name: "machine-pick"})
 	if c.Clicked(gtx) {
 		g.openConnect()
 	}
@@ -173,7 +172,7 @@ func (g *guiApp) layoutSideFooter(gtx layout.Context, r image.Rectangle, pad int
 // layoutRunBar is herdr's "Search or run": a bar that opens the command
 // palette, with its shortcut at the right.
 func (g *guiApp) layoutRunBar(gtx layout.Context, r image.Rectangle) {
-	c := g.clickable("run-bar")
+	c := g.clickable(clickID{name: "run-bar"})
 	if c.Clicked(gtx) {
 		g.openPalette()
 	}
@@ -212,7 +211,7 @@ func (g *guiApp) layoutEmptyList(gtx layout.Context, listErr string, pad int) {
 	// With nothing to show, the two things to do are buttons, not a hint.
 	x, y := pad+gtx.Dp(6), gtx.Dp(92)
 	if listErr == "" {
-		if _, hit := g.button(gtx, "empty-new", "New session", image.Pt(x, y), false, btnPrimary); hit {
+		if _, hit := g.button(gtx, clickID{name: "empty-new"}, "New session", image.Pt(x, y), false, btnPrimary); hit {
 			g.openNewSession()
 		}
 		y += gtx.Dp(40)
@@ -221,14 +220,14 @@ func (g *guiApp) layoutEmptyList(gtx layout.Context, listErr string, pad int) {
 	if g.link.Load() != nil {
 		label = "Change host"
 	}
-	if _, hit := g.button(gtx, "empty-connect", label, image.Pt(x, y), false, btnSecondary); hit {
+	if _, hit := g.button(gtx, clickID{name: "empty-connect"}, label, image.Pt(x, y), false, btnSecondary); hit {
 		g.openConnect()
 	}
 }
 
 // layoutSearch draws the filter field; clicking it gives it the keyboard.
 func (g *guiApp) layoutSearch(gtx layout.Context, r image.Rectangle) {
-	fc := g.clickable("filter")
+	fc := g.clickable(clickID{name: "filter"})
 	if fc.Clicked(gtx) {
 		g.focus = focusFilter
 	}
@@ -255,7 +254,7 @@ func (g *guiApp) layoutSearch(gtx layout.Context, r image.Rectangle) {
 	}
 	if g.filter != "" {
 		cr := image.Rect(r.Dx()-gtx.Dp(28), gtx.Dp(3), r.Dx()-gtx.Dp(3), h-gtx.Dp(3))
-		if g.iconButton(gtx, "filter-clear", cr, "", false, iconSmall(icX)) {
+		if g.iconButton(gtx, clickID{name: "filter-clear"}, cr, "", false, iconSmall(icX)) {
 			g.filter = ""
 		}
 	}
@@ -297,23 +296,23 @@ func (g *guiApp) tooltip(gtx layout.Context, r image.Rectangle, text string) {
 const sidebarRowH = 32
 
 func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int) layout.Dimensions {
-	switch {
-	case r.section:
-		return g.layoutSpacesRow(gtx, r, pad)
-	case r.stateHead:
+	switch r := r.(type) {
+	case *spacesRow:
+		return g.layoutSpacesRow(gtx, pad)
+	case *stateRow:
 		return g.layoutStateLabel(gtx, r, pad)
-	case r.machine:
+	case *machineRow:
 		return g.layoutMachineRow(gtx, r, pad)
+	case *sessionRow:
+		return g.layoutSessionRow(gtx, *r.s, pad)
 	}
+	return layout.Dimensions{}
+}
+
+func (g *guiApp) layoutSessionRow(gtx layout.Context, s sessionInfo, pad int) layout.Dimensions {
 	w := gtx.Constraints.Max.X
 	h := gtx.Dp(sidebarRowH)
-	s := r.s
-	click := g.rowClicks[s.ref()]
-	if click == nil {
-		click = new(widget.Clickable)
-		g.rowClicks[s.ref()] = click
-		g.rowTags[s.ref()] = new(bool)
-	}
+	click := g.clickable(clickID{name: "row", ref: s.ref()})
 	for {
 		ev, ok := click.Update(gtx)
 		if !ok {
@@ -328,7 +327,7 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int) layout.Dimensi
 		}
 	}
 	// Right click opens the session's menu where the pointer is.
-	tag := g.rowTags[s.ref()]
+	tag := (*rightClick)(click)
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
 		if !ok {
@@ -469,21 +468,21 @@ func (g *guiApp) stateDot(gtx layout.Context, c image.Point, st sessionPhase) {
 
 // layoutSpacesRow is the "Spaces" label, with + for a new session on the
 // machine of the one selected.
-func (g *guiApp) layoutSpacesRow(gtx layout.Context, r guiRow, pad int) layout.Dimensions {
+func (g *guiApp) layoutSpacesRow(gtx layout.Context, pad int) layout.Dimensions {
 	w := gtx.Constraints.Max.X
 	h := gtx.Dp(30)
 	cy := h / 2
-	g.drawTextMid(gtx, image.Pt(pad/2+gtx.Dp(8), cy), g.th.SmallSize, font.Normal, g.th.TextFaint, r.label, w)
+	g.drawTextMid(gtx, image.Pt(pad/2+gtx.Dp(8), cy), g.th.SmallSize, font.Normal, g.th.TextFaint, "Spaces", w)
 	b := gtx.Dp(26)
 	br := image.Rect(w-pad/2-b, cy-b/2, w-pad/2, cy-b/2+b)
-	if g.iconButton(gtx, "new", br, "New session  "+keyNew.String(), false, icon(icPlus)) {
+	if g.iconButton(gtx, clickID{name: "new"}, br, "New session  "+keyNew.String(), false, icon(icPlus)) {
 		g.openNewSession()
 	}
 	return layout.Dimensions{Size: image.Pt(w, h)}
 }
 
 // layoutStateLabel is the label over the sessions in one state.
-func (g *guiApp) layoutStateLabel(gtx layout.Context, r guiRow, pad int) layout.Dimensions {
+func (g *guiApp) layoutStateLabel(gtx layout.Context, r *stateRow, pad int) layout.Dimensions {
 	w := gtx.Constraints.Max.X
 	top := 0
 	if !r.first {
@@ -491,8 +490,8 @@ func (g *guiApp) layoutStateLabel(gtx layout.Context, r guiRow, pad int) layout.
 	}
 	h := gtx.Dp(24)
 	x := pad/2 + gtx.Dp(10)
-	g.stateDot(gtx, image.Pt(x+gtx.Dp(4), top+h/2), r.state)
-	g.drawTextMid(gtx, image.Pt(x+gtx.Dp(14), top+h/2), g.th.TinySize, font.Normal, g.th.TextFaint, r.label, w-x-pad)
+	g.stateDot(gtx, image.Pt(x+gtx.Dp(4), top+h/2), r.phase)
+	g.drawTextMid(gtx, image.Pt(x+gtx.Dp(14), top+h/2), g.th.TinySize, font.Normal, g.th.TextFaint, r.phase.Label(), w-x-pad)
 	return layout.Dimensions{Size: image.Pt(w, top+h)}
 }
 
@@ -500,22 +499,19 @@ func (g *guiApp) layoutStateLabel(gtx layout.Context, r guiRow, pad int) layout.
 // + (a new session there), a dot (green while connected, yellow while the
 // link comes back, red once it gave up) and the chevron that folds it. A
 // host not connected connects when clicked, one that gave up tries again.
-func (g *guiApp) layoutMachineRow(gtx layout.Context, r guiRow, pad int) layout.Dimensions {
+func (g *guiApp) layoutMachineRow(gtx layout.Context, r *machineRow, pad int) layout.Dimensions {
 	w := gtx.Constraints.Max.X
 	h := gtx.Dp(32)
-	c := g.headers[r.host]
-	if c == nil {
-		c = new(widget.Clickable)
-		g.headers[r.host] = c
-	}
+	c := g.clickable(clickID{name: "machine", ref: sessionRef{Host: r.host}})
+	connected, label := r.kind != machineSaved, r.label()
 	var link linkState = &linkUp{}
-	if l := g.link.Load(); r.connected && l != nil && l.host == r.host {
+	if l := g.link.Load(); r.kind == machineConnected && l != nil && l.host == r.host {
 		link = l.State()
 	}
 	_, up := link.(*linkUp)
 	if c.Clicked(gtx) {
 		switch {
-		case !r.connected:
+		case !connected:
 			g.connectTo(r.host)
 		case !up:
 			g.link.Load().Reconnect()
@@ -535,7 +531,7 @@ func (g *guiApp) layoutMachineRow(gtx layout.Context, r guiRow, pad int) layout.
 	x := pad/2 + gtx.Dp(8)
 	is := iconSizeSmall(gtx)
 	ic := icServer
-	if r.host == "" {
+	if r.kind == machineLocal {
 		ic = icMonitor
 	}
 	drawIcon(gtx, ic, image.Pt(x+is/2, cy), is, g.th.TextFaint)
@@ -543,14 +539,14 @@ func (g *guiApp) layoutMachineRow(gtx layout.Context, r guiRow, pad int) layout.
 	right := w - pad/2 - gtx.Dp(2)
 	// The chevron, folding the machine.
 	chevron := icChevronDown
-	if r.folded || !r.connected {
+	if r.folded || !connected {
 		chevron = icChevronRight
 	}
 	drawIcon(gtx, chevron, image.Pt(right-gtx.Dp(8), cy), is, g.th.TextFaint)
 	right -= gtx.Dp(24)
 	// The dot: green while connected, hollow for a host to connect to.
 	dot := f32.Pt(float32(right-gtx.Dp(4)), float32(cy)+0.5)
-	if r.connected {
+	if connected {
 		dotColor := g.th.Palette16[2]
 		switch link.(type) {
 		case *linkRetrying:
@@ -569,53 +565,51 @@ func (g *guiApp) layoutMachineRow(gtx layout.Context, r guiRow, pad int) layout.
 	right -= gtx.Dp(14)
 	// +: a new session on this machine (connecting first to a host).
 	br := image.Rect(right-gtx.Dp(22), cy-gtx.Dp(11), right, cy+gtx.Dp(11))
-	tip := "New session on " + r.label
-	if !r.connected {
-		tip = "Connect to " + r.label
+	tip := "New session on " + label
+	if !connected {
+		tip = "Connect to " + label
 	}
-	if g.iconButton(gtx, "machine-new-"+r.host, br, tip, false, iconSmall(icPlus)) {
-		if r.connected {
+	plus := clickID{name: "machine-new", ref: sessionRef{Host: r.host}}
+	if g.iconButton(gtx, plus, br, tip, false, iconSmall(icPlus)) {
+		if connected {
 			g.openNewSessionIn("", r.host)
 		} else {
 			g.connectTo(r.host)
 		}
 	}
 	right = br.Min.X - gtx.Dp(6)
-	if c.Hovered() && !g.clickable("machine-new-"+r.host).Hovered() {
+	if c.Hovered() && !g.clickable(plus).Hovered() {
 		switch {
-		case r.host == "":
+		case r.kind == machineLocal:
 		case linkNote(link) != "":
 			g.tooltip(gtx, image.Rect(0, 0, w, h), linkNote(link))
-		case r.connected:
+		case connected:
 			g.tooltip(gtx, image.Rect(0, 0, w, h), "Connected · disconnect or forget from the right-click menu")
 		default:
-			g.tooltip(gtx, image.Rect(0, 0, w, h), "Connect to "+r.label)
+			g.tooltip(gtx, image.Rect(0, 0, w, h), "Connect to "+label)
 		}
 	}
-	g.machineMenu(gtx, r, image.Pt(w, h))
-	g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Normal, g.th.TextDim, r.label, right-x)
+	if r.kind != machineLocal {
+		g.machineMenu(gtx, (*rightClick)(c), r.host, connected, image.Pt(w, h))
+	}
+	g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Normal, g.th.TextDim, label, right-x)
 	return dims
 }
 
 // machineMenu opens a host's menu on a right click: disconnect, or forget.
-func (g *guiApp) machineMenu(gtx layout.Context, r guiRow, size image.Point) {
-	if r.host == "" {
-		return
-	}
-	tag := g.machineTag(r.host)
+func (g *guiApp) machineMenu(gtx layout.Context, tag *rightClick, host string, connected bool, size image.Point) {
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
 		if !ok {
 			break
 		}
 		if pe, ok := ev.(pointer.Event); ok && pe.Buttons.Contain(pointer.ButtonSecondary) {
-			host := r.host
 			var items []menuItem
-			if r.connected {
+			if connected {
 				items = append(items, menuItem{"Disconnect", icX, true, func() { g.switchLink(nil) }})
 			}
 			items = append(items, menuItem{"Forget", icStop, true, func() {
-				if r.connected {
+				if connected {
 					g.switchLink(nil)
 				}
 				g.forgetHost(host)
@@ -630,21 +624,11 @@ func (g *guiApp) machineMenu(gtx layout.Context, r guiRow, size image.Point) {
 	pt.Pop()
 }
 
-// machineTag is what a machine row's right clicks are delivered to.
-func (g *guiApp) machineTag(host string) *bool {
-	t := g.hostTags[host]
-	if t == nil {
-		t = new(bool)
-		g.hostTags[host] = t
-	}
-	return t
-}
-
 // layoutAddMachine is the last row: connecting to another machine.
 func (g *guiApp) layoutAddMachine(gtx layout.Context, pad int) layout.Dimensions {
 	w := gtx.Constraints.Max.X
 	h := gtx.Dp(32)
-	c := g.clickable("connect")
+	c := g.clickable(clickID{name: "connect"})
 	if c.Clicked(gtx) {
 		g.openConnect()
 	}
@@ -672,7 +656,6 @@ func (g *guiApp) layoutAddMachine(gtx layout.Context, pad int) layout.Dimensions
 func (g *guiApp) forgetHost(host string) {
 	g.settings.GUIHosts = slices.DeleteFunc(slices.Clone(g.settings.GUIHosts), func(h string) bool { return h == host })
 	saveSettings(g.settings)
-	g.rowsVer.Add(1)
 }
 
 // fitPath is a folder as it is on its machine, from the home folder when it

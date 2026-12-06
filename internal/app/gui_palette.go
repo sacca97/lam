@@ -32,13 +32,6 @@ type paletteDialog struct {
 	field  textField
 	row    int
 	reveal bool // bring the row into view
-	cache  struct {
-		items    []paletteItem
-		query    string
-		selected sessionRef
-		ver      uint64
-		valid    bool
-	}
 }
 
 func (g *guiApp) openPalette() { g.overlay = &paletteDialog{} }
@@ -78,7 +71,7 @@ func (g *guiApp) paletteAll() []paletteItem {
 	if selOK && g.layouts.of(sel.ref()) != nil {
 		add(icTakeOut, "Take "+displayName(sel)+" out of the split", "", func() { g.dropFromLayouts(sel.ref()) })
 	}
-	shown := g.currentLayout().names()
+	shown := paneNames(g.currentLayout())
 	for _, o := range g.allSessions() {
 		if name := o.ref(); g.selected.Name != "" && !slices.Contains(shown, name) {
 			add(icSplitRight, "Show "+displayName(o)+" beside", "", func() { g.placeBeside(name, splitRight) })
@@ -119,10 +112,7 @@ func fuzzyScore(q, s string) int {
 
 // matches are the items that match the query, best first.
 func (d *paletteDialog) matches(g *guiApp) []paletteItem {
-	q, ver, c := d.field.String(), g.rowsVer.Load(), &d.cache
-	if c.valid && c.query == q && c.ver == ver && c.selected == g.selected {
-		return c.items
-	}
+	q := d.field.String()
 	type scored struct {
 		it    paletteItem
 		score int
@@ -141,7 +131,6 @@ func (d *paletteDialog) matches(g *guiApp) []paletteItem {
 	for i, h := range hits {
 		out[i] = h.it
 	}
-	c.items, c.query, c.ver, c.selected, c.valid = out, q, ver, g.selected, true
 	return out
 }
 
@@ -205,7 +194,7 @@ func (d *paletteDialog) layout(g *guiApp, gtx layout.Context) {
 		idx := d.scroll + i
 		it := items[idx]
 		r := image.Rect(pad, y+i*rowH, pad+inner, y+(i+1)*rowH)
-		c := g.clickable("pal-" + string(rune('a'+i)))
+		c := g.clickable(clickID{name: "palette", i: i})
 		if c.Clicked(gtx) {
 			chosen = it.run
 		}

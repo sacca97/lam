@@ -27,9 +27,9 @@ func (g *guiApp) layoutEmptyMain(gtx layout.Context, r image.Rectangle) {
 	centre(font.Normal, "Start a shell and run an agent in it, or connect to another machine.", true, gtx.Dp(44))
 
 	starters := []struct {
-		id, label string
-		kind      buttonKind
-		run       func()
+		name, label string
+		kind        buttonKind
+		run         func()
 	}{{"main-new", "New session", btnPrimary, g.openNewSession}, {"main-connect", "Connect to a host", btnSecondary, g.openConnect}}
 	total, gap := 0, gtx.Dp(10)
 	for _, s := range starters {
@@ -39,7 +39,7 @@ func (g *guiApp) layoutEmptyMain(gtx layout.Context, r image.Rectangle) {
 	x := cx - (total-gap)/2
 	var run func()
 	for _, s := range starters {
-		w, hit := g.button(gtx, s.id, s.label, image.Pt(x, y+gtx.Dp(16)), false, s.kind)
+		w, hit := g.button(gtx, clickID{name: s.name}, s.label, image.Pt(x, y+gtx.Dp(16)), false, s.kind)
 		x += w + gap
 		if hit {
 			run = s.run

@@ -213,9 +213,9 @@ func (g *guiApp) layoutCard(gtx layout.Context, f *dialogFrame, c card) {
 	x := w - pad
 	var act func()
 	for _, b := range []struct {
-		id, label string
-		kind      buttonKind
-		run       func()
+		name, label string
+		kind        buttonKind
+		run         func()
 	}{
 		{"dlg-ok", c.ok, map[bool]buttonKind{false: btnPrimary, true: btnDangerPrimary}[c.danger], c.onOK},
 		{"dlg-alt", c.alt, btnDanger, c.onAlt},
@@ -224,7 +224,7 @@ func (g *guiApp) layoutCard(gtx layout.Context, f *dialogFrame, c card) {
 		if b.label == "" {
 			continue
 		}
-		bw, hit := g.button(gtx, b.id, b.label, image.Pt(x, by), true, b.kind)
+		bw, hit := g.button(gtx, clickID{name: b.name}, b.label, image.Pt(x, by), true, b.kind)
 		x -= bw + gtx.Dp(8)
 		if hit && act == nil {
 			act = b.run
@@ -788,9 +788,9 @@ func (d *settingsDialog) layout(g *guiApp, gtx layout.Context) {
 }
 
 func (d *settingsDialog) layoutRow(g *guiApp, gtx layout.Context, i int, row settingRow, r image.Rectangle) {
-	c := g.clickable(fmt.Sprintf("set-%d", i))
-	cPrev := g.clickable(fmt.Sprintf("set-%d-prev", i))
-	cNext := g.clickable(fmt.Sprintf("set-%d-next", i))
+	c := g.clickable(clickID{name: "setting", i: i})
+	cPrev := g.clickable(clickID{name: "setting-prev", i: i})
+	cNext := g.clickable(clickID{name: "setting-next", i: i})
 	switch {
 	case cPrev.Clicked(gtx):
 		d.row = i

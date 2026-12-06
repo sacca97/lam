@@ -190,7 +190,7 @@ func (d *connectDialog) layoutSavedHosts(g *guiApp, gtx layout.Context, x, y, w 
 	y += gtx.Dp(26)
 	for i, host := range slices.Clone(g.settings.GUIHosts[:min(len(g.settings.GUIHosts), maxSavedHostRows)]) {
 		r := image.Rect(x, y+i*gtx.Dp(listRowH), x+w, y+(i+1)*gtx.Dp(listRowH))
-		c := g.clickable("ch-" + host)
+		c := g.clickable(clickID{name: "saved-host", ref: sessionRef{Host: host}})
 		if c.Clicked(gtx) {
 			d.field.set(host)
 			d.connect(g, host)
@@ -204,7 +204,7 @@ func (d *connectDialog) layoutSavedHosts(g *guiApp, gtx layout.Context, x, y, w 
 		drawIcon(gtx, icServer, image.Pt(r.Min.X+gtx.Dp(rowInset)+is/2, r.Min.Y+r.Dy()/2), is, g.th.TextDim)
 		g.drawTextMid(gtx, image.Pt(r.Min.X+gtx.Dp(rowInset)+is+gtx.Dp(10), r.Min.Y+r.Dy()/2), g.th.UISize, font.Normal, g.th.Text, host, r.Dx()-gtx.Dp(80))
 		xr := image.Rect(r.Max.X-gtx.Dp(30), r.Min.Y+gtx.Dp(3), r.Max.X-gtx.Dp(4), r.Max.Y-gtx.Dp(3))
-		if g.iconButton(gtx, "chx-"+host, xr, "Forget "+host, false, iconSmall(icX)) {
+		if g.iconButton(gtx, clickID{name: "forget-host", ref: sessionRef{Host: host}}, xr, "Forget "+host, false, iconSmall(icX)) {
 			g.forgetHost(host)
 			return
 		}
@@ -296,7 +296,7 @@ func (g *guiApp) openSSHLogin(host string) {
 			}
 			ref := sessionRef{Name: name}
 			g.login = &sshLogin{host: host, session: ref, started: time.Now()}
-			g.pending[ref] = time.Now()
+			g.panes[ref] = &paneStarting{time.Now()}
 			g.selectSession(ref)
 			g.setFocus(focusMain)
 			g.say("Log in to %s in this pane; lam connects when it is done", host)
@@ -337,11 +337,6 @@ func (g *guiApp) switchLink(l *remoteLink) {
 				g.dropPane(name)
 			}
 		}
-		for n := range g.attachFail {
-			if n.Host == old.host {
-				delete(g.attachFail, n)
-			}
-		}
 		g.mu.Lock()
 		if g.selected.Host == old.host {
 			g.selected = sessionRef{}
@@ -358,7 +353,6 @@ func (g *guiApp) switchLink(l *remoteLink) {
 	g.mu.Lock()
 	g.lastRemote = nil
 	g.sessions = slices.DeleteFunc(slices.Clone(g.sessions), func(s sessionInfo) bool { return s.Host != "" })
-	g.rowsVer.Add(1)
 	g.mu.Unlock()
 	switch {
 	case l != nil:
