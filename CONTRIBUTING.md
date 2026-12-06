@@ -11,7 +11,9 @@ make check
 make build
 ```
 
-`make check` verifies Go formatting, runs `go vet`, and runs the test suite. `make build`
+`make check` verifies Go formatting, runs `go vet`, lints with golangci-lint (rules in
+`.golangci.yml`), and runs the test suite. Install the linter with
+`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`. `make build`
 also builds the pinned libghostty-vt dependency before compiling the executable. The first
 dependency build downloads pinned sources and can take several minutes.
 

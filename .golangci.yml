@@ -54,13 +54,22 @@ linters:
     gochecksumtype: {default-signifies-exhaustive: false}
     nakedret: {max-func-lines: 0}
     dupl: {threshold: 120}
-    goconst: {min-len: 3, min-occurrences: 3}
+    goconst:
+      min-len: 3
+      min-occurrences: 3
+      ignore-string-values:
+        # runtime.GOOS values: the comparison already names the platform.
+        - '^(darwin|linux|freebsd|android)$'
+        # Words shown on screen (Cancel, Close, Text size, New session): a
+        # button or tooltip reads its copy where it is drawn; a constant
+        # would only move the words away from it.
+        - '^[A-Z][a-z]+( [a-z]+)*$'
     interfacebloat: {max: 6}
     iface: {enable: [identical, unused, opaque]}
     nolintlint: {require-explanation: true, require-specific: true}
     gocritic:
       enabled-tags: [diagnostic, style]
-      disabled-checks: [hugeParam, commentedOutCode, whyNoLint]
+      disabled-checks: [commentedOutCode, whyNoLint]
     revive:
       rules:
         - name: unused-parameter

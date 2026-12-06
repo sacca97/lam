@@ -106,6 +106,10 @@ vet: deps ## Run go vet
 	go vet ./...
 
 lint: deps ## Lint with .golangci.yml (golangci-lint v2.13 or newer)
+	@command -v golangci-lint >/dev/null 2>&1 || { \
+		echo "golangci-lint not found; install it with:"; \
+		echo "  go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest"; \
+		exit 1; }
 	golangci-lint run ./...
 
 fmt: ## Format Go code
@@ -115,7 +119,7 @@ fmt-check: ## Check Go formatting
 	@unformatted="$$(find cmd internal -name '*.go' -print0 | xargs -0 gofmt -l)"; \
 	if [ -n "$$unformatted" ]; then printf '%s\n' "$$unformatted"; exit 1; fi
 
-check: fmt-check vet test ## Check formatting, vet, and tests
+check: fmt-check vet lint test ## Check formatting, vet, lint, and tests
 
 clean: ## Remove build output
 	rm -f $(BINARY) $(GUI_BINARY)
