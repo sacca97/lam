@@ -122,8 +122,8 @@ func autoName(s sessionInfo) string {
 		return ""
 	}
 	folder := folderName(s.CWD)
-	if !s.Shell && isAgentProgram(s.Command) {
-		return s.Command + "-" + folder
+	if a := s.agent(); a != noAgent {
+		return a.String() + "-" + folder
 	}
 	return folder
 }

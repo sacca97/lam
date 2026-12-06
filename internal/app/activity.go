@@ -1,9 +1,7 @@
 package app
 
 import (
-	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,39 +38,38 @@ type activitySignals struct {
 	AgentStatus  string // what an agent reported about itself, if anything
 }
 
-// classifyActivity folds the signals into "active", "quiet" or "" (unknown).
+// classifyActivity folds the signals into working, idle or unknown.
 //
 //   - Work that burns CPU is active even if it prints nothing, such as a build
 //     or a loop inside the shell itself. An agent's CPU counts only with output.
 //   - A shell sitting at its prompt is quiet however much its prompt redraws.
 //   - An agent that reports it is waiting or idle is quiet unless work runs.
 //   - Otherwise sustained output means active; a trickle does not.
-func classifyActivity(s activitySignals) string {
+func classifyActivity(s activitySignals) agentState {
 	// Agents run helper processes that several sessions share (a server one
 	// session started, language servers, MCP servers): their CPU says nothing
 	// about which session is working. What a session prints is its own, so for
 	// an agent CPU only counts together with some output; a shell's children
 	// are its own and CPU alone is enough.
 	if s.CPUBusy && (!s.Agent || s.RecentBytes >= activityCPUOutputBytes) {
-		return activityActive
+		return agentWorking
 	}
 	if s.IdlePrompt {
-		return activityQuiet
+		return agentIdle
 	}
-	switch strings.ToLower(s.AgentStatus) {
-	case "waiting", "idle":
-		return activityQuiet
-	case "":
-	default:
-		return activityActive
+	if s.AgentStatus != "" {
+		if hookSaysWorking(s.AgentStatus) {
+			return agentWorking
+		}
+		return agentIdle
 	}
 	if s.LastOutputAt.IsZero() {
-		return ""
+		return agentUnknown
 	}
 	if s.Now.Sub(s.LastOutputAt) < activeOutputWindow && s.RecentBytes >= activityOutputBytes {
-		return activityActive
+		return agentWorking
 	}
-	return activityQuiet
+	return agentIdle
 }
 
 // outputMeter counts bytes per second over a short sliding window.
@@ -113,7 +110,6 @@ func (m *outputMeter) sumLocked(sec int64) int {
 // cpuSampler reports whether a process tree used CPU since it last looked. It
 // only looks at the processes when asked, and at most once per activityCPUInterval.
 type cpuSampler struct {
-	mu   sync.Mutex
 	pid  int
 	at   time.Time
 	cpu  time.Duration
@@ -122,8 +118,6 @@ type cpuSampler struct {
 }
 
 func (c *cpuSampler) Busy(now time.Time) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.pid <= 0 {
 		return false
 	}
@@ -164,13 +158,21 @@ func processTreeCPU(pid int) (total time.Duration, ok bool) {
 	return total, ok
 }
 
-// agentStatus reads what Claude, running in session name, reported about
-// itself. The report only counts when it is newer than the session.
-func agentStatus(name, agent string, created time.Time) string {
-	if agent != "claude" {
+// hookSaysWorking reads a report from Claude's hooks: anything but waiting
+// or idle is work.
+func hookSaysWorking(status string) bool {
+	status = strings.ToLower(status)
+	return status != "" && status != "waiting" && ruleStates[status] != agentIdle
+}
+
+// claudeHookStatus is what Claude, running in session name, reported about
+// itself through its hooks ("working", "waiting", ...). The report only
+// counts when it is newer than the session.
+func claudeHookStatus(name string, agent agentKind, created time.Time) string {
+	if agent != claudeAgent {
 		return ""
 	}
-	path := fmt.Sprintf("/tmp/claude-status-%s", name)
+	path := claudeStatusPath(name)
 	info, err := os.Stat(path)
 	if err != nil || info.ModTime().Before(created) {
 		return ""
@@ -180,24 +182,4 @@ func agentStatus(name, agent string, created time.Time) string {
 		return ""
 	}
 	return strings.TrimSpace(string(data))
-}
-
-// isAgentCommand says whether a session runs one of the coding agents lam knows.
-func isAgentCommand(command string) bool {
-	return slices.Contains(supportedLaunchers, commandName(command))
-}
-
-// paneAgent is the agent in a pane: the program in its foreground when that
-// is known, else the command the session was started with. Empty for none.
-func paneAgent(program, command string) string {
-	if program != "" {
-		if isAgentProgram(program) {
-			return program
-		}
-		return ""
-	}
-	if isAgentCommand(command) {
-		return commandName(command)
-	}
-	return ""
 }

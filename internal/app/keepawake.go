@@ -51,9 +51,6 @@ type keepAwake struct {
 	throttle time.Duration
 	off      bool // LAM_KEEP_AWAKE=0, read once
 	command  func(pid int) *exec.Cmd
-	// still, when set, is asked at the end of each grace period whether the
-	// activity goes on; if so the assertion is kept for another period.
-	still func() bool
 }
 
 func newKeepAwake() *keepAwake {
@@ -124,19 +121,8 @@ func (k *keepAwake) start(gen uint64) {
 	k.mu.Unlock()
 }
 
-// expire ends the assertion unless activity continued. The check is repeated
-// under the lock because a Touch can land while still is being asked.
+// expire ends the assertion unless activity continued.
 func (k *keepAwake) expire() {
-	if k.rearmIfRecent() {
-		return
-	}
-	if k.still != nil && k.still() {
-		k.mu.Lock()
-		k.last = time.Now()
-		k.timer.Reset(k.grace)
-		k.mu.Unlock()
-		return
-	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if since := time.Since(k.last); since < k.grace {
@@ -144,19 +130,6 @@ func (k *keepAwake) expire() {
 		return
 	}
 	k.releaseLocked()
-}
-
-// rearmIfRecent waits out the rest of the grace period when there was activity
-// during it.
-func (k *keepAwake) rearmIfRecent() bool {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	since := time.Since(k.last)
-	if since >= k.grace {
-		return false
-	}
-	k.timer.Reset(k.grace - since)
-	return true
 }
 
 // Held reports whether an assertion is currently in place.

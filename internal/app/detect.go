@@ -4,7 +4,6 @@ import (
 	"embed"
 	"fmt"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,27 +17,8 @@ import (
 // priority decides. The rules are herdr's (detect_rules/NOTICE); this file
 // is its engine (src/detect/manifest.rs) in Go.
 
-// The states an agent can be in. Unknown means the screen is not the live
-// prompt (a transcript viewer, a menu): the state stays as it was.
-const (
-	agentUnknown = ""
-	agentIdle    = "idle"
-	agentWorking = "working"
-	agentBlocked = "blocked" // waiting for an answer: an approval, a question
-)
-
 //go:embed detect_rules/*.toml
 var detectRuleFiles embed.FS
-
-// detectRuleFile names the rules for each agent lam knows. omp has no rules
-// of its own (herdr reads its state only from its integration).
-var detectRuleFile = map[string]string{
-	"claude":   "claude.toml",
-	"codex":    "codex.toml",
-	"opencode": "opencode.toml",
-	"pi":       "pi.toml",
-	"agy":      "antigravity.toml",
-}
 
 type detectManifest struct {
 	ID    string       `toml:"id"`
@@ -58,19 +38,19 @@ type detectGate struct {
 
 type detectRule struct {
 	detectGate
-	ID             string `toml:"id"`
-	State          string `toml:"state"`
-	Priority       int    `toml:"priority"`
-	Region         string `toml:"region"`
-	VisibleIdle    bool   `toml:"visible_idle"`
-	VisibleBlocker bool   `toml:"visible_blocker"`
-	VisibleWorking bool   `toml:"visible_working"`
-	SkipUpdate     bool   `toml:"skip_state_update"`
+	ID             string     `toml:"id"`
+	State          agentState `toml:"state"` // unknown: the screen is not the live prompt
+	Priority       int        `toml:"priority"`
+	Region         string     `toml:"region"`
+	VisibleIdle    bool       `toml:"visible_idle"`
+	VisibleBlocker bool       `toml:"visible_blocker"`
+	VisibleWorking bool       `toml:"visible_working"`
+	SkipUpdate     bool       `toml:"skip_state_update"`
 }
 
 // agentDetection is what one look at a pane says.
 type agentDetection struct {
-	State   string
+	State   agentState
 	Rule    string // the rule that decided; empty for the fallback
 	Visible bool   // the screen itself shows the state's own chrome, not just a hint
 	Skip    bool   // the screen is not the live prompt: keep the last state
@@ -85,39 +65,45 @@ type detectInput struct {
 
 var (
 	detectOnce  sync.Once
-	detectRules map[string][]detectRule
+	detectRules map[agentKind][]detectRule
 	detectErr   error
 )
 
 // loadDetectRules compiles the bundled rules once.
-func loadDetectRules() (map[string][]detectRule, error) {
+func loadDetectRules() (map[agentKind][]detectRule, error) {
 	detectOnce.Do(func() {
-		detectRules = map[string][]detectRule{}
-		for agent, file := range detectRuleFile {
-			data, err := detectRuleFiles.ReadFile("detect_rules/" + file)
-			if err != nil {
-				detectErr = err
+		detectRules = make(map[agentKind][]detectRule)
+		for k, a := range agents {
+			if a.rules == "" {
+				continue
+			}
+			if detectRules[agentKind(k)], detectErr = loadRuleFile(a.rules); detectErr != nil {
 				return
 			}
-			var m detectManifest
-			if _, err := toml.Decode(string(data), &m); err != nil {
-				detectErr = fmt.Errorf("%s: %w", file, err)
-				return
-			}
-			for i := range m.Rules {
-				r := &m.Rules[i]
-				if r.Region == "" {
-					r.Region = "whole_recent"
-				}
-				if err := r.detectGate.compile(); err != nil {
-					detectErr = fmt.Errorf("%s rule %s: %w", file, r.ID, err)
-					return
-				}
-			}
-			detectRules[agent] = m.Rules
 		}
 	})
 	return detectRules, detectErr
+}
+
+func loadRuleFile(file string) ([]detectRule, error) {
+	data, err := detectRuleFiles.ReadFile("detect_rules/" + file)
+	if err != nil {
+		return nil, err
+	}
+	var m detectManifest
+	if _, err := toml.Decode(string(data), &m); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	for i := range m.Rules {
+		r := &m.Rules[i]
+		if r.Region == "" {
+			r.Region = "whole_recent"
+		}
+		if err := r.compile(); err != nil {
+			return nil, fmt.Errorf("%s rule %s: %w", file, r.ID, err)
+		}
+	}
+	return m.Rules, nil
 }
 
 // rustEscape turns \uXXXX, which Rust's regex accepts and Go's does not,
@@ -221,7 +207,7 @@ func (g *detectGate) matches(r *cachedRegion) bool {
 
 // detectAgentState reads an agent's state from its pane. A known agent no
 // rule matches is idle, as in herdr; an agent with no rules is unknown.
-func detectAgentState(agent string, in detectInput) agentDetection {
+func detectAgentState(agent agentKind, in detectInput) agentDetection {
 	all, err := loadDetectRules()
 	rules, ok := all[agent]
 	if err != nil || !ok {
@@ -249,10 +235,8 @@ func detectAgentState(agent string, in detectInput) agentDetection {
 		return agentDetection{State: agentIdle}
 	}
 	d := agentDetection{State: best.State, Rule: best.ID, Skip: best.SkipUpdate}
-	if d.State == "unknown" {
-		d.State = agentUnknown
-	}
 	switch d.State {
+	case agentUnknown:
 	case agentIdle:
 		d.Visible = best.VisibleIdle
 	case agentBlocked:
@@ -266,26 +250,20 @@ func detectAgentState(agent string, in detectInput) agentDetection {
 // detectLines splits text into lines as Rust's str::lines does: no empty
 // last line for a trailing newline, and a \r before the newline dropped.
 func detectLines(text string) []string {
-	if text == "" {
-		return nil
-	}
-	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	for i, l := range lines {
-		lines[i] = strings.TrimSuffix(l, "\r")
-	}
+	lines, _ := detectLineOffsets(text)
 	return lines
 }
 
-// detectLineOffsets splits text into lines like detectLines and records each
+// detectLineOffsets splits text into lines and records each
 // line's starting byte offset in text.
-func detectLineOffsets(text string) ([]string, []int) {
+func detectLineOffsets(text string) (lines []string, offsets []int) {
 	if text == "" {
 		return nil, nil
 	}
 	s := strings.TrimSuffix(text, "\n")
 	n := strings.Count(s, "\n") + 1
-	lines := make([]string, 0, n)
-	offsets := make([]int, 0, n)
+	lines = make([]string, 0, n)
+	offsets = make([]int, 0, n)
 	off := 0
 	for {
 		offsets = append(offsets, off)
@@ -506,11 +484,12 @@ func isHorizontalRule(line string) bool {
 }
 
 // detectAgents lists the agents with rules, for tests.
-func detectAgents() []string {
-	var out []string
-	for a := range detectRuleFile {
-		out = append(out, a)
+func detectAgents() []agentKind {
+	var out []agentKind
+	for k, a := range agents {
+		if a.rules != "" {
+			out = append(out, agentKind(k))
+		}
 	}
-	sort.Strings(out)
 	return out
 }

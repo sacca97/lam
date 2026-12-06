@@ -28,32 +28,10 @@ import (
 
 // providerName is what a session runs, as people call it.
 func providerName(s sessionInfo) string {
-	if agent := sidebarAgent(s); agent.name != "" {
-		return agent.name
+	if a := s.agent(); a != noAgent {
+		return a.spec().display
 	}
-	kind := strings.ToLower(commandName(s.Command))
-	if kind == "" {
-		kind = strings.ToLower(strings.SplitN(s.Name, "-", 2)[0])
-	}
-	switch {
-	case s.Shell, kind == "shell", kind == "terminal", kind == "bash", kind == "zsh", kind == "fish", kind == "sh":
-		return "Shell"
-	case strings.HasPrefix(kind, "claude"):
-		return "Claude Code"
-	case strings.HasPrefix(kind, "codex"):
-		return "Codex"
-	case strings.HasPrefix(kind, "opencode"):
-		return "opencode"
-	case kind == "agy":
-		return "Antigravity"
-	case kind == "pi":
-		return "pi"
-	case kind == "omp":
-		return "Oh My Pi"
-	case strings.HasPrefix(kind, "gemini"):
-		return "Gemini"
-	}
-	return kind
+	return "Shell"
 }
 
 // hostLabel is this machine's name.
@@ -487,14 +465,9 @@ func (g *guiApp) sessionColor(s sessionInfo) color.NRGBA {
 // rowPhase is the state a session's dot shows: one just read stays done
 // until another is selected, so the list does not move under the pointer.
 func (g *guiApp) rowPhase(s sessionInfo) sessionPhase {
-	st := s.Phase()
 	g.mu.Lock()
-	hold := g.holdName
-	g.mu.Unlock()
-	if s.ref() == hold && st == stateIdle {
-		return stateUnread
-	}
-	return st
+	defer g.mu.Unlock()
+	return s.shownPhase(g.holdName)
 }
 
 // phaseColor is a state's colour, as herdr gives it: working yellow, blocked

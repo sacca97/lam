@@ -23,7 +23,7 @@ import (
 
 // remoteProtocolVersion is what the two ends must agree on: the server
 // protocol in native.go and the line `lam remote` prints.
-const remoteProtocolVersion = 4
+const remoteProtocolVersion = 5
 
 // remoteCmd is `lam remote`, which a connecting lam runs on the host with
 // ssh: it makes sure the server runs and says where its socket is.

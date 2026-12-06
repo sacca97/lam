@@ -145,7 +145,7 @@ func benchSidebarApp(n int) *guiApp {
 		}
 		switch i % 4 {
 		case 0:
-			s.Activity = "active"
+			s.Activity = agentWorking
 		case 1:
 			s.Unread = true
 		}

@@ -17,8 +17,6 @@ func stateDir() string {
 	return filepath.Join(xdg, "lam")
 }
 
-var supportedLaunchers = []string{"claude", "codex", "opencode", "pi", "omp", "agy"}
-
 func installedLaunchers() []string {
 	launchers := make([]string, 0, len(supportedLaunchers))
 	for _, launcher := range supportedLaunchers {
@@ -41,45 +39,6 @@ func orderedSupportedLaunchers(available []string) []string {
 		}
 	}
 	return ordered
-}
-
-// autoApproveFlag is the launcher's automatic-approval mode (classifier /
-// automatic review, still sandboxed or gated; never the "bypass everything" flags).
-func autoApproveFlag(launcher string) string {
-	if launcher == "codex" {
-		return "--approve-for-me"
-	}
-	if launcher == "claude" {
-		return "--permission-mode auto"
-	}
-	if launcher == "agy" {
-		return "--mode auto"
-	}
-	return ""
-}
-
-func launcherCmd(launcher, prompt string) string {
-	cmd := launcher
-	if flags := autoApproveFlag(launcher); flags != "" {
-		cmd += " " + flags
-	}
-	if prompt != "" {
-		switch launcher {
-		case "claude":
-			cmd += " " + shellQuote(prompt)
-		case "pi":
-			cmd += " -- " + shellQuote(prompt)
-		case "omp":
-			cmd += " " + shellQuote(prompt)
-		case "agy":
-			cmd += " --prompt-interactive " + shellQuote(prompt)
-		case "codex":
-			cmd += " " + shellQuote(prompt)
-		case "opencode":
-			cmd += " --prompt " + shellQuote(prompt)
-		}
-	}
-	return cmd
 }
 
 func shellQuote(s string) string {

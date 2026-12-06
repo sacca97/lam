@@ -1,6 +1,7 @@
 package app
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"runtime"
@@ -27,100 +28,96 @@ const notifyMaxGap = 45 * time.Second
 // agent just finished" events. It lives in the interface, so a session on an
 // SSH host notifies on the machine the person is sitting at.
 type finishWatcher struct {
-	mu          sync.Mutex // refreshes can overlap
-	activeSince map[string]time.Time
-	quietSince  map[string]time.Time
-	blocked     map[string]bool // agents already reported waiting for an answer
-	last        time.Time       // the previous update
+	mu       sync.Mutex // refreshes can overlap
+	sessions map[string]finishTrack
+	last     time.Time // the previous update
+}
+
+// finishTrack is what the watcher follows of one agent: it is working (since
+// when, and quiet since when, if it paused), or it was reported waiting for
+// an answer.
+type finishTrack struct {
+	blocked bool
+	since   time.Time // when it started working
+	quiet   time.Time // when it went quiet; zero while it works
 }
 
 // reset forgets every session, as when the window moves to another host.
 func (w *finishWatcher) reset() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	clear(w.activeSince)
-	clear(w.quietSince)
-	clear(w.blocked)
+	clear(w.sessions)
 	w.last = time.Time{}
 }
 
 func newFinishWatcher() *finishWatcher {
-	return &finishWatcher{activeSince: map[string]time.Time{}, quietSince: map[string]time.Time{}, blocked: map[string]bool{}}
+	return &finishWatcher{sessions: map[string]finishTrack{}}
 }
 
 // update records the new list and returns the agent sessions that went from
-// working to quiet. Shells and terminals are left out: they have no task that
-// ends, only commands.
+// working to quiet, or began waiting for an answer. Shells and terminals are
+// left out: they have no task that ends, only commands.
 func (w *finishWatcher) update(sessions []sessionInfo, now time.Time) []sessionInfo {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	var finished []sessionInfo
 	if !w.last.IsZero() && now.Sub(w.last) > notifyMaxGap {
-		clear(w.activeSince)
-		clear(w.quietSince)
+		// The machine slept: work recorded before says nothing about now.
+		maps.DeleteFunc(w.sessions, func(_ string, t finishTrack) bool { return !t.blocked })
 	}
 	w.last = now
+	var finished []sessionInfo
 	seen := make(map[string]bool, len(sessions))
 	for _, s := range sessions {
 		seen[s.Name] = true
-		if s.Shell {
+		agent := s.agent()
+		if agent == noAgent {
 			continue
 		}
-		// An agent asking for an answer is reported once, at once.
-		if s.Activity == activityBlocked {
-			if !w.blocked[s.Name] {
-				w.blocked[s.Name] = true
+		t, tracked := w.sessions[s.Name]
+		switch s.Activity {
+		case agentBlocked: // reported once, at once
+			if !t.blocked {
 				finished = append(finished, s)
 			}
-			delete(w.activeSince, s.Name)
-			delete(w.quietSince, s.Name)
-			continue
-		}
-		delete(w.blocked, s.Name)
-		since, wasActive := w.activeSince[s.Name]
-		switch s.Activity {
-		case activityActive:
-			delete(w.quietSince, s.Name)
-			if !wasActive {
-				w.activeSince[s.Name] = now
+			w.sessions[s.Name] = finishTrack{blocked: true}
+		case agentWorking:
+			if !tracked || t.blocked {
+				t = finishTrack{since: now}
 			}
-		case activityQuiet:
-			if !wasActive {
+			t.quiet = time.Time{}
+			w.sessions[s.Name] = t
+		case agentIdle:
+			if !tracked || t.blocked {
+				delete(w.sessions, s.Name)
 				break
 			}
-			quiet, ok := w.quietSince[s.Name]
-			if !ok {
-				quiet = now
-				w.quietSince[s.Name] = now
+			if t.quiet.IsZero() {
+				t.quiet = now
+				w.sessions[s.Name] = t
 			}
 			// An agent whose screen is read is idle when its screen says so,
-			// as in herdr; otherwise a pause between steps must not count.
-			if s.Agent == "" && now.Sub(quiet) < notifyQuietFor {
+			// as in herdr; otherwise a pause between steps must not count,
+			// nor a burst of redraw shorter than real work.
+			screenRead := agent.spec().rules != ""
+			if !screenRead && now.Sub(t.quiet) < notifyQuietFor {
 				break
 			}
-			delete(w.activeSince, s.Name)
-			delete(w.quietSince, s.Name)
-			// The work ran from the first activity until it went quiet.
-			if s.Agent != "" || quiet.Sub(since) >= notifyMinWork {
+			delete(w.sessions, s.Name)
+			if screenRead || t.quiet.Sub(t.since) >= notifyMinWork {
 				finished = append(finished, s)
 			}
-		default:
-			// Unknown (a host that did not answer): keep the work, but the
-			// quiet period starts over.
-			delete(w.quietSince, s.Name)
+		case agentUnknown:
+			// A host that did not answer: keep the work, but the quiet period
+			// starts over.
+			if t.blocked {
+				delete(w.sessions, s.Name)
+			} else if tracked {
+				t.quiet = time.Time{}
+				w.sessions[s.Name] = t
+			}
 		}
 	}
-	for name := range w.blocked {
-		if !seen[name] {
-			delete(w.blocked, name)
-		}
-	}
-	for name := range w.activeSince {
-		if !seen[name] {
-			delete(w.activeSince, name)
-			delete(w.quietSince, name)
-		}
-	}
+	maps.DeleteFunc(w.sessions, func(name string, _ finishTrack) bool { return !seen[name] })
 	return finished
 }
 
@@ -128,7 +125,7 @@ func (w *finishWatcher) update(sessions []sessionInfo, now time.Time) []sessionI
 // session's name, then its folder, and the host when it runs over SSH.
 func finishNotification(s sessionInfo, dir, backendName string) (title, body string) {
 	title = s.Name + " finished"
-	if s.Activity == activityBlocked {
+	if s.Activity == agentBlocked {
 		title = s.Name + " needs you"
 	}
 	body = dir

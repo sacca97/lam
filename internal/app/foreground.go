@@ -105,9 +105,6 @@ func foregroundProgram(ptmx *os.File) (pid int, name string) {
 	return pid, name
 }
 
-// isAgentProgram says whether a program name is one of the agents lam knows.
-func isAgentProgram(name string) bool { return slices.Contains(supportedLaunchers, name) }
-
 // isShellProgram says whether a program name is an interactive shell.
 func isShellProgram(name string) bool {
 	switch name {

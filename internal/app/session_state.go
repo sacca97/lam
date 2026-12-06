@@ -19,14 +19,6 @@ package app
 // sets. People see "Done" (it finished and is waiting for you); the wire and
 // `lam ls --json` keep the older name, "unread".
 
-// The values Activity takes on the wire (the host's judgment, native.go
-// sessionActivitySnapshot.State and the remote protocol); "" is unknown.
-const (
-	activityActive  = "active"
-	activityQuiet   = "quiet"
-	activityBlocked = "blocked" // an agent waiting for an answer
-)
-
 // sessionPhase is what a person sees of a session.
 type sessionPhase int
 
@@ -44,7 +36,7 @@ var sessionPhaseNames = [...]string{"blocked", "unread", "working", "idle"}
 // title use, in lower case.
 func (st sessionPhase) String() string {
 	if st < 0 || int(st) >= len(sessionPhaseNames) {
-		return "idle"
+		st = stateIdle
 	}
 	return sessionPhaseNames[st]
 }
@@ -52,32 +44,42 @@ func (st sessionPhase) String() string {
 // Label is the name for a person: a sidebar group heading, the header, the
 // tooltip and the footer.
 func (st sessionPhase) Label() string {
-	switch st {
-	case stateBlocked:
-		return "Needs you"
-	case stateUnread:
-		return "Done"
-	case stateWorking:
-		return "Working"
+	if st < 0 || int(st) >= len(sessionPhaseLabels) {
+		st = stateIdle
 	}
-	return "Idle"
+	return sessionPhaseLabels[st]
 }
+
+var sessionPhaseLabels = [...]string{"Needs you", "Done", "Working", "Idle"}
 
 // Phase is the one reading of Activity and Unread. An agent waiting for an
 // answer comes first; then Unread: an agent that finished is waiting for you
 // whatever it does next.
 func (s sessionInfo) Phase() sessionPhase {
 	switch {
-	case s.Activity == activityBlocked:
+	case s.Activity == agentBlocked:
 		return stateBlocked
 	case s.Unread:
 		return stateUnread
-	case s.Activity == activityActive:
+	case s.Activity == agentWorking:
 		return stateWorking
 	}
 	return stateIdle
 }
 
+// shownPhase is Phase as the sidebar shows it: the session held (selected
+// last) stays done while idle, as reading it by selecting it does not end
+// that until another is selected, or it works again.
+func (s sessionInfo) shownPhase(hold sessionRef) sessionPhase {
+	if st := s.Phase(); st != stateIdle || s.ref() != hold {
+		return st
+	}
+	return stateUnread
+}
+
 // Working reports whether the session is producing output or computing, which
 // is Activity alone: an unread session can be working again too.
-func (s sessionInfo) Working() bool { return s.Activity == activityActive }
+func (s sessionInfo) Working() bool { return s.Activity == agentWorking }
+
+// agent is the agent in the session's foreground; noAgent makes it a terminal.
+func (s sessionInfo) agent() agentKind { return agentByName(s.Command) }

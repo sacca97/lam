@@ -190,6 +190,8 @@ func TestHostSkipsAheadForAClientThatFellBehind(t *testing.T) {
 
 	term.VTWrite([]byte("fresh output"))
 	h.broadcastLocked([]byte("fresh output"))
+	h.floodTimer.Stop()
+	h.flushStale() // what the timer does: the snapshot the client is owed
 
 	if len(slow.out) != 1 {
 		t.Fatalf("the lagging client has %d frames queued, want just the snapshot", len(slow.out))

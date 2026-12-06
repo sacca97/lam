@@ -99,10 +99,10 @@ func TestRemoteCmdPrintsTheServerSocket(t *testing.T) {
 }
 
 func TestParseRemoteLine(t *testing.T) {
-	if sock, err := parseRemoteLine("lam 4 /run/user/1000/lam/.server.sock\n"); err != nil || sock != "/run/user/1000/lam/.server.sock" {
+	if sock, err := parseRemoteLine("lam 5 /run/user/1000/lam/.server.sock\n"); err != nil || sock != "/run/user/1000/lam/.server.sock" {
 		t.Fatalf("= %q, %v", sock, err)
 	}
-	if sock, err := parseRemoteLine("lam 4 /tmp/with space/.server.sock"); err != nil || sock != "/tmp/with space/.server.sock" {
+	if sock, err := parseRemoteLine("lam 5 /tmp/with space/.server.sock"); err != nil || sock != "/tmp/with space/.server.sock" {
 		t.Fatalf("a path with a space: %q, %v", sock, err)
 	}
 	for out, want := range map[string]string{

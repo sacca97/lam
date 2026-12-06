@@ -125,29 +125,9 @@ func TestKeepAwakeRestartsAHelperThatEndedByItself(t *testing.T) {
 	}
 }
 
-func TestKeepAwakeActivityDuringTheCheckKeepsTheAssertion(t *testing.T) {
-	t.Parallel()
-	k, _ := newStubKeepAwake()
-	k.grace = 150 * time.Millisecond
-	k.still = func() bool {
-		// Fresh activity arrives while the host is being asked.
-		k.mu.Lock()
-		k.last = time.Now()
-		k.mu.Unlock()
-		return false
-	}
-	defer k.Release()
-	k.Touch()
-	waitHeld(k, true)
-	time.Sleep(400 * time.Millisecond) // the timer fires and asks, twice
-	if !k.Held() {
-		t.Fatal("the assertion was released although activity had just been recorded")
-	}
-}
-
-// An agent read from its screen keeps the machine awake while it works, even
-// silently, and its output does not once it is idle or waiting for an answer.
-func TestKeepAwakeFollowsTheAgentsScreenState(t *testing.T) {
+// An agent read from its screen does not keep the machine awake by its
+// output once it is idle or waiting for an answer: it redraws then too.
+func TestKeepAwakeIgnoresAScreenJudgedAgentsRedraws(t *testing.T) {
 	t.Parallel()
 	k, _ := newStubKeepAwake()
 	k.grace = 80 * time.Millisecond
@@ -155,27 +135,16 @@ func TestKeepAwakeFollowsTheAgentsScreenState(t *testing.T) {
 	defer k.Release()
 	h := &hostSession{termClosed: true, awake: k}
 
-	h.paneAgent.Store(&paneAgentState{Agent: "claude", State: agentWorking})
-	h.keepAwakeWhileWorking()
-	if !waitHeld(k, true) {
-		t.Fatal("a working agent did not keep the machine awake")
-	}
-	h.paneAgent.Store(&paneAgentState{Agent: "claude", State: agentIdle})
-	if !waitHeld(k, false) {
-		t.Fatal("the assertion outlived the agent's work")
-	}
-	time.Sleep(60 * time.Millisecond) // past the throttle
-	h.output([]byte(strings.Repeat("x", 4*activityOutputBytes)))
-	for _, state := range []string{agentIdle, agentBlocked} {
-		h.paneAgent.Store(&paneAgentState{Agent: "claude", State: state})
-		h.keepAwakeWhileWorking()
+	for _, state := range []agentState{agentIdle, agentBlocked} {
+		h.reading.Store(&paneReading{Agent: claudeAgent, Screen: state, State: state})
+		h.output([]byte(strings.Repeat("x", 4*activityOutputBytes)))
 	}
 	if waitHeldFor(k, true, 150*time.Millisecond) {
 		t.Fatal("an idle or blocked agent's redraws kept the machine awake")
 	}
 
-	// A program lam cannot read keeps it awake by its output, as before.
-	h.paneAgent.Store(nil)
+	// A program lam cannot read keeps it awake by its output.
+	h.reading.Store(nil)
 	h.output([]byte(strings.Repeat("x", 4*activityOutputBytes)))
 	if !waitHeld(k, true) {
 		t.Fatal("output of a program not judged from its screen was ignored")

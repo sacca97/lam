@@ -164,7 +164,7 @@ func (g *guiApp) focusPane(name sessionRef) {
 // closePane ends the session in a pane. A shell at its prompt goes at once;
 // anything else asks first.
 func (g *guiApp) closePane(s sessionInfo) {
-	if s.Shell && s.Activity != activityActive {
+	if s.agent() == noAgent && s.Activity != agentWorking {
 		g.forgetPane(s.ref())
 		go func() {
 			if c, err := g.clientFor(s.Host); err == nil {
@@ -264,7 +264,7 @@ func (g *guiApp) attached(s sessionInfo, p *embedded, err error) *guiPane {
 		g.dropPane(ref)
 	}
 	p.identity = sessionIdentity(s)
-	if s.Shell {
+	if s.agent() == noAgent {
 		p.setWorkingDirectory(s.CWD)
 	}
 	gp := g.adoptPane(ref, p)

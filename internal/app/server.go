@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	handoffVersion   = 1
+	handoffVersion   = 2
 	handoffFDsPerMsg = 64 // as herdr: well under the kernel's limit per message
 	handoffTimeout   = 30 * time.Second
 	serverIdleExit   = time.Minute // a server with no sessions exits after this

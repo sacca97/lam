@@ -1594,10 +1594,7 @@ func (g *guiApp) appendStateRows(rows []guiRow, list []sessionInfo, host string)
 		if list[i].Host != host {
 			continue
 		}
-		st := list[i].Phase()
-		if list[i].ref() == hold && st == stateIdle {
-			st = stateUnread // read by selecting it: it stays until another is selected, or it works again
-		}
+		st := list[i].shownPhase(hold)
 		buckets[st] = append(buckets[st], i)
 	}
 	for _, b := range buckets {

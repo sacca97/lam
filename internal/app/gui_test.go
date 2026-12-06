@@ -78,11 +78,11 @@ func newTestApp(t testing.TB, e *embedded) *guiApp {
 	// Folds other tests saved to the shared settings file do not carry over.
 	g.foldedHosts = map[string]bool{}
 	g.sessions = []sessionInfo{
-		{Name: "claude-api", CWD: "/home/user/src/api", Command: "claude", Activity: "active"},
-		{Name: "codex-api", CWD: "/home/user/src/api", Command: "codex", Activity: "quiet", Unread: true},
-		{Name: "claude-lam", CWD: "/home/user/src/lam", Command: "claude", Activity: "active"},
-		{Name: "shell-lam", CWD: "/home/user/src/lam", Shell: true, Activity: "quiet"},
-		{Name: "opencode-notes", CWD: "/tmp/notes", Command: "opencode", Activity: "quiet"},
+		{Name: "claude-api", CWD: "/home/user/src/api", Command: "claude", Activity: agentWorking},
+		{Name: "codex-api", CWD: "/home/user/src/api", Command: "codex", Activity: agentIdle, Unread: true},
+		{Name: "claude-lam", CWD: "/home/user/src/lam", Command: "claude", Activity: agentWorking},
+		{Name: "shell-lam", CWD: "/home/user/src/lam", Activity: agentIdle},
+		{Name: "opencode-notes", CWD: "/tmp/notes", Command: "opencode", Activity: agentIdle},
 	}
 	now := time.Now()
 	for name, ago := range map[sessionRef]time.Duration{localRef("claude-api"): 4 * time.Minute, localRef("codex-api"): 12 * time.Minute, localRef("claude-lam"): 30 * time.Second, localRef("shell-lam"): 2 * time.Hour, localRef("opencode-notes"): 26 * time.Hour} {
@@ -642,7 +642,7 @@ func TestGUIStartsOneShellOnAnEmptyMachine(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		list, _ = localClient.List()
 	}
-	if len(list) != 1 || !list[0].Shell || list[0].CWD != dir {
+	if len(list) != 1 || list[0].agent() != noAgent || list[0].CWD != dir {
 		t.Fatalf("sessions = %+v", list)
 	}
 	if err := localClient.Kill(list[0].Name); err != nil {
@@ -1025,8 +1025,8 @@ func TestGUISidebarListsEveryMachine(t *testing.T) {
 	}
 	g.link.Store(newRemoteLink("build-box", "/nonexistent.sock", func() {}))
 	g.sessions = append(g.sessions,
-		sessionInfo{Name: "claude-api", Host: "build-box", CWD: "/home/user/src/api", Command: "claude", Activity: "active", Unread: true},
-		sessionInfo{Name: "shell-data", Host: "build-box", CWD: "/srv/data", Shell: true, Activity: "quiet"},
+		sessionInfo{Name: "claude-api", Host: "build-box", CWD: "/home/user/src/api", Command: "claude", Activity: agentWorking, Unread: true},
+		sessionInfo{Name: "shell-data", Host: "build-box", CWD: "/srv/data", Activity: agentIdle},
 	)
 	g.sessions = sortedCopy(g.sessions)
 	rows := g.sidebarRowsInto(nil, g.sessions)
@@ -1063,9 +1063,9 @@ func TestGUISidebarListsMachinesAndTheirSessions(t *testing.T) {
 	g.settings.GUIHosts = []string{"fedora"}
 	g.mu.Lock()
 	g.sessions = []sessionInfo{
-		{Name: "claude-a", CWD: "/x/a", Command: "claude", Activity: activityActive},
-		{Name: "codex-a", CWD: "/x/a", Command: "codex", Activity: activityBlocked},
-		{Name: "shell-b", CWD: "/x/b", Shell: true, Activity: activityQuiet},
+		{Name: "claude-a", CWD: "/x/a", Command: "claude", Activity: agentWorking},
+		{Name: "codex-a", CWD: "/x/a", Command: "codex", Activity: agentBlocked},
+		{Name: "shell-b", CWD: "/x/b", Activity: agentIdle},
 	}
 	g.mu.Unlock()
 	rows := g.sidebarRowsInto(nil, g.sessions)
@@ -1206,9 +1206,9 @@ func TestGUISidebarGroupsByState(t *testing.T) {
 	g.settings.GUIGroup = "state"
 	g.mu.Lock()
 	g.sessions = []sessionInfo{
-		{Name: "a", CWD: "/x/a", Command: "claude", Activity: activityActive},
-		{Name: "b", CWD: "/x/a", Command: "codex", Activity: activityBlocked},
-		{Name: "c", CWD: "/x/b", Shell: true, Activity: activityQuiet},
+		{Name: "a", CWD: "/x/a", Command: "claude", Activity: agentWorking},
+		{Name: "b", CWD: "/x/a", Command: "codex", Activity: agentBlocked},
+		{Name: "c", CWD: "/x/b", Activity: agentIdle},
 		{Name: "d", CWD: "/x/b", Command: "claude", Unread: true},
 	}
 	g.mu.Unlock()

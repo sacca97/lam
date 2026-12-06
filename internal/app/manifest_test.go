@@ -9,29 +9,27 @@ import (
 func TestResumeCommand(t *testing.T) {
 	for command, want := range map[string]string{
 		"claude":                        "claude --continue",
-		"claude --permission-mode auto": "claude --permission-mode auto --continue",
-		"claude --permission-mode auto --continue":    "claude --permission-mode auto --continue",
-		"claude --permission-mode auto 'fix the bug'": "claude --permission-mode auto --continue",
-		`claude --add-dir "/tmp/my dir"`:              `claude --add-dir '/tmp/my dir' --continue`,
-		"codex":                                       "codex resume --last",
-		"codex --approve-for-me":                      "codex resume --last --approve-for-me",
-		"codex resume --last --approve-for-me":        "codex resume --last --approve-for-me",
-		"pi":                                          "pi --continue",
-		"pi --continue":                               "pi --continue",
-		"pi -- 'start here'":                          "pi --continue",
-		"opencode":                                    "opencode --continue",
-		"omp":                                         "omp --continue",
-		"omp 'start here'":                            "omp --continue",
-		"agy":                                         "agy --continue",
-		"agy --mode auto":                             "agy --mode auto --continue",
-		"agy --mode auto --prompt-interactive 'x'": "agy --mode auto --continue",
+		"claude --permission-mode auto": "claude --continue --permission-mode auto",
+		"claude --permission-mode auto --continue": "claude --permission-mode auto --continue",
+		`claude --add-dir "/tmp/my dir"`:           `claude --continue --add-dir "/tmp/my dir"`,
+		"codex":                                    "codex resume --last",
+		"codex --approve-for-me":                   "codex resume --last --approve-for-me",
+		"codex resume --last --approve-for-me":     "codex resume --last --approve-for-me",
+		"pi":                                       "pi --continue",
+		"pi --continue":                            "pi --continue",
+		"opencode":                                 "opencode --continue",
+		"omp":                                      "omp --continue",
+		"agy":                                      "agy --continue",
+		"agy --mode auto":                          "agy --continue --mode auto",
 		"agy --conversation abc":                   "agy --conversation abc",
-		"agy --prompt-interactive 'fix it'":        "agy --continue",
 		`exec "${SHELL:-/bin/sh}" -l -i`:           `exec "${SHELL:-/bin/sh}" -l -i`,
 		"htop":                                     "htop",
 	} {
 		if got := resumeCommand(command); got != want {
 			t.Errorf("resumeCommand(%q) = %q, want %q", command, got, want)
+		}
+		if again := resumeCommand(want); again != want {
+			t.Errorf("resuming %q again gives %q", want, again)
 		}
 	}
 }
@@ -101,12 +99,9 @@ func TestLauncherCmdStartsAgentsInAutoMode(t *testing.T) {
 		"agy":    "agy --mode auto",
 		"pi":     "pi",
 	} {
-		if got := launcherCmd(launcher, ""); got != want {
+		if got := launcherCmd(launcher); got != want {
 			t.Errorf("launcherCmd(%q) = %q, want %q", launcher, got, want)
 		}
-	}
-	if got := launcherCmd("agy", "fix it"); got != "agy --mode auto --prompt-interactive 'fix it'" {
-		t.Errorf("with a prompt: %q", got)
 	}
 }
 
@@ -116,7 +111,7 @@ func TestRestoreResumesTheAgentSeenInThePane(t *testing.T) {
 		t.Fatalf("a plain shell comes back as %q", got)
 	}
 	shell.Agent = "claude --model opus"
-	if got := shell.restoreCommand(); got != "claude --model opus --continue" {
+	if got := shell.restoreCommand(); got != "claude --continue --model opus" {
 		t.Fatalf("the agent in the shell comes back as %q", got)
 	}
 }

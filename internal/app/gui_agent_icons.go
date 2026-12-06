@@ -24,40 +24,25 @@ type sidebarAgentIcon struct {
 	mark paint.ImageOp
 }
 
-var sidebarAgentIcons = sync.OnceValue(func() map[string]sidebarAgentIcon {
-	names := map[string]string{
-		"claude":      "Claude Code",
-		"codex":       "Codex",
-		"opencode":    "OpenCode",
-		"pi":          "Pi",
-		"omp":         "Oh My Pi",
-		"antigravity": "Antigravity",
-	}
-	icons := make(map[string]sidebarAgentIcon, len(names)+3)
-	for id, name := range names {
-		icon := sidebarAgentIcon{name: name}
-		if f, err := agentIconAssets.Open("agent_icons/" + id + ".png"); err == nil {
+var sidebarAgentIcons = sync.OnceValue(func() [len(agents)]sidebarAgentIcon {
+	var icons [len(agents)]sidebarAgentIcon
+	for k, a := range agents[1:] {
+		icon := sidebarAgentIcon{name: a.display}
+		if f, err := agentIconAssets.Open("agent_icons/" + a.icon + ".png"); err == nil {
 			if img, err := png.Decode(f); err == nil {
 				icon.mark = paint.NewImageOp(img)
 			}
 			_ = f.Close()
 		}
-		icons[id] = icon
+		icons[k+1] = icon
 	}
-	icons["claude-code"] = icons["claude"]
-	icons["oh-my-pi"] = icons["omp"]
-	icons["agy"] = icons["antigravity"]
 	return icons
 })
 
+// sidebarAgent is the icon of the agent in the session's foreground, if any:
+// the program in front, never the session's name or title, which are editable.
 func sidebarAgent(s sessionInfo) sidebarAgentIcon {
-	// Command carries the foreground program once it is known, including
-	// the shell after an agent exits. Session names and titles are editable.
-	program := s.Command
-	if program == "" {
-		program = s.Agent
-	}
-	return sidebarAgentIcons()[program]
+	return sidebarAgentIcons()[s.agent()]
 }
 
 func (i sidebarAgentIcon) draw(gtx layout.Context, tile image.Rectangle) bool {

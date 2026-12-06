@@ -22,7 +22,7 @@ func TestDetectAgentState(t *testing.T) {
 	for _, c := range []struct {
 		name, agent string
 		in          detectInput
-		want        string
+		want        agentState
 		visible     bool
 	}{
 		{"claude at its prompt", "claude", detectInput{Screen: "⏺ Done.\n\n" + rule + "\n❯ \n" + rule + "\n  ? for shortcuts\n"}, agentIdle, true},
@@ -39,7 +39,7 @@ func TestDetectAgentState(t *testing.T) {
 		{"agy working", "agy", detectInput{Screen: "⠙ Reading files\n" + rule + "\n> \n" + rule + " esc to cancel\n"}, agentWorking, true},
 		{"no rules", "omp", detectInput{Screen: "anything"}, agentUnknown, false},
 	} {
-		got := detectAgentState(c.agent, c.in)
+		got := detectAgentState(agentByName(c.agent), c.in)
 		if got.State != c.want || got.Visible != c.visible {
 			t.Errorf("%s: %+v, want %q visible %v", c.name, got, c.want, c.visible)
 		}
@@ -69,7 +69,7 @@ func BenchmarkDetectAgentState(b *testing.B) {
 	cases := []struct {
 		name string
 		in   detectInput
-		want string
+		want agentState
 	}{
 		{
 			name: "Idle",
@@ -90,13 +90,13 @@ func BenchmarkDetectAgentState(b *testing.B) {
 
 	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
-			if got := detectAgentState("claude", tc.in); got.State != tc.want {
+			if got := detectAgentState(claudeAgent, tc.in); got.State != tc.want {
 				b.Fatalf("setup mismatch: got %q, want %q", got.State, tc.want)
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				_ = detectAgentState("claude", tc.in)
+				_ = detectAgentState(claudeAgent, tc.in)
 			}
 		})
 	}

@@ -12,7 +12,6 @@ package app
 // server: nothing it had was given away.
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +20,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	gh "go.mitchellh.com/libghostty"
 	"golang.org/x/sys/unix"
 )
 
@@ -34,20 +32,18 @@ type handoffState struct {
 }
 
 type handoffSession struct {
-	Meta         sessionMeta     `json:"meta"`
-	Cols         int             `json:"cols"`
-	Rows         int             `json:"rows"`
-	Screen       string          `json:"screen"` // scrollback and screen as VT, with modes and cursor
-	PTY          int             `json:"pty"`
-	Unread       bool            `json:"unread,omitempty"`
-	Title        *string         `json:"title,omitempty"`
-	RawTitle     *string         `json:"rawTitle,omitempty"`
-	Progress     *string         `json:"progress,omitempty"`
-	Program      *string         `json:"program,omitempty"`
-	Notice       *hostNotice     `json:"notice,omitempty"`
-	Agent        *paneAgentState `json:"agent,omitempty"`
-	LastBell     int64           `json:"lastBell,omitempty"`
-	LastOutputAt int64           `json:"lastOutputAt,omitempty"`
+	Meta         sessionMeta  `json:"meta"`
+	Cols         int          `json:"cols"`
+	Rows         int          `json:"rows"`
+	Screen       string       `json:"screen"` // scrollback and screen as VT, with modes and cursor
+	PTY          int          `json:"pty"`
+	Unread       bool         `json:"unread,omitempty"`
+	RawTitle     *string      `json:"rawTitle,omitempty"`
+	Progress     *string      `json:"progress,omitempty"`
+	Notice       *hostNotice  `json:"notice,omitempty"`
+	Reading      *paneReading `json:"reading,omitempty"`
+	LastBell     int64        `json:"lastBell,omitempty"`
+	LastOutputAt int64        `json:"lastOutputAt,omitempty"`
 }
 
 // handoffWait bounds each wait of a handoff on a session: for its clients to
@@ -200,19 +196,17 @@ func (h *hostSession) handOver(fds *[]int) (handoffSession, error) {
 		Meta:         h.metaSnapshot(),
 		PTY:          len(*fds),
 		Unread:       h.unread.Load(),
-		Title:        h.title.Load(),
 		RawTitle:     h.rawTitle.Load(),
 		Progress:     h.progress.Load(),
-		Program:      h.program.Load(),
 		Notice:       h.notice.Load(),
-		Agent:        h.paneAgent.Load(),
+		Reading:      h.reading.Load(),
 		LastBell:     h.lastBell.Load(),
 		LastOutputAt: h.lastOutputAt.Load(),
 	}
 	*fds = append(*fds, pfd)
 	h.mu.Lock()
 	hs.Cols, hs.Rows = h.cols, h.rows
-	hs.Screen = string(h.dumpLocked())
+	hs.Screen = h.formatLocked(true, false)
 	h.mu.Unlock()
 	return hs, nil
 }
@@ -265,42 +259,6 @@ func (h *hostSession) resume() {
 	default: // its reader was never stopped
 	}
 	h.setState(hostHandingOff, hostLive)
-}
-
-// dumpLocked renders the scrollback and the screen as VT output that, written
-// to a new emulator of the same size, rebuilds them. h.mu must be held.
-func (h *hostSession) dumpLocked() []byte {
-	if h.termClosed {
-		return nil
-	}
-	f, err := gh.NewFormatter(h.term, hostVTFormatterOpts...)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	s, err := f.FormatString()
-	if err != nil {
-		return nil
-	}
-	var b bytes.Buffer
-	b.WriteString(s)
-	if visible, err := h.term.CursorVisible(); err == nil && !visible {
-		b.WriteString("\x1b[?25l")
-	}
-	return b.Bytes()
-}
-
-// historySnapshotLocked is the first frame for a client whose emulator
-// starts empty: what a snapshot resets, then the scrollback and the screen.
-func (h *hostSession) historySnapshotLocked() []byte {
-	dump := h.dumpLocked()
-	if len(dump) == 0 {
-		return h.snapshotLocked()
-	}
-	out := make([]byte, len(hostSnapshotReset)+len(dump))
-	copy(out, hostSnapshotReset)
-	copy(out[len(hostSnapshotReset):], dump)
-	return out
 }
 
 // --- The new server ---
@@ -380,7 +338,7 @@ func (s *lamServer) receive(conn *net.UnixConn) error {
 	s.ln = ln
 	s.mu.Lock()
 	for _, h := range adopted {
-		watchExit(h.pid, func() {
+		watchExit(h.meta.PID, func() {
 			h.setReason("command exited")
 			close(h.exited)
 		})
@@ -421,12 +379,10 @@ func adopt(hs handoffSession, fds []int) (*hostSession, error) {
 	}
 	h := newHostSessionState(hs.Meta, ptmx, max(1, hs.Cols), max(1, hs.Rows))
 	h.unread.Store(hs.Unread)
-	storeIf(&h.title, hs.Title)
 	storeIf(&h.rawTitle, hs.RawTitle)
 	storeIf(&h.progress, hs.Progress)
-	storeIf(&h.program, hs.Program)
 	storeIf(&h.notice, hs.Notice)
-	storeIf(&h.paneAgent, hs.Agent)
+	storeIf(&h.reading, hs.Reading)
 	h.lastBell.Store(hs.LastBell)
 	h.lastOutputAt.Store(hs.LastOutputAt)
 	if err := h.openTerminal(hs.Screen); err != nil {

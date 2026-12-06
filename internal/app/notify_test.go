@@ -9,47 +9,47 @@ import (
 func TestFinishWatcherReportsLongWorkOnly(t *testing.T) {
 	w := newFinishWatcher()
 	start := time.Unix(1000, 0)
-	list := func(activity string) []sessionInfo {
+	list := func(activity agentState) []sessionInfo {
 		return []sessionInfo{
-			{Name: "claude-api", Activity: activity},
-			{Name: "shell", Activity: activity, Shell: true},
+			{Name: "claude-api", Command: "omp", Activity: activity}, // an agent whose screen lam cannot read
+			{Name: "shell", Activity: activity},
 		}
 	}
-	if got := w.update(list("active"), start); len(got) != 0 {
+	if got := w.update(list(agentWorking), start); len(got) != 0 {
 		t.Fatalf("starting work reported %v", got)
 	}
 	// An unknown state (a host that did not answer) keeps the session working.
-	if got := w.update(list(""), start.Add(5*time.Second)); len(got) != 0 {
+	if got := w.update(list(agentUnknown), start.Add(5*time.Second)); len(got) != 0 {
 		t.Fatalf("unknown state reported %v", got)
 	}
 	// A pause between two steps is not the end.
-	if got := w.update(list("quiet"), start.Add(20*time.Second)); len(got) != 0 {
+	if got := w.update(list(agentIdle), start.Add(20*time.Second)); len(got) != 0 {
 		t.Fatalf("a short pause reported %v", got)
 	}
-	w.update(list("active"), start.Add(24*time.Second))
-	if got := w.update(list("quiet"), start.Add(30*time.Second)); len(got) != 0 {
+	w.update(list(agentWorking), start.Add(24*time.Second))
+	if got := w.update(list(agentIdle), start.Add(30*time.Second)); len(got) != 0 {
 		t.Fatalf("pause after resuming reported %v", got)
 	}
-	got := w.update(list("quiet"), start.Add(30*time.Second+notifyQuietFor))
+	got := w.update(list(agentIdle), start.Add(30*time.Second+notifyQuietFor))
 	if len(got) != 1 || got[0].Name != "claude-api" {
 		t.Fatalf("finish after long work = %v, want claude-api only", got)
 	}
-	if got := w.update(list("quiet"), start.Add(time.Minute)); len(got) != 0 {
+	if got := w.update(list(agentIdle), start.Add(time.Minute)); len(got) != 0 {
 		t.Fatalf("staying quiet reported again: %v", got)
 	}
 
 	// A redraw on attach is a short burst: no notification.
-	w.update(list("active"), start.Add(2*time.Minute))
-	w.update(list("quiet"), start.Add(2*time.Minute+5*time.Second))
-	if got := w.update(list("quiet"), start.Add(2*time.Minute+30*time.Second)); len(got) != 0 {
+	w.update(list(agentWorking), start.Add(2*time.Minute))
+	w.update(list(agentIdle), start.Add(2*time.Minute+5*time.Second))
+	if got := w.update(list(agentIdle), start.Add(2*time.Minute+30*time.Second)); len(got) != 0 {
 		t.Fatalf("short burst reported %v", got)
 	}
 
 	// A session that goes away is forgotten.
-	w.update(list("active"), start.Add(3*time.Minute))
+	w.update(list(agentWorking), start.Add(3*time.Minute))
 	w.update(nil, start.Add(4*time.Minute))
-	if len(w.activeSince) != 0 {
-		t.Fatalf("stopped sessions still tracked: %v", w.activeSince)
+	if len(w.sessions) != 0 {
+		t.Fatalf("stopped sessions still tracked: %v", w.sessions)
 	}
 }
 
@@ -84,10 +84,12 @@ func TestFinishNotificationNamesSessionFolderAndHost(t *testing.T) {
 func TestFinishWatcherForgetsAcrossALongGap(t *testing.T) {
 	w := newFinishWatcher()
 	start := time.Unix(1000, 0)
-	list := func(activity string) []sessionInfo { return []sessionInfo{{Name: "claude-api", Activity: activity}} }
-	w.update(list("active"), start)
-	w.update(list("quiet"), start.Add(10*time.Hour))
-	if got := w.update(list("quiet"), start.Add(10*time.Hour+notifyQuietFor+time.Second)); len(got) != 0 {
+	list := func(activity agentState) []sessionInfo {
+		return []sessionInfo{{Name: "claude-api", Activity: activity}}
+	}
+	w.update(list(agentWorking), start)
+	w.update(list(agentIdle), start.Add(10*time.Hour))
+	if got := w.update(list(agentIdle), start.Add(10*time.Hour+notifyQuietFor+time.Second)); len(got) != 0 {
 		t.Fatalf("woke from sleep and reported %v", got)
 	}
 }

@@ -25,7 +25,7 @@ func TestProgramName(t *testing.T) {
 			t.Errorf("programName(%q) = %q, want %q", c.argv, got, c.want)
 		}
 	}
-	if paneAgent("zsh", "claude") != "" || paneAgent("", "claude --continue") != "claude" || paneAgent("codex", fallbackShellCommand) != "codex" {
+	if paneAgent("zsh", "claude") != noAgent || paneAgent("", "claude --continue") != claudeAgent || paneAgent("codex", fallbackShellCommand) != codexAgent {
 		t.Fatal("paneAgent")
 	}
 }
@@ -52,8 +52,8 @@ func TestSessionShowsTheAgentInFront(t *testing.T) {
 			break
 		}
 	}
-	if s.Command != "codex" || s.Shell {
-		t.Fatalf("session = command %q shell %v, want the codex agent", s.Command, s.Shell)
+	if s.agent() != codexAgent {
+		t.Fatalf("session = command %q, want the codex agent", s.Command)
 	}
 }
 

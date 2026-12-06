@@ -256,23 +256,23 @@ func TestSessionPhase(t *testing.T) {
 		want sessionPhase
 	}{
 		{sessionInfo{}, stateIdle},
-		{sessionInfo{Activity: activityQuiet}, stateIdle},
-		{sessionInfo{Activity: activityActive}, stateWorking},
+		{sessionInfo{Activity: agentIdle}, stateIdle},
+		{sessionInfo{Activity: agentWorking}, stateWorking},
 		{sessionInfo{Unread: true}, stateUnread},
-		{sessionInfo{Unread: true, Activity: activityActive}, stateUnread}, // finished and working again: still waiting for you
+		{sessionInfo{Unread: true, Activity: agentWorking}, stateUnread}, // finished and working again: still waiting for you
 	} {
 		if got := c.s.Phase(); got != c.want {
 			t.Errorf("%+v: phase %v, want %v", c.s, got, c.want)
 		}
 	}
-	if (sessionInfo{Unread: true, Activity: activityActive}).Working() != true {
+	if (sessionInfo{Unread: true, Activity: agentWorking}).Working() != true {
 		t.Error("an unread session that works again is still working")
 	}
 }
 
 func TestLsJSONCarriesState(t *testing.T) {
 	var b bytes.Buffer
-	err := writeLs(&b, []sessionInfo{{Name: "a", Activity: activityActive}, {Name: "b", Unread: true}, {Name: "c"}}, true)
+	err := writeLs(&b, []sessionInfo{{Name: "a", Activity: agentWorking}, {Name: "b", Unread: true}, {Name: "c"}}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,14 +297,14 @@ func TestLsJSONCarriesState(t *testing.T) {
 func TestSessionsAreNamedAfterTheirFolderAndAgent(t *testing.T) {
 	at := func(m int) time.Time { return time.Date(2026, 1, 1, 0, m, 0, 0, time.UTC) }
 	list := []sessionInfo{
-		{Name: "shell", CWD: "/home/u/api", Shell: true, Command: "zsh", Created: at(1)},
+		{Name: "shell", CWD: "/home/u/api", Command: "zsh", Created: at(1)},
 		{Name: "shell-2", CWD: "/home/u/api", Command: "claude", Created: at(3)},
 		{Name: "shell-1", CWD: "/home/u/api", Command: "claude", Created: at(2)},
 		{Name: "shell-3", CWD: "/home/u/web", Command: "codex", Created: at(4)},
-		{Name: "shell-4", CWD: "/home/u/web", Shell: true, Command: "zsh", Created: at(5)},
+		{Name: "shell-4", CWD: "/home/u/web", Command: "zsh", Created: at(5)},
 		{Name: "my-review", CWD: "/home/u/api", Command: "claude", Created: at(6)},
 		{Name: "claude", CWD: "/home/u/web", Command: "claude", Named: true, Created: at(7)},
-		{Name: "shell", Host: "build", CWD: "/srv/api", Shell: true, Command: "bash", Created: at(1)},
+		{Name: "shell", Host: "build", CWD: "/srv/api", Command: "bash", Created: at(1)},
 	}
 	labelSessions(list)
 	want := []string{"api", "claude-api-2", "claude-api-1", "codex-web", "web", "my-review", "claude", "api"}

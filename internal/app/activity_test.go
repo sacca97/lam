@@ -3,7 +3,6 @@ package app
 import (
 	"os"
 	"os/exec"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -15,20 +14,20 @@ func TestClassifyActivity(t *testing.T) {
 	stale := now.Add(-time.Minute)
 	for name, tc := range map[string]struct {
 		in   activitySignals
-		want string
+		want agentState
 	}{
-		"unknown before any output":        {activitySignals{Now: now}, ""},
-		"sustained output":                 {activitySignals{Now: now, LastOutputAt: recent, RecentBytes: 4000}, "active"},
-		"a trickle is not activity":        {activitySignals{Now: now, LastOutputAt: recent, RecentBytes: 40}, "quiet"},
-		"old output":                       {activitySignals{Now: now, LastOutputAt: stale, RecentBytes: 4000}, "quiet"},
-		"idle prompt beats redraws":        {activitySignals{Now: now, LastOutputAt: recent, RecentBytes: 4000, IdlePrompt: true}, "quiet"},
-		"silent build is active":           {activitySignals{Now: now, LastOutputAt: stale, CPUBusy: true}, "active"},
-		"waiting agent is quiet":           {activitySignals{Now: now, LastOutputAt: recent, RecentBytes: 4000, AgentStatus: "waiting"}, "quiet"},
-		"waiting agent with busy children": {activitySignals{Now: now, LastOutputAt: recent, CPUBusy: true, AgentStatus: "waiting"}, "active"},
-		"an agent's CPU alone is not work": {activitySignals{Now: now, LastOutputAt: stale, CPUBusy: true, Agent: true}, "quiet"},
-		"an agent computing and printing":  {activitySignals{Now: now, LastOutputAt: recent, RecentBytes: 100, CPUBusy: true, Agent: true}, "active"},
-		"agent reports work":               {activitySignals{Now: now, LastOutputAt: stale, AgentStatus: "working"}, "active"},
-		"busy shell with no child":         {activitySignals{Now: now, IdlePrompt: true, CPUBusy: true}, "active"},
+		"unknown before any output":        {activitySignals{Now: now}, agentUnknown},
+		"sustained output":                 {activitySignals{Now: now, LastOutputAt: recent, RecentBytes: 4000}, agentWorking},
+		"a trickle is not activity":        {activitySignals{Now: now, LastOutputAt: recent, RecentBytes: 40}, agentIdle},
+		"old output":                       {activitySignals{Now: now, LastOutputAt: stale, RecentBytes: 4000}, agentIdle},
+		"idle prompt beats redraws":        {activitySignals{Now: now, LastOutputAt: recent, RecentBytes: 4000, IdlePrompt: true}, agentIdle},
+		"silent build is active":           {activitySignals{Now: now, LastOutputAt: stale, CPUBusy: true}, agentWorking},
+		"waiting agent is quiet":           {activitySignals{Now: now, LastOutputAt: recent, RecentBytes: 4000, AgentStatus: "waiting"}, agentIdle},
+		"waiting agent with busy children": {activitySignals{Now: now, LastOutputAt: recent, CPUBusy: true, AgentStatus: "waiting"}, agentWorking},
+		"an agent's CPU alone is not work": {activitySignals{Now: now, LastOutputAt: stale, CPUBusy: true, Agent: true}, agentIdle},
+		"an agent computing and printing":  {activitySignals{Now: now, LastOutputAt: recent, RecentBytes: 100, CPUBusy: true, Agent: true}, agentWorking},
+		"agent reports work":               {activitySignals{Now: now, LastOutputAt: stale, AgentStatus: "working"}, agentWorking},
+		"busy shell with no child":         {activitySignals{Now: now, IdlePrompt: true, CPUBusy: true}, agentWorking},
 	} {
 		if got := classifyActivity(tc.in); got != tc.want {
 			t.Errorf("%s: got %q, want %q", name, got, tc.want)
@@ -84,26 +83,6 @@ func TestCPUSamplerSeesBusyAndIdleProcesses(t *testing.T) {
 	}
 	if idle.Busy(later) {
 		t.Error("a sleeping process was seen as busy")
-	}
-}
-
-func TestKeepAwakeStillAsksWhetherToContinue(t *testing.T) {
-	t.Parallel()
-	k, _ := newStubKeepAwake()
-	k.grace = 60 * time.Millisecond
-	var working atomic.Bool
-	working.Store(true)
-	k.still = func() bool { return working.Load() }
-	defer k.Release()
-	k.Touch()
-	time.Sleep(200 * time.Millisecond)
-	if !k.Held() {
-		t.Fatal("released while the work went on")
-	}
-	working.Store(false)
-	time.Sleep(200 * time.Millisecond)
-	if k.Held() {
-		t.Fatal("kept after the work stopped")
 	}
 }
 

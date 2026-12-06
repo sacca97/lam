@@ -29,10 +29,7 @@ func (h *hostSession) signalOptions() []gh.TerminalOption {
 	return []gh.TerminalOption{
 		gh.WithTitleChanged(func(t *gh.Terminal) {
 			if title, err := t.Title(); err == nil {
-				raw := title
-				h.rawTitle.Store(&raw)
-				title = programTitle(title)
-				h.title.Store(&title)
+				h.rawTitle.Store(&title)
 			}
 		}),
 		gh.WithProgressReport(func(_ *gh.Terminal, r gh.TerminalProgressReport) {
@@ -59,7 +56,7 @@ func (h *hostSession) signalOptions() []gh.TerminalOption {
 		gh.WithBell(func(*gh.Terminal) {
 			// A shell rings for a failed completion; only an agent rings to
 			// say it is done or waiting.
-			if h.agentNow() == "" {
+			if h.currentReading().Agent == noAgent {
 				return
 			}
 			now := time.Now().UnixNano()
@@ -94,14 +91,14 @@ func (h *hostSession) metaSnapshot() sessionMeta {
 	return h.meta
 }
 
-// signals adds the title and the last notice to an activity snapshot.
-func (h *hostSession) signals(s *sessionActivitySnapshot) {
-	if t := h.title.Load(); t != nil {
-		s.Title = *t
+// shownTitle is the program's title as clients show it: none for a shell,
+// whose title is its prompt's user@host:dir.
+func (h *hostSession) shownTitle(r paneReading) string {
+	t := h.rawTitle.Load()
+	if t == nil || isShellProgram(r.Program) || r.Program == "" && isFallbackShellCommand(h.metaSnapshot().Command) {
+		return ""
 	}
-	if n := h.notice.Load(); n != nil {
-		s.Notice, s.NoticeAt = n.Text, n.At
-	}
+	return programTitle(*t)
 }
 
 // programTitle is a terminal title as a session's subtitle: without the
@@ -111,8 +108,8 @@ func programTitle(title string) string {
 	title = strings.TrimLeftFunc(cleanSignalText(title), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
-	switch strings.ToLower(title) {
-	case "claude", "claude code", "codex", "opencode", "pi", "aider", "gemini":
+	switch lower := strings.ToLower(title); {
+	case agentByName(lower) != noAgent, lower == "claude code", lower == "aider", lower == "gemini":
 		return ""
 	}
 	return title
@@ -126,13 +123,4 @@ func cleanSignalText(s string) string {
 		s = string(r[:159]) + "…"
 	}
 	return s
-}
-
-// agentNow is the agent in the session's foreground, as last read.
-func (h *hostSession) agentNow() string {
-	program := ""
-	if p := h.program.Load(); p != nil {
-		program = *p
-	}
-	return paneAgent(program, h.metaSnapshot().Command)
 }

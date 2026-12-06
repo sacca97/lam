@@ -285,7 +285,7 @@ func TestServerMarksClaudeUnreadWhenItFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "seen working", 3*time.Second, func() bool {
-		return findSession(t, b, name).Activity == activityActive
+		return findSession(t, b, name).Activity == agentWorking
 	})
 	time.Sleep(100 * time.Millisecond) // let watchPane observe "working" before it becomes "waiting"
 	if err := os.WriteFile(status, []byte("waiting"), 0o600); err != nil {

@@ -7,7 +7,6 @@ package app
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,20 +37,19 @@ const (
 	hostScrollbackBytes = 4 << 20
 	hostOutQueue        = 512 // frames queued per client before it is dropped
 	// A client that has this many bytes waiting has fallen behind (a slow link,
-	// a flood of output). It is not made to replay the backlog: what it has not
-	// received is dropped and it gets the current screen, so what it shows is
-	// never far out of date and its own keystrokes are not stuck behind output
-	// it will never need to see.
+	// a flood of output), and so has one that is offered more than
+	// hostFloodBytes within hostFloodInterval (over 10 MB/s: a program printing
+	// as fast as it can, far beyond what any build log does). It is not made to
+	// replay the backlog: what it has not received is dropped and it gets the
+	// current screen, at most hostFloodRefresh apart until it catches up. So
+	// what it shows is never far out of date, its own keystrokes are not stuck
+	// behind output it will never need to see, and the interface does not
+	// spend a core parsing output only the latest of which a screen can show.
 	hostLagBytes = 64 << 10
 	// The socket buffer toward a client is kept small: bytes sitting in it
 	// cannot be skipped, so a large one hides the backlog the limit above
 	// is meant to bound.
-	hostSendBuffer = 32 << 10
-	// A client that receives more than hostFloodBytes within hostFloodInterval
-	// (over 10 MB/s: a program printing as fast as it can, far beyond what any
-	// build log does) is not sent that output. A screen can only show the latest
-	// of it, and parsing every byte would cost the interface a whole core, so it
-	// gets a fresh snapshot at most hostFloodRefresh apart until the flood ends.
+	hostSendBuffer    = 32 << 10
 	hostFloodBytes    = 1 << 20
 	hostFloodInterval = 100 * time.Millisecond
 	hostFloodRefresh  = time.Second / 60
@@ -76,7 +74,7 @@ type hostClient struct {
 	// Guarded by the session's mu.
 	rateStart time.Time // start of the current flood-measuring interval
 	rateBytes int       // output offered to the client in it
-	stale     bool      // output was withheld; the client needs a snapshot
+	stale     bool      // output was withheld: the client is owed a snapshot
 }
 
 func frameSize(f hostFrame) int64 { return int64(5 + len(f.payload)) }
@@ -156,12 +154,8 @@ type hostSession struct {
 	meter      outputMeter
 	// resizeUntil is when the redraw a resize causes is over (unix nanoseconds).
 	resizeUntil atomic.Int64
-	snapMu      sync.Mutex // guards snap and snapAt
-	snap        sessionActivitySnapshot
-	snapAt      time.Time
-	cpu         cpuSampler
 	metaMu      sync.Mutex  // guards meta and state
-	meta        sessionMeta // meta.Name is the session's name
+	meta        sessionMeta // meta.Name is the session's name; meta.PID, the command's process group, never changes
 	state       hostState
 	stateCond   sync.Cond   // signaled on every change of state, with metaMu
 	unread      atomic.Bool // it finished something nobody has looked at yet
@@ -169,10 +163,9 @@ type hostSession struct {
 	inMu        sync.Mutex // guards inBuf and inWake
 	inBuf       []byte
 	inWake      bool
-	pid         int // the session command, also its process group
 
-	onChange atomic.Pointer[func()] // set by the server: tells watching clients
-	fg       foregroundCache
+	onChange atomic.Pointer[func()]      // set by the server: tells watching clients
+	reading  atomic.Pointer[paneReading] // the last look at the pane (host_detect.go)
 
 	// mu guards the emulator, the pty size and the client set. Pty output is
 	// written to the emulator and broadcast under it, so a client's snapshot
@@ -184,13 +177,10 @@ type hostSession struct {
 	rows         int
 	clients      map[*hostClient]struct{}
 	lastOutputAt atomic.Int64
-	title        atomic.Pointer[string]     // the program's terminal title, as programTitle keeps it
 	notice       atomic.Pointer[hostNotice] // the last desktop notification it sent
 	lastBell     atomic.Int64               // unix nanoseconds
-	program      atomic.Pointer[string]     // the program in the foreground, as last read
-	rawTitle     atomic.Pointer[string]     // the terminal title as the program set it, for the agent rules
+	rawTitle     atomic.Pointer[string]     // the terminal title as the program set it
 	progress     atomic.Pointer[string]     // the last OSC 9;4 progress report, for the agent rules
-	paneAgent    atomic.Pointer[paneAgentState]
 
 	floodTimer *time.Timer // pending snapshot for clients withheld output; guarded by mu
 
@@ -281,7 +271,7 @@ func newHostTerminal(cols, rows int, writePty func([]byte), extra ...gh.Terminal
 // when an agent started with it exits, the pane goes on as a shell in the
 // same folder, as it would in any terminal.
 func paneCommand(command string) string {
-	if isAgentCommand(command) {
+	if paneAgent("", command) != noAgent {
 		return command + "\n" + fallbackShellCommand
 	}
 	return command
@@ -340,7 +330,6 @@ func newHostSessionState(meta sessionMeta, ptmx *os.File, cols, rows int) *hostS
 		awake:   newKeepAwake(),
 		meta:    meta,
 		ptmx:    ptmx,
-		pid:     meta.PID,
 		cols:    cols,
 		rows:    rows,
 		clients: make(map[*hostClient]struct{}),
@@ -348,8 +337,6 @@ func newHostSessionState(meta sessionMeta, ptmx *os.File, cols, rows int) *hostS
 		ptyDone: make(chan struct{}),
 	}
 	h.stateCond.L = &h.metaMu
-	h.cpu.pid = meta.PID
-	h.awake.still = func() bool { return h.activitySnapshot().State == activityActive }
 	return h
 }
 
@@ -477,14 +464,6 @@ func (h *hostSession) output(data []byte) {
 	h.broadcastLocked(data)
 }
 
-// armSnapshotLocked makes sure clients that were sent no output because of a
-// flood get a snapshot soon.
-func (h *hostSession) armSnapshotLocked() {
-	if h.floodTimer == nil {
-		h.floodTimer = time.AfterFunc(hostFloodRefresh, h.flushStale)
-	}
-}
-
 // flushStale brings every client that was withheld output up to date.
 func (h *hostSession) flushStale() {
 	h.mu.Lock()
@@ -508,52 +487,35 @@ func (h *hostSession) flushStale() {
 }
 
 // broadcastLocked sends output to every attached client. A client that has
-// fallen too far behind gets the current screen instead of the output: the
-// terminal has already processed this output, so the snapshot includes it.
+// fallen behind or is flooded (hostLagBytes) is sent nothing more until the
+// snapshot it is owed goes out: output sent after a withheld part would land
+// on a screen that never saw it. The terminal has already processed this
+// output, so the snapshot includes it.
 //
 // The PTY reader reuses data's buffer, so it is copied only if some client is
 // actually sent it: a detached session, or a client being withheld a flood,
 // allocates nothing per chunk beyond the terminal emulator's own work.
 func (h *hostSession) broadcastLocked(data []byte) {
-	var snapshot, output *hostFrame
-	frame := func() hostFrame {
-		if output == nil {
-			output = &hostFrame{typ: frameOutput, payload: append([]byte(nil), data...)}
-		}
-		return *output
-	}
+	var output *hostFrame
 	now := time.Now()
 	for cl := range h.clients {
-		if cl.pending.Load() > hostLagBytes {
-			if snapshot == nil {
-				snapshot = &hostFrame{typ: frameSnapshot, payload: []byte(h.snapshotLocked())}
-			}
-			cl.drain()
-			cl.stale = false
-			if !cl.send(*snapshot) {
-				cl.close()
-				delete(h.clients, cl)
-			}
-			continue
-		}
-		// A flood is not forwarded; once one starts, nothing is until the
-		// snapshot goes out, because output sent after the withheld part would
-		// land on a screen that never saw it.
 		if now.Sub(cl.rateStart) > hostFloodInterval {
 			cl.rateStart, cl.rateBytes = now, 0
 		}
 		cl.rateBytes += len(data)
-		if cl.stale || cl.rateBytes > hostFloodBytes {
-			cl.stale = true
-			h.armSnapshotLocked()
-			continue
-		}
-		if !cl.send(frame()) {
+		if !cl.stale && cl.pending.Load() <= hostLagBytes && cl.rateBytes <= hostFloodBytes {
+			if output == nil {
+				output = &hostFrame{typ: frameOutput, payload: append([]byte(nil), data...)}
+			}
 			// Many small frames (the echo of a large paste) can fill the queue
-			// while few bytes are pending. Treat it as lag, not as a dead client:
-			// the snapshot that follows includes this output.
-			cl.stale = true
-			h.armSnapshotLocked()
+			// while few bytes are pending: that is lag too, not a dead client.
+			if cl.send(*output) {
+				continue
+			}
+		}
+		cl.stale = true
+		if h.floodTimer == nil {
+			h.floodTimer = time.AfterFunc(hostFloodRefresh, h.flushStale)
 		}
 	}
 }
@@ -600,41 +562,33 @@ func (h *hostSession) status() (sessionStatus, error) {
 
 // info is the session as clients list it.
 func (h *hostSession) info() sessionInfo {
-	snap := h.activitySnapshot()
-	if snap.State == activityActive {
-		h.awake.Touch() // work that prints nothing still keeps the machine up
-	}
-	h.signals(&snap)
+	r := h.currentReading()
 	h.mu.Lock()
 	clients := len(h.clients)
 	h.mu.Unlock()
 	meta := h.metaSnapshot()
-	command := commandName(meta.Command)
-	if snap.Program != "" {
-		command = snap.Program
+	command := r.Program
+	if command == "" {
+		command = commandName(meta.Command)
 	}
-	title := snap.Title
-	if isShellProgram(snap.Program) || snap.Program == "" && isFallbackShellCommand(meta.Command) {
-		title = "" // a shell's title is its prompt's user@host:dir
-	}
-	return sessionInfo{
-		Title:    title,
-		Notice:   snap.Notice,
-		NoticeAt: snap.NoticeAt,
+	s := sessionInfo{
+		Title:    h.shownTitle(r),
 		Name:     meta.Name,
 		Identity: fmt.Sprintf("%s\x00%d\x00%d", meta.Name, meta.PID, meta.Created.UnixNano()), // not the server's: a new server takes sessions over
 		PanePID:  strconv.Itoa(meta.PID),
 		Command:  command,
 		CWD:      meta.CWD,
 		Unread:   h.unread.Load(),
-		Activity: snap.State,
-		Agent:    snap.Agent,
-		Shell:    paneAgent(snap.Program, meta.Command) == "", // a terminal with no agent in front
+		Activity: r.State,
 		Created:  meta.Created,
 		Clients:  clients,
 		HostPID:  os.Getpid(),
 		Named:    meta.Named,
 	}
+	if n := h.notice.Load(); n != nil {
+		s.Notice, s.NoticeAt = n.Text, n.At
+	}
+	return s
 }
 
 func (h *hostSession) currentName() string {
@@ -681,13 +635,9 @@ func (h *hostSession) register(conn net.Conn, cols, rows int, history bool) *hos
 	if cols > 0 && rows > 0 {
 		h.resizeLocked(cols, rows)
 	}
-	var first []byte
-	if history {
-		first = h.historySnapshotLocked()
-	} else {
-		first = h.snapshotLocked()
-	}
-	cl.send(hostFrame{typ: frameSnapshot, payload: first})
+	// A client whose emulator starts empty gets the scrollback too.
+	first := hostSnapshotReset + h.formatLocked(true, !history)
+	cl.send(hostFrame{typ: frameSnapshot, payload: []byte(first)})
 	h.clients[cl] = struct{}{}
 	return cl
 }
@@ -745,7 +695,7 @@ func (h *hostSession) resizeLocked(cols, rows int) {
 // two seconds.
 func (h *hostSession) kill() {
 	h.killOnce.Do(func() {
-		pgid := h.pid
+		pgid := h.meta.PID
 		syscall.Kill(-pgid, syscall.SIGHUP)
 		syscall.Kill(-pgid, syscall.SIGTERM)
 		go func() {
@@ -761,68 +711,72 @@ func (h *hostSession) kill() {
 // hostSnapshotReset resets what a previous program may have left on a client's terminal.
 const hostSnapshotReset = "\x1b[0m\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[H\x1b[2J"
 
-// hostVTFormatterOpts are the libghostty VT formatter options shared by screen snapshots and dumps.
-var hostVTFormatterOpts = []gh.FormatterOption{
-	gh.WithFormatterFormat(gh.FormatterFormatVT),
-	gh.WithFormatterTrim(false),
-	gh.WithFormatterExtraModes(true),
-	gh.WithFormatterExtraCursor(true),
-	gh.WithFormatterExtraStyle(true),
-	gh.WithFormatterExtraScrollingRegion(true),
-	gh.WithFormatterExtraTabstops(true),
-	gh.WithFormatterExtraCharsets(true),
-}
-
 // snapshotLocked renders the visible screen as VT output that redraws it on
-// an attaching terminal, including modes (alt screen, mouse, bracketed paste),
-// styles, tab stops and the cursor. h.mu must be held.
+// an attaching terminal. h.mu must be held.
 func (h *hostSession) snapshotLocked() []byte {
-	if h.termClosed {
-		return nil
-	}
-	var b bytes.Buffer
-	b.WriteString(hostSnapshotReset)
-	start, err1 := h.term.GridRef(gh.Point{Tag: gh.PointTagActive, X: 0, Y: 0})
-	end, err2 := h.term.GridRef(gh.Point{Tag: gh.PointTagActive, X: uint16(h.cols - 1), Y: uint32(h.rows - 1)})
-	if err1 != nil || err2 != nil {
-		return b.Bytes()
-	}
-	opts := make([]gh.FormatterOption, len(hostVTFormatterOpts), len(hostVTFormatterOpts)+1)
-	copy(opts, hostVTFormatterOpts)
-	opts = append(opts, gh.WithFormatterSelection(&gh.Selection{Start: *start, End: *end}))
-	f, err := gh.NewFormatter(h.term, opts...)
-	if err != nil {
-		return b.Bytes()
-	}
-	defer f.Close()
-	if s, err := f.FormatString(); err == nil {
-		b.WriteString(s)
-	}
-	if visible, err := h.term.CursorVisible(); err == nil && !visible {
-		b.WriteString("\x1b[?25l")
-	} else {
-		b.WriteString("\x1b[?25h")
-	}
-	return b.Bytes()
+	return []byte(hostSnapshotReset + h.formatLocked(true, true))
 }
 
-// history returns the scrollback followed by the screen, as plain text.
-func (h *hostSession) history() string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+// formatLocked renders the emulator with libghostty's formatter: the screen
+// alone or the scrollback too, as plain text or as VT output that rebuilds it
+// on another terminal, with modes (alt screen, mouse, bracketed paste),
+// styles, tab stops and the cursor. h.mu must be held.
+func (h *hostSession) formatLocked(vt, screenOnly bool) string {
 	if h.termClosed {
 		return ""
 	}
-	f, err := gh.NewFormatter(h.term, gh.WithFormatterFormat(gh.FormatterFormatPlain))
+	opts := []gh.FormatterOption{gh.WithFormatterFormat(gh.FormatterFormatPlain), gh.WithFormatterTrim(true)}
+	if vt {
+		opts = []gh.FormatterOption{
+			gh.WithFormatterFormat(gh.FormatterFormatVT),
+			gh.WithFormatterTrim(false),
+			gh.WithFormatterExtraModes(true),
+			gh.WithFormatterExtraCursor(true),
+			gh.WithFormatterExtraStyle(true),
+			gh.WithFormatterExtraScrollingRegion(true),
+			gh.WithFormatterExtraTabstops(true),
+			gh.WithFormatterExtraCharsets(true),
+		}
+	}
+	if screenOnly {
+		start, err1 := h.term.GridRef(gh.Point{Tag: gh.PointTagActive, X: 0, Y: 0})
+		end, err2 := h.term.GridRef(gh.Point{Tag: gh.PointTagActive, X: uint16(h.cols - 1), Y: uint32(h.rows - 1)})
+		if err1 != nil || err2 != nil {
+			return ""
+		}
+		opts = append(opts, gh.WithFormatterSelection(&gh.Selection{Start: *start, End: *end}))
+	}
+	f, err := gh.NewFormatter(h.term, opts...)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
 	s, err := f.FormatString()
-	if err != nil {
-		return ""
+	if err != nil || !vt {
+		return s
 	}
-	return strings.TrimRight(s, "\n ") + "\n"
+	if visible, err := h.term.CursorVisible(); err == nil && !visible {
+		return s + "\x1b[?25l"
+	}
+	return s + "\x1b[?25h"
+}
+
+// formatted is formatLocked, taking h.mu.
+func (h *hostSession) formatted(vt, screenOnly bool) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.formatLocked(vt, screenOnly)
+}
+
+// screenText is the live screen as plain text, as herdr's detection reads it.
+func (h *hostSession) screenText() string { return h.formatted(false, true) }
+
+// history returns the scrollback followed by the screen, as plain text.
+func (h *hostSession) history() string {
+	if s := strings.TrimRight(h.formatted(false, false), "\n "); s != "" {
+		return s + "\n"
+	}
+	return ""
 }
 
 // describeExit says how the session's command ended.
@@ -834,70 +788,6 @@ func describeExit(cmd *exec.Cmd, waitErr error) string {
 		return "killed by signal " + status.Signal().String()
 	}
 	return fmt.Sprintf("exit status %d", cmd.ProcessState.ExitCode())
-}
-
-// activitySnapshotTTL is how long a judged state is reused, so several clients
-// polling the same session share the /proc reads.
-const activitySnapshotTTL = time.Second
-
-// activitySnapshot reports when the session last printed and, from the signals
-// only the host can see, whether it is doing something right now.
-func (h *hostSession) activitySnapshot() sessionActivitySnapshot {
-	h.snapMu.Lock()
-	defer h.snapMu.Unlock()
-	ttl := activitySnapshotTTL
-	if d, ok := watchIntervalOverride(); ok && d < ttl {
-		ttl = d
-	}
-	if now := time.Now(); now.Sub(h.snapAt) >= ttl {
-		h.snap, h.snapAt = h.computeActivity(now), now
-	}
-	return h.snap
-}
-
-func (h *hostSession) computeActivity(now time.Time) sessionActivitySnapshot {
-	var snapshot sessionActivitySnapshot
-	if timestamp := h.lastOutputAt.Load(); timestamp != 0 {
-		snapshot.LastOutputAt = time.Unix(0, timestamp)
-	}
-	meta := h.metaSnapshot()
-	fg, program := h.foreground()
-	h.program.Store(&program)
-	snapshot.Program = program
-	agent := paneAgent(program, meta.Command)
-	idle := false
-	switch {
-	case fg != 0:
-		// The shell itself in front: at its prompt, whatever it redraws.
-		idle = isShellProgram(program) && fg == meta.PID
-	case isFallbackShellCommand(meta.Command):
-		busy, err := processHasLiveChildren(meta.PID)
-		idle = err == nil && !busy
-	}
-	status := agentStatus(meta.Name, agent, meta.Created)
-	snapshot.State = classifyActivity(activitySignals{
-		Now:          now,
-		LastOutputAt: snapshot.LastOutputAt,
-		RecentBytes:  h.meter.recent(now),
-		IdlePrompt:   idle,
-		CPUBusy:      h.cpu.Busy(now),
-		Agent:        agent != "",
-		AgentStatus:  status,
-	})
-	// An agent whose screen lam can read is judged from it, as herdr does;
-	// what the agent reports through a hook still comes first.
-	if st := h.paneAgent.Load(); st != nil && st.Agent == agent && status == "" {
-		snapshot.Agent = st.Agent
-		switch st.State {
-		case agentWorking:
-			snapshot.State = activityActive
-		case agentIdle:
-			snapshot.State = activityQuiet
-		case agentBlocked:
-			snapshot.State = activityBlocked
-		}
-	}
-	return snapshot
 }
 
 // maxPendingInput bounds the input waiting for a program that is not reading.

@@ -27,7 +27,7 @@ func TestSidebarAgentIcons(t *testing.T) {
 }
 
 func TestSidebarAgentIconFollowsForegroundProgram(t *testing.T) {
-	session := sessionInfo{Name: "workstation:my-terminal", Command: "zsh", Shell: true}
+	session := sessionInfo{Name: "workstation:my-terminal", Command: "zsh"}
 	if got := sidebarAgent(session).name; got != "" {
 		t.Fatalf("idle shell has agent icon %q", got)
 	}
@@ -35,11 +35,11 @@ func TestSidebarAgentIconFollowsForegroundProgram(t *testing.T) {
 	if got := sidebarAgent(session).name; got != "Claude Code" {
 		t.Fatalf("foreground Claude icon = %q", got)
 	}
-	session.Command, session.Agent = "zsh", "claude"
+	session.Command = "zsh"
 	if got := sidebarAgent(session).name; got != "" {
 		t.Fatalf("shell still has agent icon %q after Claude exited", got)
 	}
-	session.Command, session.Agent, session.Name = "vim", "", "claude-demo"
+	session.Command, session.Name = "vim", "claude-demo"
 	if got := sidebarAgent(session).name; got != "" {
 		t.Fatalf("session name selected agent icon %q", got)
 	}

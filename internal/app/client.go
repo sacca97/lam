@@ -26,21 +26,19 @@ type sessionInfo struct {
 	Name     string
 	Identity string
 	PanePID  string
-	Command  string
+	Command  string // the program in its foreground, which makes it an agent or a terminal (agent)
 	CWD      string
 	Unread   bool
-	Activity string    `json:"activity,omitempty"`
-	Agent    string    `json:"agent,omitempty"` // the agent whose state is read from its screen
-	Shell    bool      `json:"shell,omitempty"`
-	Created  time.Time `json:"created,omitempty"`
-	Clients  int       `json:"clients,omitempty"`
-	Title    string    `json:"title,omitempty"`    // what the program says it is doing (its terminal title)
-	Notice   string    `json:"notice,omitempty"`   // the last desktop notification it sent
-	NoticeAt time.Time `json:"noticeAt,omitempty"` // when
-	Host     string    `json:"-"`                  // the remote machine it runs on; empty for this one
-	HostPID  int       `json:"hostPid,omitempty"`  // the process hosting it, on its machine
-	Named    bool      `json:"named,omitempty"`    // someone gave it its name: it keeps it
-	Label    string    `json:"-"`                  // what it is called on screen (see labelSessions)
+	Activity agentState `json:"activity,omitempty"`
+	Created  time.Time  `json:"created,omitempty"`
+	Clients  int        `json:"clients,omitempty"`
+	Title    string     `json:"title,omitempty"`    // what the program says it is doing (its terminal title)
+	Notice   string     `json:"notice,omitempty"`   // the last desktop notification it sent
+	NoticeAt time.Time  `json:"noticeAt,omitempty"` // when
+	Host     string     `json:"-"`                  // the remote machine it runs on; empty for this one
+	HostPID  int        `json:"hostPid,omitempty"`  // the process hosting it, on its machine
+	Named    bool       `json:"named,omitempty"`    // someone gave it its name: it keeps it
+	Label    string     `json:"-"`                  // what it is called on screen (see labelSessions)
 }
 
 // sessionRef names a session: the machine it runs on ("" for this one) and

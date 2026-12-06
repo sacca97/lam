@@ -3,13 +3,13 @@ package app
 import (
 	"os"
 	"time"
-
-	gh "go.mitchellh.com/libghostty"
 )
 
 // The host watches its pane as herdr's detection task does (src/pane.rs and
 // src/pane/agent_detection.rs): which agent is in the foreground, and what
 // its live screen says it is doing (detect.go). The timings are herdr's.
+// Each look also weighs what else the host can tell (activity.go) into the
+// one state clients are shown.
 const (
 	paneWatchEvery       = 300 * time.Millisecond
 	quietPaneEvery       = time.Second     // a pane with no agent and no output
@@ -19,52 +19,55 @@ const (
 	pendingIdleCap       = 700 * time.Millisecond // or this long, whichever comes first
 	agentStartupGrace    = 3 * time.Second        // an agent's first screens are its start-up
 	agentMissConfirmLoss = 6                      // looks without the agent before it is gone
+	// foregroundReuse is how long the program found in front of the pane is
+	// trusted while its process group stays the same: reading every process's
+	// command line on each look cost most of an idle server's time.
+	foregroundReuse = 2 * time.Second
 )
 
-// paneAgentState is the agent in a pane and its state, as last published.
-// State is empty while it is not known yet.
-type paneAgentState struct {
-	Agent string
-	State string
+// paneReading is what the last look made of the pane.
+type paneReading struct {
+	Program string     `json:"program,omitempty"` // the program in the foreground
+	Agent   agentKind  `json:"agent,omitempty"`   // the agent in front; noAgent makes it a terminal
+	Screen  agentState `json:"screen,omitempty"`  // the agent's state as its screen shows it
+	State   agentState `json:"state,omitempty"`   // what the session is doing, every signal weighed
 }
 
-// screenText is the live screen as plain text, as herdr's detection reads it.
-func (h *hostSession) screenText() string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.termClosed {
-		return ""
+// reading is the last look's, or what the session's command says before the
+// first look.
+func (h *hostSession) currentReading() paneReading {
+	if r := h.reading.Load(); r != nil {
+		return *r
 	}
-	start, err1 := h.term.GridRef(gh.Point{Tag: gh.PointTagActive, X: 0, Y: 0})
-	end, err2 := h.term.GridRef(gh.Point{Tag: gh.PointTagActive, X: uint16(h.cols - 1), Y: uint32(h.rows - 1)})
-	if err1 != nil || err2 != nil {
-		return ""
-	}
-	f, err := gh.NewFormatter(h.term,
-		gh.WithFormatterFormat(gh.FormatterFormatPlain),
-		gh.WithFormatterSelection(&gh.Selection{Start: *start, End: *end}),
-		gh.WithFormatterTrim(true))
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	s, _ := f.FormatString()
-	return s
+	return paneReading{Agent: paneAgent("", h.metaSnapshot().Command)}
 }
 
-// paneWatch is the state the watch keeps between looks.
+// screenWatch follows the screen of the agent in front between looks.
+type screenWatch struct {
+	agent      agentKind
+	misses     int        // looks in a row without it
+	graceUntil time.Time  // its start-up screens are not read until then
+	state      agentState // as published
+	idleSince  time.Time  // a working agent first looked idle; zero when not pending
+	idleLooks  int
+	checked    bool
+	lastGen    uint64 // what the last screen read saw, to skip reads of an unchanged pane
+	lastTitle  *string
+	lastProg   *string
+}
+
+// paneWatch is what the watch keeps between looks. Only its goroutine uses it.
 type paneWatch struct {
-	agent       string    // the agent in the foreground
-	misses      int       // looks in a row without it
-	graceUntil  time.Time // its start-up screens are not read until then
-	state       string    // as published
-	idleSince   time.Time // a working agent first looked idle; zero when not pending
-	idleLooks   int
-	checked     bool
-	lastGen     uint64 // what the last screen read saw, to skip reads of an unchanged pane
-	lastTitle   *string
-	lastProg    *string
+	screen      screenWatch
+	cpu         cpuSampler
 	recordedCmd string // the agent command line in the restore list
+	hookBusy    bool   // Claude's hooks last said it was working
+	hookSeen    bool
+	fgGroup     int // the foreground, as last read
+	fgPID       int
+	fgName      string
+	fgAt        time.Time
+	shown       *paneShown // what clients were last told
 }
 
 func watchIntervalOverride() (time.Duration, bool) {
@@ -78,14 +81,14 @@ func watchIntervalOverride() (time.Duration, bool) {
 
 // watchPane looks at the pane until the session ends.
 func (h *hostSession) watchPane() {
-	var w paneWatch
-	var seen paneSeen
+	w := paneWatch{cpu: cpuSampler{pid: h.meta.PID}}
+	if r := h.reading.Load(); r != nil && r.Screen != agentUnknown {
+		// Handed over: the agent's state stands until its screen says otherwise.
+		w.screen = screenWatch{agent: r.Agent, state: r.Screen}
+	}
 	every, quiet, recheck := paneWatchEvery, quietPaneEvery, pendingIdleRecheck
 	if d, ok := watchIntervalOverride(); ok {
-		every, quiet = d, d
-		if d < recheck {
-			recheck = d
-		}
+		every, quiet, recheck = d, d, min(d, recheck)
 	}
 	timer := time.NewTimer(every)
 	defer timer.Stop()
@@ -96,13 +99,18 @@ func (h *hostSession) watchPane() {
 		case <-timer.C:
 		}
 		now := time.Now()
-		h.lookAtPane(&w, now)
-		h.publish(&seen)
-		h.keepAwakeWhileWorking()
+		r := h.look(&w, now)
+		h.reading.Store(&r)
+		if r.State == agentWorking {
+			// Work that prints nothing, or with no window open, keeps the
+			// machine up; once it stops, the assertion ends a grace period later.
+			h.awake.Touch()
+		}
+		h.publish(&w, r)
 		switch {
-		case !w.idleSince.IsZero():
+		case !w.screen.idleSince.IsZero():
 			timer.Reset(recheck)
-		case w.agent == "" && now.Sub(time.Unix(0, h.lastOutputAt.Load())) > quietPaneAfter:
+		case r.Agent == noAgent && now.Sub(time.Unix(0, h.lastOutputAt.Load())) > quietPaneAfter:
 			// A shell at rest: starting an agent prints first, so a look a
 			// second is soon enough, and twenty idle shells cost little.
 			timer.Reset(quiet)
@@ -112,41 +120,72 @@ func (h *hostSession) watchPane() {
 	}
 }
 
-// lookAtPane is one look: the agent in front, then its screen.
-func (h *hostSession) lookAtPane(w *paneWatch, now time.Time) {
-	fg, program := h.foreground()
-	h.program.Store(&program)
+// look is one look at the pane: the program in front, the agent's screen,
+// then the session's state from all of it. An agent whose screen lam can
+// read is judged from it, as herdr does, unless its hooks report.
+func (h *hostSession) look(w *paneWatch, now time.Time) paneReading {
+	meta := h.metaSnapshot()
+	fg, program := h.foreground(w, now)
 	if fg != 0 {
 		h.noteAgentForRestore(w, fg, program)
 	}
-	agent := ""
-	if isAgentProgram(program) {
-		agent = program
+	r := paneReading{Program: program, Agent: paneAgent(program, meta.Command)}
+	r.Screen = h.readScreen(&w.screen, r.Agent, now)
+
+	hook := claudeHookStatus(meta.Name, r.Agent, meta.Created)
+	h.followHook(w, r.Agent, hook)
+	if r.Screen != agentUnknown && hook == "" {
+		r.State = r.Screen
+		return r
 	}
+	idle := false
 	switch {
-	case agent != "" && agent != w.agent:
-		// A new agent: its state starts unknown and its first screens wait.
-		*w = paneWatch{agent: agent, graceUntil: now.Add(agentStartupGrace), recordedCmd: w.recordedCmd}
-		h.publishAgent(w, "")
-		return
-	case agent == "" && w.agent != "":
-		if w.misses++; w.misses < agentMissConfirmLoss {
-			return
+	case fg != 0:
+		// The shell itself in front: at its prompt, whatever it redraws.
+		idle = isShellProgram(program) && fg == meta.PID
+	case isFallbackShellCommand(meta.Command):
+		busy, err := processHasLiveChildren(meta.PID)
+		idle = err == nil && !busy
+	}
+	var lastOutput time.Time
+	if t := h.lastOutputAt.Load(); t != 0 {
+		lastOutput = time.Unix(0, t)
+	}
+	r.State = classifyActivity(activitySignals{
+		Now:          now,
+		LastOutputAt: lastOutput,
+		RecentBytes:  h.meter.recent(now),
+		IdlePrompt:   idle,
+		CPUBusy:      w.cpu.Busy(now),
+		Agent:        r.Agent != noAgent,
+		AgentStatus:  hook,
+	})
+	return r
+}
+
+// readScreen follows the screen of the agent in front and returns its state
+// as published: unknown while it starts up, for an agent with no rules, and
+// for a pane with none.
+func (h *hostSession) readScreen(w *screenWatch, agent agentKind, now time.Time) agentState {
+	switch {
+	case agent == noAgent:
+		if w.misses++; w.misses >= agentMissConfirmLoss {
+			*w = screenWatch{}
 		}
-		*w = paneWatch{recordedCmd: w.recordedCmd}
-		h.paneAgent.Store(nil)
-		return
-	case agent == "":
-		return
+		return agentUnknown
+	case agent != w.agent:
+		// A new agent: its state starts unknown and its first screens wait.
+		*w = screenWatch{agent: agent, graceUntil: now.Add(agentStartupGrace)}
+		return agentUnknown
 	}
 	w.misses = 0
 	if now.Before(w.graceUntil) {
-		return
+		return agentUnknown
 	}
 	// Nothing new on screen: the last reading stands.
 	gen, title, prog := h.termGen.Load(), h.rawTitle.Load(), h.progress.Load()
 	if w.idleSince.IsZero() && w.checked && gen == w.lastGen && title == w.lastTitle && prog == w.lastProg {
-		return
+		return w.state
 	}
 	w.checked, w.lastGen, w.lastTitle, w.lastProg = true, gen, title, prog
 	in := detectInput{Screen: h.screenText()}
@@ -159,37 +198,39 @@ func (h *hostSession) lookAtPane(w *paneWatch, now time.Time) {
 	d := detectAgentState(agent, in)
 	if d.Skip || d.State == agentUnknown {
 		w.idleSince = time.Time{}
-		return
+		return w.state
 	}
 	// Working to idle without the prompt in view waits for a few more looks:
 	// between two steps the spinner can be gone for a moment.
 	if w.state == agentWorking && d.State == agentIdle && !d.Visible {
 		if w.idleSince.IsZero() {
 			w.idleSince, w.idleLooks = now, 0
-			return
 		}
-		if w.idleLooks++; w.idleLooks < pendingIdleConfirms && now.Sub(w.idleSince) < pendingIdleCap {
-			return
+		w.idleLooks++
+		if w.idleLooks <= pendingIdleConfirms && now.Sub(w.idleSince) < pendingIdleCap {
+			return w.state
 		}
 	}
 	w.idleSince = time.Time{}
-	h.publishAgent(w, d.State)
+	if w.state == agentWorking && d.State == agentIdle {
+		h.needsAttention("") // a working agent that stops makes the session Done, as herdr's done
+	}
+	w.state = d.State
+	return w.state
 }
 
-// publishAgent records the agent's state; a working agent that stops makes
-// the session Done, as herdr's done.
-func (h *hostSession) publishAgent(w *paneWatch, state string) {
-	prev := w.state
-	w.state = state
-	h.paneAgent.Store(&paneAgentState{Agent: w.agent, State: state})
-	if prev != state {
-		h.snapMu.Lock()
-		h.snapAt = time.Time{} // the next list sees it at once
-		h.snapMu.Unlock()
+// followHook follows what Claude's hooks report: finishing work marks the
+// session unread, starting again clears it.
+func (h *hostSession) followHook(w *paneWatch, agent agentKind, hook string) {
+	if agent != claudeAgent {
+		w.hookSeen = false
+		return
 	}
-	if prev == agentWorking && state == agentIdle {
-		h.needsAttention("")
+	busy := hookSaysWorking(hook)
+	if w.hookSeen && busy != w.hookBusy {
+		h.unread.Store(!busy)
 	}
+	w.hookSeen, w.hookBusy = true, busy
 }
 
 // noteAgentForRestore keeps in the restore list the command line of the
@@ -199,7 +240,7 @@ func (h *hostSession) publishAgent(w *paneWatch, state string) {
 func (h *hostSession) noteAgentForRestore(w *paneWatch, fg int, program string) {
 	line := w.recordedCmd
 	switch {
-	case isAgentProgram(program):
+	case agentByName(program) != noAgent:
 		if line != "" && commandName(line) == program {
 			return // the same agent: its arguments are read once
 		}
@@ -213,20 +254,25 @@ func (h *hostSession) noteAgentForRestore(w *paneWatch, fg int, program string) 
 	}
 }
 
-// keepAwakeWhileWorking keeps the machine from sleeping while the agent in the
-// pane is working, as its screen says: thinking that prints nothing counts,
-// and so does an agent working with no window open. Once it is idle or waiting
-// for an answer, the assertion ends a grace period later.
-func (h *hostSession) keepAwakeWhileWorking() {
-	if st := h.paneAgent.Load(); st != nil && st.State == agentWorking {
-		h.awake.Touch()
+// foreground is foregroundProgram for the session's pty, reused while the
+// foreground process group has not changed.
+func (h *hostSession) foreground(w *paneWatch, now time.Time) (pid int, name string) {
+	group := foregroundPID(h.ptmx)
+	reuse := foregroundReuse
+	if d, ok := watchIntervalOverride(); ok {
+		reuse = min(d, reuse)
 	}
+	if group == 0 || group != w.fgGroup || now.Sub(w.fgAt) >= reuse {
+		w.fgPID, w.fgName = foregroundProgram(h.ptmx)
+		w.fgGroup, w.fgAt = group, now
+	}
+	return w.fgPID, w.fgName
 }
 
 // screenJudged reports whether the pane's agent is judged from its screen:
 // then its output alone does not keep the machine awake, since an idle agent
 // redraws too.
 func (h *hostSession) screenJudged() bool {
-	st := h.paneAgent.Load()
-	return st != nil && st.State != ""
+	r := h.reading.Load()
+	return r != nil && r.Screen != agentUnknown
 }

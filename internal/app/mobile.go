@@ -59,7 +59,7 @@ func (l *MobileLink) Sessions() ([]MobileSession, error) {
 	}
 	out := make([]MobileSession, 0, len(list))
 	for _, s := range list {
-		out = append(out, MobileSession{Name: s.Name, CWD: s.CWD, Command: s.Command, Activity: s.Activity, Unread: s.Unread, Clients: s.Clients})
+		out = append(out, MobileSession{Name: s.Name, CWD: s.CWD, Command: s.Command, Activity: s.Activity.String(), Unread: s.Unread, Clients: s.Clients})
 	}
 	return out, nil
 }
@@ -103,7 +103,7 @@ func (l *MobileLink) CreateSession(launcher, dir string) (string, error) {
 		if !slices.Contains(supportedLaunchers, launcher) {
 			return "", fmt.Errorf("unknown agent %q", launcher)
 		}
-		command = launcherCmd(launcher, "")
+		command = launcherCmd(launcher)
 	}
 	existing, err := l.c.List()
 	if err != nil {

@@ -230,16 +230,6 @@ func parseResize(p []byte) (cols, rows int, ok bool) {
 	return cols, rows, cols > 0 && rows > 0
 }
 
-type sessionActivitySnapshot struct {
-	LastOutputAt time.Time
-	State        string    // "active" or "quiet", judged by the server
-	Program      string    // the program in the foreground
-	Agent        string    // the agent whose state is read from its screen
-	Title        string    // the program's terminal title
-	Notice       string    // its last desktop notification
-	NoticeAt     time.Time // when it sent it
-}
-
 const activeOutputWindow = 20 * time.Second
 
 // socketDir returns the per-user runtime directory for the server socket.
