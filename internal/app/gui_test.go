@@ -63,7 +63,7 @@ func TestKeyBytes(t *testing.T) {
 
 func testPane(t testing.TB, cols, rows int) *embedded {
 	t.Helper()
-	e, stop, err := newEmbedded("t", false, "", cols, rows, newDirtyFlag(), func([]byte) {})
+	e, stop, err := newEmbedded("t", cols, rows, newDirtyFlag(), func([]byte) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func newTestApp(t testing.TB, e *embedded) *guiApp {
 	g.settings = defaultSettings()
 	g.settings.GUIFontSize = defaultGUIFontSize
 	// Folds other tests saved to the shared settings file do not carry over.
-	g.collapsed = map[string]bool{}
+	g.foldedHosts = map[string]bool{}
 	g.sessions = []sessionInfo{
 		{Name: "claude-api", CWD: "/home/user/src/api", Command: "claude", Activity: "active"},
 		{Name: "codex-api", CWD: "/home/user/src/api", Command: "codex", Activity: "quiet", Unread: true},
@@ -260,9 +260,7 @@ func TestGUIAttachLive(t *testing.T) {
 		defer p.terminalMu.RUnlock()
 		var sb strings.Builder
 		for x := 0; x < p.em.Width(); x++ {
-			if c := p.em.CellAt(x, y); c != nil {
-				sb.WriteString(c.Content)
-			}
+			sb.WriteString(cellText(p.em, x, y))
 		}
 		return sb.String()
 	}
@@ -333,9 +331,7 @@ func TestGUITypingReachesTheSession(t *testing.T) {
 		var sb strings.Builder
 		for y := 0; y < g.focusedPane().p.em.Height(); y++ {
 			for x := 0; x < g.focusedPane().p.em.Width(); x++ {
-				if c := g.focusedPane().p.em.CellAt(x, y); c != nil {
-					sb.WriteString(c.Content)
-				}
+				sb.WriteString(cellText(g.focusedPane().p.em, x, y))
 			}
 			sb.WriteByte('\n')
 		}
@@ -782,8 +778,16 @@ func TestGUIExitClosesThePaneQuietly(t *testing.T) {
 	t.Fatal("the pane never closed")
 }
 
+// textCells is a terminal row of one cell per character.
+func textCells(s string) []termCell {
+	var cells []termCell
+	for _, r := range s {
+		cells = append(cells, termCell{text: string(r)})
+	}
+	return cells
+}
+
 func TestLinkAt(t *testing.T) {
-	cols := func(s string) []string { return strings.Split(s, "") }
 	for _, c := range []struct {
 		row  string
 		x    int
@@ -797,15 +801,14 @@ func TestLinkAt(t *testing.T) {
 		{"open https://example.com/a. now", 30, ""},
 		{"mail mailto:me@x.org", 8, "mailto:me@x.org"},
 	} {
-		if got, _ := linkAt(cols(c.row), c.x); got.tok != c.want {
+		if got, _ := linkAtCells(textCells(c.row), c.x); got.tok != c.want {
 			t.Errorf("%q at %d = %q, want %q", c.row, c.x, got.tok, c.want)
 		}
 	}
 }
 
 func TestLinkAtColumns(t *testing.T) {
-	row := strings.Split("go to https://a.io/x. ok", "")
-	l, ok := linkAt(row, 8)
+	l, ok := linkAtCells(textCells("go to https://a.io/x. ok"), 8)
 	if !ok || l.lo != 6 || l.hi != 19 {
 		t.Fatalf("link = %+v %v", l, ok)
 	}
@@ -844,9 +847,6 @@ func TestAgentPaneHighlightsLinks(t *testing.T) {
 func TestGUIThemesAreReadable(t *testing.T) {
 	for _, name := range []string{"dark", "light"} {
 		th := themeNamed(name)
-		if themeName(th) != name {
-			t.Fatalf("theme %q saves as %q", name, themeName(th))
-		}
 		if luminance(th.Bg) < 0.2 != th.Dark {
 			t.Errorf("%s: Dark = %v on a ground of luminance %.2f", name, th.Dark, luminance(th.Bg))
 		}
@@ -1016,8 +1016,8 @@ func TestGUISplitsPanes(t *testing.T) {
 func TestGUISidebarListsEveryMachine(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
-	local := len(g.sidebarRows(g.sessions))
-	for _, r := range g.sidebarRows(g.sessions)[2:] {
+	local := len(g.sidebarRowsInto(nil, g.sessions))
+	for _, r := range g.sidebarRowsInto(nil, g.sessions)[2:] {
 		if r.machine {
 			t.Fatal("a second machine with no host connected")
 		}
@@ -1029,7 +1029,7 @@ func TestGUISidebarListsEveryMachine(t *testing.T) {
 		sessionInfo{Name: "build-box/shell-data", Host: "build-box", CWD: "/srv/data", Shell: true, Activity: "quiet"},
 	)
 	g.sessions = sortedCopy(g.sessions)
-	rows := g.sidebarRows(g.sessions)
+	rows := g.sidebarRowsInto(nil, g.sessions)
 	var machines []guiRow
 	host := "?"
 	for _, r := range rows {
@@ -1047,11 +1047,11 @@ func TestGUISidebarListsEveryMachine(t *testing.T) {
 	if rows[0].label != "Spaces" || len(rows) != local+1+2 { // the host's row and its two sessions
 		t.Fatalf("rows = %d, want %d", len(rows), local+3)
 	}
-	g.toggleProject(machineKey("build-box"))
-	if got := len(g.sidebarRows(g.sessions)); got != local+1 {
+	g.toggleHost("build-box")
+	if got := len(g.sidebarRowsInto(nil, g.sessions)); got != local+1 {
 		t.Fatalf("rows with the host folded = %d, want %d", got, local+1)
 	}
-	g.toggleProject(machineKey("build-box"))
+	g.toggleHost("build-box")
 }
 
 // As herdr's window lists its spaces: under "Spaces", this computer and then
@@ -1068,7 +1068,7 @@ func TestGUISidebarListsMachinesAndTheirSessions(t *testing.T) {
 		{Name: "shell-b", CWD: "/x/b", Shell: true, Activity: activityQuiet},
 	}
 	g.mu.Unlock()
-	rows := g.sidebarRows(g.sessions)
+	rows := g.sidebarRowsInto(nil, g.sessions)
 	if len(rows) != 6 || !rows[0].section || rows[0].label != "Spaces" {
 		t.Fatalf("rows = %+v", rows)
 	}
@@ -1083,8 +1083,8 @@ func TestGUISidebarListsMachinesAndTheirSessions(t *testing.T) {
 	if m := rows[5]; !m.machine || m.host != "fedora" || m.connected {
 		t.Fatalf("a host connected to before = %+v", m)
 	}
-	g.toggleProject(machineKey(""))
-	if got := len(g.sidebarRows(g.sessions)); got != 3 { // folded: Spaces and the two machines
+	g.toggleHost("")
+	if got := len(g.sidebarRowsInto(nil, g.sessions)); got != 3 { // folded: Spaces and the two machines
 		t.Fatalf("rows with this computer folded = %d", got)
 	}
 }
@@ -1214,7 +1214,7 @@ func TestGUISidebarGroupsByState(t *testing.T) {
 	}
 	g.mu.Unlock()
 	var heads []sessionPhase
-	for _, r := range g.sidebarRows(g.sessions) {
+	for _, r := range g.sidebarRowsInto(nil, g.sessions) {
 		if r.stateHead {
 			heads = append(heads, r.state)
 		}

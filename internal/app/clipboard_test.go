@@ -28,14 +28,3 @@ func TestCopyToSystemClipboardUsesAvailableClientClipboard(t *testing.T) {
 		t.Fatalf("clipboard text = %q, want %q", got, text)
 	}
 }
-
-func TestOSC52Text(t *testing.T) {
-	if got, ok := osc52Text([]byte("52;c;aGVsbG8=")); !ok || got != "hello" {
-		t.Fatalf("osc52Text() = %q, %v", got, ok)
-	}
-	for _, bad := range []string{"52;c;?", "52;c;%%%", "52;c", "52;c;"} {
-		if _, ok := osc52Text([]byte(bad)); ok {
-			t.Fatalf("osc52Text(%q) accepted", bad)
-		}
-	}
-}

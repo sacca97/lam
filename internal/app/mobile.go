@@ -277,7 +277,7 @@ func (demoBackend) List() ([]sessionInfo, error) {
 func demoSession(conn net.Conn, info demoSessionInfo) {
 	defer conn.Close()
 	reader := bufio.NewReader(conn)
-	if typ, _, err := readFrame(reader); err != nil || typ != frameResize {
+	if typ, _, err := readFrame(reader); err != nil || typ != frameAttachHistory {
 		return
 	}
 	var wmu sync.Mutex

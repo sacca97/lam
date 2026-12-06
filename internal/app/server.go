@@ -3,9 +3,7 @@ package app
 // The lam server. One `lam server` per user and machine owns every session,
 // as herdr's server does: each session's pty, emulator and socket live in it,
 // so a new session is a request to a running process, not a new one. Clients
-// still talk to a session on its own socket, with the same frames as before,
-// so sessions started by an older lam (one `lam host` process each) keep
-// working beside it until they end.
+// still talk to a session on its own socket.
 //
 // A newer lam takes the server over without restarting anything: it starts
 // `lam server --takeover`, which asks the running server for its sessions.
@@ -130,7 +128,7 @@ func runServer(takeover bool) error {
 	go func() {
 		for sig := range sigs {
 			if sig == syscall.SIGHUP {
-				continue // see runHost: no terminal to lose
+				continue // the server has no terminal to lose: a hangup is someone else's
 			}
 			s.stopAll(sig)
 		}
@@ -514,17 +512,17 @@ func askServerHello(timeout time.Duration) (serverHello, error) {
 }
 
 // startServerProcess starts `lam server` detached, so it outlives lam.
-func startServerProcess(args ...string) (*os.Process, error) {
+func startServerProcess(args ...string) error {
 	self, err := serverBinary()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	p, err := spawnDetached(self, append([]string{self, "server"}, args...))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	go p.Wait() // reap it if it exits while we run; it does not depend on us
-	return p, nil
+	return nil
 }
 
 // ensureServer makes sure a server runs, and that it is not older than this
@@ -532,7 +530,7 @@ func startServerProcess(args ...string) (*os.Process, error) {
 func ensureServer() error {
 	hello, err := askServerHello(300 * time.Millisecond)
 	if err != nil {
-		if _, err := startServerProcess(); err != nil {
+		if err := startServerProcess(); err != nil {
 			return err
 		}
 		wait := 2 * time.Millisecond
@@ -571,7 +569,7 @@ func upgradeServer(old serverHello) error {
 	if old.Version != handoffVersion {
 		return fmt.Errorf("the running server cannot hand its sessions over (version %d)", old.Version)
 	}
-	if _, err := startServerProcess("--takeover"); err != nil {
+	if err := startServerProcess("--takeover"); err != nil {
 		return err
 	}
 	for deadline := time.Now().Add(handoffTimeout + 5*time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
@@ -593,8 +591,8 @@ func upgradeServerIfOlder() {
 	}
 }
 
-// serverCreate asks the server for a session. errNoServer means none could
-// be started, and the caller may host the session itself.
+// serverCreate asks the server for a session, starting the server if none
+// runs. errNoServer means none could be started.
 var errNoServer = errors.New("no lam server")
 
 func serverCreate(name, cwd, command string) error {

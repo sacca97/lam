@@ -1,10 +1,10 @@
 package app
 
-// Session host. `lam host <name> <cwd> <command>` runs one session: it starts
+// Session host. Each session in the lam server (server.go) has one: it starts
 // the command on a pty, keeps a terminal emulator in sync with the pty output
 // (so a reattaching client can be given the current screen), and serves any
-// number of clients on a unix socket. It is started detached (setsid), so it
-// keeps running after LAM exits. It exits when the command exits or is killed.
+// number of clients on a unix socket. It ends when the command exits or is
+// killed.
 
 import (
 	"bytes"
@@ -16,8 +16,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"os/signal"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -261,40 +259,6 @@ func paneCommand(command string) string {
 		return command + "\n" + fallbackShellCommand
 	}
 	return command
-}
-
-// runHost is the body of `lam host`, the one-process-per-session host that
-// sessions ran under before the server (server.go). It is kept for a server
-// that cannot start, and blocks until the session ends.
-func runHost(name, cwd, command string) error {
-	// A host is a short pipeline (pty, emulator, a few clients). On a many-core
-	// machine the default of one P per core only adds idle threads hunting for
-	// work during a flood; two keep it as fast with less CPU and memory.
-	if os.Getenv("GOMAXPROCS") == "" {
-		runtime.GOMAXPROCS(2)
-	}
-	h, err := startHostSession(name, cwd, command, nil)
-	if err != nil {
-		return err
-	}
-	// A plain SIGTERM or SIGINT to the host takes the same path as a Kill
-	// request. A hangup does not: the host has no terminal, so a SIGHUP means a
-	// login session or terminal somewhere went away, which must not end a
-	// session that is meant to outlive them.
-	sigs := make(chan os.Signal, 4)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
-	go func() {
-		for sig := range sigs {
-			if sig == syscall.SIGHUP {
-				logEvent("host %s ignored SIGHUP", h.currentName())
-				continue
-			}
-			h.stopBySignal(sig)
-			return
-		}
-	}()
-	h.run()
-	return nil
 }
 
 // stopBySignal ends the session because its host was told to stop: it stays
@@ -917,7 +881,7 @@ func (h *hostSession) resizeLocked(cols, rows int) {
 // kill terminates the session's process group: SIGHUP and SIGTERM, then
 // SIGKILL after 2s. An interactive shell ignores SIGTERM but exits on SIGHUP,
 // which a closed terminal sends anyway; without it every shell waited out the
-// two seconds. Once the command exits, runHost cleans up and returns.
+// two seconds.
 func (h *hostSession) kill() {
 	h.killOnce.Do(func() {
 		pgid := h.pid

@@ -48,10 +48,10 @@ var monoFamilies = []string{
 
 // desktopFont is the font the desktop is set to use for monospace text (mono)
 // or for the interface: GNOME's and KDE's settings, as their own terminals
-// and applications read them. size is in points; zero when unknown.
-func desktopFont(mono bool) (family string, size float64) {
+// and applications read them.
+func desktopFont(mono bool) string {
 	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
-		return "", 0
+		return ""
 	}
 	key := "font-name"
 	if mono {
@@ -61,19 +61,19 @@ func desktopFont(mono bool) (family string, size float64) {
 		// 'Noto Sans Mono 10': the size is the last word.
 		v := strings.Trim(strings.TrimSpace(string(out)), "'")
 		if i := strings.LastIndexByte(v, ' '); i > 0 {
-			if n, err := strconv.ParseFloat(v[i+1:], 64); err == nil {
-				return strings.TrimSpace(v[:i]), n
+			if _, err := strconv.ParseFloat(v[i+1:], 64); err == nil {
+				return strings.TrimSpace(v[:i])
 			}
 		}
 		if v != "" {
-			return v, 0
+			return v
 		}
 	}
 	// KDE: ~/.config/kdeglobals, [General] fixed=Hack,10,... and font=...
 	home, _ := os.UserHomeDir()
 	data, err := os.ReadFile(filepath.Join(home, ".config", "kdeglobals"))
 	if err != nil {
-		return "", 0
+		return ""
 	}
 	want := "font="
 	if mono {
@@ -83,12 +83,11 @@ func desktopFont(mono bool) (family string, size float64) {
 		if strings.HasPrefix(line, want) {
 			parts := strings.Split(strings.TrimPrefix(line, want), ",")
 			if len(parts) >= 2 {
-				n, _ := strconv.ParseFloat(parts[1], 64)
-				return parts[0], n
+				return parts[0]
 			}
 		}
 	}
-	return "", 0
+	return ""
 }
 
 // macMonoFiles finds the Mac's terminal fonts: SF Mono, which comes with
@@ -231,7 +230,7 @@ func monoFiles() [4]*fontFile {
 	if f := strings.TrimSpace(os.Getenv("LAM_GUI_FONT")); f != "" {
 		families = append(families, f)
 	}
-	if f, _ := desktopFont(true); f != "" {
+	if f := desktopFont(true); f != "" {
 		families = append(families, f)
 	}
 	families = append(append(families, "monospace"), monoFamilies...)
@@ -275,7 +274,7 @@ func uiFontFiles() [][]byte {
 		}
 	}
 	families := []string{"sans-serif"}
-	if f, _ := desktopFont(false); f != "" {
+	if f := desktopFont(false); f != "" {
 		families = append([]string{f}, families...)
 	}
 	for _, family := range families {

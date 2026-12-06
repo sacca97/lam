@@ -3,13 +3,9 @@ package app
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
-	"sort"
-	"strings"
 	"testing"
 	"time"
 )
@@ -24,7 +20,6 @@ func (b *cliSessionTestBackend) Create(name, cwd, command string) error {
 	b.created = sessionInfo{Name: name, CWD: cwd, Command: command}
 	return nil
 }
-func (*cliSessionTestBackend) AttachCmd(string) *exec.Cmd { return exec.Command("true") }
 func (b *cliSessionTestBackend) List() ([]sessionInfo, error) {
 	return append([]sessionInfo(nil), b.sessions...), nil
 }
@@ -316,31 +311,6 @@ func TestLsJSONCarriesState(t *testing.T) {
 	}
 }
 
-func TestSidebarRowsGroupSessionsByProject(t *testing.T) {
-	sessions := []sessionInfo{
-		{Name: "claude-a", CWD: "/w/alpha"},
-		{Name: "opencode-a", CWD: "/w/alpha"},
-		{Name: "claude-b", CWD: "/w/beta"},
-	}
-	sort.Slice(sessions, func(i, j int) bool { return sessionLess(sessions[i], sessions[j]) })
-	rows := buildSidebarRows(sessions, false, nil, 0)
-	var got []string
-	for _, r := range rows {
-		if r.header {
-			got = append(got, fmt.Sprintf("%s(%d)", r.label, r.count))
-		} else {
-			got = append(got, sessions[r.session].Name)
-		}
-	}
-	want := "alpha(2) claude-a opencode-a beta(1) claude-b"
-	if strings.Join(got, " ") != want {
-		t.Fatalf("rows = %q, want %q", strings.Join(got, " "), want)
-	}
-	if rows := buildSidebarRows(sessions, true, nil, 0); len(rows) != 3 || rows[0].header {
-		t.Fatalf("collapsed sidebar should list sessions only: %+v", rows)
-	}
-}
-
 // As herdr names panes: a terminal after its folder, agent-folder once an
 // agent runs, numbered by age only when the name is shared on a machine.
 func TestSessionsAreNamedAfterTheirFolderAndAgent(t *testing.T) {
@@ -364,18 +334,5 @@ func TestSessionsAreNamedAfterTheirFolderAndAgent(t *testing.T) {
 	}
 	if got := displayName(sessionInfo{Name: "build/shell-2"}); got != "shell-2" {
 		t.Errorf("unlabelled: %q", got)
-	}
-}
-
-func TestCollapsedProjectShowsOnlyItsSelectedSession(t *testing.T) {
-	sessions := []sessionInfo{
-		{Name: "claude-a", CWD: "/w/a"}, {Name: "opencode-a", CWD: "/w/a"}, {Name: "claude-b", CWD: "/w/b"},
-	}
-	folded := map[string]bool{"/w/a": true}
-	if rows := buildSidebarRows(sessions, false, folded, 2); len(rows) != 3 || !rows[0].collapsed || rows[1].header != true {
-		t.Fatalf("unselected: %+v", rows)
-	}
-	if rows := buildSidebarRows(sessions, false, folded, 1); len(rows) != 4 || rows[1].session != 1 {
-		t.Fatalf("selected inside: %+v", rows)
 	}
 }

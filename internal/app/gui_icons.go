@@ -45,7 +45,6 @@ const (
 	icX
 	icSearch
 	icSettings
-	icMore
 	icKeyboard
 	icPencil
 	icSidebar
@@ -60,7 +59,6 @@ const (
 	icServer
 	icByState
 	icByProject
-	icCheck
 	icStop
 	icFolderPlus
 	icChevronLeft
@@ -86,7 +84,6 @@ var iconSource = map[iconID][]string{
 	icX:            {"M18 6 6 18", "m6 6 12 12"},
 	icSearch:       {"m21 21-4.34-4.34", lucideCircle(11, 11, 8)},
 	icSettings:     {"M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z", lucideCircle(12, 12, 3)}, // settings (gear)
-	icMore:         {lucideCircle(12, 12, 1), lucideCircle(19, 12, 1), lucideCircle(5, 12, 1)},                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         // ellipsis
 	icKeyboard:     {"M10 8h.01", "M12 12h.01", "M14 8h.01", "M16 12h.01", "M18 8h.01", "M6 8h.01", "M7 16h10", "M8 12h.01", lucideRect(2, 4, 20, 16, 2)},
 	icPencil:       {"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z", "m15 5 4 4"},
 	icSidebar:      {lucideRect(3, 3, 18, 18, 2), "M9 3v18"},                                                 // panel-left
@@ -99,8 +96,7 @@ var iconSource = map[iconID][]string{
 	icZoomOut:      {"m14 10 7-7", "M20 10h-6V4", "m3 21 7-7", "M4 14h6v6"},                                  // minimize-2
 	icClosePane:    {lucideRect(3, 3, 18, 18, 2), "m15 9-6 6", "m9 9 6 6"},                                   // square-x
 	icServer:       {lucideRect(2, 2, 20, 8, 2), lucideRect(2, 14, 20, 8, 2), "M6 6h.01", "M6 18h.01"},
-	icByState:      {"M2 5h20", "M6 12h12", "M9 19h6"}, // list-filter
-	icCheck:        {"M20 6 9 17l-5-5"},
+	icByState:      {"M2 5h20", "M6 12h12", "M9 19h6"},                    // list-filter
 	icStop:         {lucideCircle(12, 12, 10), lucideRect(9, 9, 6, 6, 1)}, // circle-stop
 	icFolderPlus:   {"M12 10v6", "M9 13h6", "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"},
 	icChevronLeft:  {"m15 18-6-6 6-6"},
@@ -426,9 +422,4 @@ func iconSmall(id iconID) func(layout.Context, image.Point, color.NRGBA) {
 	return func(gtx layout.Context, c image.Point, col color.NRGBA) {
 		drawIcon(gtx, id, c, iconSizeSmall(gtx), col)
 	}
-}
-
-// iconTiny is for the close button on a host tab.
-func iconTiny(id iconID) func(layout.Context, image.Point, color.NRGBA) {
-	return func(gtx layout.Context, c image.Point, col color.NRGBA) { drawIcon(gtx, id, c, gtx.Dp(12), col) }
 }

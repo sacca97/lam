@@ -58,13 +58,10 @@ func (n *paneNode) find(name string) *paneNode {
 }
 
 // splitAt puts name next to the leaf at, which keeps its place.
-func (n *paneNode) splitAt(at, name string, dir splitDir) bool {
-	leaf := n.find(at)
-	if leaf == nil {
-		return false
+func (n *paneNode) splitAt(at, name string, dir splitDir) {
+	if leaf := n.find(at); leaf != nil {
+		*leaf = paneNode{Dir: dir, Ratio: 0.5, A: &paneNode{Name: at}, B: &paneNode{Name: name}}
 	}
-	*leaf = paneNode{Dir: dir, Ratio: 0.5, A: &paneNode{Name: at}, B: &paneNode{Name: name}}
-	return true
 }
 
 // without is the layout with the leaves keep rejects taken out; its sibling

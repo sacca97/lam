@@ -14,7 +14,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -43,9 +42,7 @@ const (
 	frameRename       byte = 11 // client -> host: replace the session name
 	frameRenameResp   byte = 12 // host -> client: empty on success, error text on failure
 	// client -> host: attach as with frameResize, but the first frame holds
-	// the scrollback too, for a client whose emulator starts empty. Hosts
-	// from before it close the connection, and the client attaches again
-	// the old way.
+	// the scrollback too, for a client whose emulator starts empty.
 	frameAttachHistory byte = 13
 )
 
@@ -216,7 +213,7 @@ func removeSessionFiles(name string) {
 	os.Remove(claudeUnreadPath(name))
 }
 
-// nativeBackend runs sessions under per-session host processes.
+// nativeBackend runs sessions under the lam server (server.go).
 type nativeBackend struct{}
 
 func (nativeBackend) Name() string { return "native" }
@@ -239,43 +236,7 @@ func (nativeBackend) Create(name, cwd, command string) error {
 	if cwd == "" {
 		cwd, _ = startDirectory() // the server's own folder is not this lam's
 	}
-	err := serverCreate(name, cwd, command)
-	if !errors.Is(err, errNoServer) {
-		return err
-	}
-	logEvent("no lam server, hosting %s on its own: %v", name, err)
-	return createHostProcess(name, cwd, command)
-}
-
-// createHostProcess starts a host process of its own for the session, as lam
-// did before the server, and waits until it accepts connections.
-func createHostProcess(name, cwd, command string) error {
-	self, err := serverBinary()
-	if err != nil {
-		return err
-	}
-	proc, err := spawnDetached(self, []string{self, "host", name, cwd, command})
-	if err != nil {
-		return err
-	}
-	exited := make(chan struct{})
-	go func() { proc.Wait(); close(exited) }() // reap the host when it exits; it does not depend on us
-	deadline := time.Now().Add(5 * time.Second)
-	wait := 2 * time.Millisecond
-	for time.Now().Before(deadline) {
-		if conn, err := connectSession(name, 200*time.Millisecond); err == nil {
-			conn.Close()
-			return nil
-		}
-		select {
-		case <-exited:
-			return fmt.Errorf("session %q did not start: the host exited", name)
-		case <-time.After(wait):
-		}
-		wait = min(wait*2, 50*time.Millisecond) // a host is up within milliseconds; a slow one is not polled hard
-	}
-	_ = proc.Kill() // reported as failed, so it must not come up later
-	return fmt.Errorf("session %q did not start", name)
+	return serverCreate(name, cwd, command)
 }
 
 // OpenAttachStream connects the interface straight to the session's host, as
@@ -287,67 +248,17 @@ func (nativeBackend) OpenAttachStream(name string, cols, rows int) (io.ReadWrite
 
 // attachWithHistory attaches to a session for an emulator that starts empty:
 // the host's first frame is the scrollback and the screen, so a pane shows
-// the session's history however long it was away. A host from before that
-// closes the connection, and the pane attaches the old way, with the screen.
+// the session's history however long it was away.
 func attachWithHistory(name string, cols, rows int, dial func(string, time.Duration) (net.Conn, error)) (net.Conn, error) {
-	size := resizePayload(max(1, cols), max(1, rows))
 	conn, err := dial(name, 2*time.Second)
 	if err != nil {
 		return nil, err
 	}
-	if err := writeFrame(conn, frameAttachHistory, size); err == nil {
-		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		typ, payload, err := readFrame(conn)
-		_ = conn.SetReadDeadline(time.Time{})
-		if err == nil {
-			return &prefixedConn{
-				Conn:    conn,
-				header:  encodeFrameHeader(typ, len(payload)),
-				payload: payload,
-			}, nil
-		}
-	}
-	conn.Close()
-	if conn, err = dial(name, 2*time.Second); err != nil {
-		return nil, err
-	}
-	if err := writeFrame(conn, frameResize, size); err != nil {
+	if err := writeFrame(conn, frameAttachHistory, resizePayload(max(1, cols), max(1, rows))); err != nil {
 		conn.Close()
 		return nil, err
 	}
 	return conn, nil
-}
-
-// prefixedConn replays the first frame before reading from the connection.
-type prefixedConn struct {
-	net.Conn
-	header       [5]byte
-	headerOffset int
-	payload      []byte
-}
-
-func (c *prefixedConn) Read(p []byte) (int, error) {
-	if c.headerOffset == len(c.header) && len(c.payload) == 0 {
-		return c.Conn.Read(p)
-	}
-	headerBytes := copy(p, c.header[c.headerOffset:])
-	c.headerOffset += headerBytes
-	payloadBytes := copy(p[headerBytes:], c.payload)
-	if payloadBytes == len(c.payload) {
-		c.payload = nil
-	} else {
-		c.payload = c.payload[payloadBytes:]
-	}
-	return headerBytes + payloadBytes, nil
-}
-
-// AttachCmd runs `lam attach <name>`, which needs a terminal on stdio.
-func (nativeBackend) AttachCmd(name string) *exec.Cmd {
-	self, err := selfBinary()
-	if err != nil {
-		self = "lam"
-	}
-	return exec.Command(self, "attach", name)
 }
 
 // List returns the live sessions. Metadata whose socket refuses connections
@@ -421,16 +332,6 @@ func probeSession(name string) *sessionInfo {
 	if activity.Program != "" {
 		command = activity.Program
 	}
-	activityState := activity.State
-	if activityState == "" && !activity.LastOutputAt.IsZero() {
-		// A host started before it judged activity itself.
-		activityState = classifyActivity(activitySignals{
-			Now:          time.Now(),
-			LastOutputAt: activity.LastOutputAt,
-			RecentBytes:  activityOutputBytes,
-			AgentStatus:  agentStatus(name, agent, meta.Created),
-		})
-	}
 	shell := agent == "" // a terminal with no agent in front
 	title := activity.Title
 	if isShellProgram(activity.Program) || activity.Program == "" && isFallbackShellCommand(meta.Command) {
@@ -446,7 +347,7 @@ func probeSession(name string) *sessionInfo {
 		Command:  command,
 		CWD:      meta.CWD,
 		Unread:   hasUnread(name),
-		Activity: activityState,
+		Activity: activity.State,
 		Agent:    activity.Agent,
 		Shell:    shell,
 		Created:  meta.Created,

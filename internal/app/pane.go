@@ -5,16 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/creack/pty"
 )
 
 // A pane: the window's view of one session, attached through its socket
@@ -25,18 +21,13 @@ import (
 const paneRestartHold = 3 * time.Second
 
 type embedded struct {
-	endedAt        time.Time // when its stream ended, seen by the interface
 	name           string
 	identity       string
-	shell          bool
-	cmd            *exec.Cmd          // local sessions: the process attached to the session
-	ptmx           *os.File           // local sessions: its terminal
-	stream         io.ReadWriteCloser // remote sessions: the channel on the remote connection
-	out            chan []byte        // remote sessions: frames for the writer goroutine
+	stream         io.ReadWriteCloser // the session's channel: its socket or the remote connection
+	out            chan []byte        // frames for the writer goroutine
 	send           func([]byte)       // how the interface's own reports (mouse) reach the session
 	em             *termEmu
 	terminalMu     sync.RWMutex
-	scrollback     int
 	mouseModes     mouseModeTracker
 	bracketedPaste atomic.Bool
 	cwdMu          sync.RWMutex
@@ -44,9 +35,6 @@ type embedded struct {
 	done           atomic.Bool
 	linkGen        int // which remote connection this pane attached over
 	started        time.Time
-	quit           chan struct{} // local sessions: ends the input writer
-	quitOnce       sync.Once
-	restartHeld    bool // the session list was already refreshed for this ended pane
 }
 
 // currentLinkStatus is the state of the remote connection; a local backend is
@@ -58,44 +46,34 @@ func currentLinkStatus() linkStatus {
 	return linkStatus{Up: true}
 }
 
-type sessionListResult struct {
-	sessions []sessionInfo
-	err      error
-}
-
 func startEmbedded(name string, cols, rows int, dirty *dirtyFlag) (*embedded, error) {
-	// Remote sessions are attached over the connection the interface already has.
+	// A session is attached over its socket, or a remote one over the connection.
 	b, short, err := routeBackend(name)
 	if err != nil {
 		return nil, err
 	}
-	if attacher, ok := b.(streamAttacher); ok {
-		gen := currentLinkStatus().Gen // before attaching: the link may be replaced meanwhile
-		stream, err := attacher.OpenAttachStream(short, cols, rows)
-		if err != nil {
-			return nil, err
-		}
-		p, err := startStreamPane(name, stream, cols, rows, dirty)
-		if p != nil {
-			p.linkGen = gen
-		}
-		return p, err
-	}
-	attacher, ok := b.(processAttacher)
+	attacher, ok := b.(streamAttacher)
 	if !ok {
 		return nil, fmt.Errorf("the %s backend cannot attach sessions", b.Name())
 	}
-	cmd := attacher.AttachCmd(short)
-	cmd.Env = append(envWithout("TMUX", "TERM"), "TERM=xterm-256color")
-	return startEmbeddedCommand(name, cmd, false, "", cols, rows, dirty)
+	gen := currentLinkStatus().Gen // before attaching: the link may be replaced meanwhile
+	stream, err := attacher.OpenAttachStream(short, cols, rows)
+	if err != nil {
+		return nil, err
+	}
+	p, err := startStreamPane(name, stream, cols, rows, dirty)
+	if p != nil {
+		p.linkGen = gen
+	}
+	return p, err
 }
 
 // newEmbedded builds a pane and its emulator. What the terminal sends back
 // (mouse reports) is queued and written by its own goroutine through send:
 // the emulator calls this while parsing, and a program that is not reading its
 // input must not be able to stall it. stop ends the sending goroutine.
-func newEmbedded(name string, shell bool, cwd string, cols, rows int, dirty *dirtyFlag, send func([]byte)) (e *embedded, stop func(), err error) {
-	e = &embedded{name: name, shell: shell, cwd: cwd, send: send, started: time.Now()}
+func newEmbedded(name string, cols, rows int, dirty *dirtyFlag, send func([]byte)) (e *embedded, stop func(), err error) {
+	e = &embedded{name: name, send: send, started: time.Now()}
 	replies := make(chan []byte, 256)
 	quit := make(chan struct{})
 	go func() {
@@ -145,61 +123,11 @@ func newEmbedded(name string, shell bool, cwd string, cols, rows int, dirty *dir
 	return e, func() { close(quit) }, nil
 }
 
-// startEmbeddedCommand attaches a pane to a local session by running a command
-// on a terminal.
-func startEmbeddedCommand(name string, cmd *exec.Cmd, shell bool, cwd string, cols, rows int, dirty *dirtyFlag) (*embedded, error) {
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
-	if err != nil {
-		return nil, err
-	}
-	e, stop, err := newEmbedded(name, shell, cwd, cols, rows, dirty, func(data []byte) { ptmx.Write(data) })
-	if err != nil {
-		ptmx.Close()
-		_ = cmd.Process.Kill()
-		go cmd.Wait()
-		return nil, err
-	}
-	e.cmd, e.ptmx = cmd, ptmx
-	e.out = make(chan []byte, 4096)
-	e.quit = make(chan struct{})
-	go func() {
-		for {
-			select {
-			case data := <-e.out:
-				if writePTY(ptmx, data) != nil {
-					return
-				}
-			case <-e.quit:
-				return
-			}
-		}
-	}()
-	go func() {
-		defer stop()
-		buf := make([]byte, 32*1024)
-		for {
-			n, err := ptmx.Read(buf)
-			if n > 0 {
-				e.terminalMu.Lock()
-				e.em.Write(buf[:n])
-				e.terminalMu.Unlock()
-				dirty.Store(true)
-			}
-			if err != nil {
-				e.done.Store(true)
-				dirty.Store(true)
-				return
-			}
-		}
-	}()
-	return e, nil
-}
-
-// startStreamPane attaches a pane to a remote session. The stream carries the
+// startStreamPane attaches a pane to a session. The stream carries the
 // session host's frames: a snapshot of the screen, then its output.
 func startStreamPane(name string, stream io.ReadWriteCloser, cols, rows int, dirty *dirtyFlag) (*embedded, error) {
 	var e *embedded
-	e, stop, err := newEmbedded(name, false, "", cols, rows, dirty, func(data []byte) { _ = e.writeInput(data) })
+	e, stop, err := newEmbedded(name, cols, rows, dirty, func(data []byte) { _ = e.writeInput(data) })
 	if err != nil {
 		stream.Close()
 		return nil, err
@@ -245,23 +173,7 @@ func startStreamPane(name string, stream io.ReadWriteCloser, cols, rows int, dir
 
 // writeInput sends bytes to the session as if typed.
 func (e *embedded) writeInput(data []byte) error {
-	if e.stream != nil {
-		return e.queueFrame(frameInput, data)
-	}
-	if e.out == nil {
-		return writePTY(e.ptmx, data)
-	}
-	// A program that is not reading, or a big paste, must not stall the interface.
-	for len(data) > 0 {
-		n := min(len(data), 4096)
-		select {
-		case e.out <- append([]byte(nil), data[:n]...):
-		default:
-			return errors.New("the terminal is not accepting input")
-		}
-		data = data[n:]
-	}
-	return nil
+	return e.queueFrame(frameInput, data)
 }
 
 // queueFrame hands a frame to the writer goroutine without ever waiting on the
@@ -289,11 +201,7 @@ func (e *embedded) resize(cols, rows int) {
 	e.terminalMu.Lock()
 	defer e.terminalMu.Unlock()
 	e.em.Resize(cols, rows)
-	if e.stream != nil {
-		_ = e.queueFrame(frameResize, resizePayload(cols, rows))
-		return
-	}
-	pty.Setsize(e.ptmx, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
+	_ = e.queueFrame(frameResize, resizePayload(cols, rows))
 }
 
 func (e *embedded) sendMouse(mouse uv.MouseEvent) {
@@ -303,28 +211,10 @@ func (e *embedded) sendMouse(mouse uv.MouseEvent) {
 }
 
 func (e *embedded) close() {
-	if e.stream != nil {
-		e.stream.Close()
-		e.terminalMu.Lock()
-		e.em.Close()
-		e.terminalMu.Unlock()
-		return
-	}
-	if e.quit != nil {
-		e.quitOnce.Do(func() { close(e.quit) })
-	}
-	e.ptmx.Close()
+	e.stream.Close()
 	e.terminalMu.Lock()
 	e.em.Close()
 	e.terminalMu.Unlock()
-	if e.cmd.Process != nil {
-		if e.shell && e.cmd.Process.Pid > 0 {
-			_ = syscall.Kill(-e.cmd.Process.Pid, syscall.SIGKILL)
-		} else {
-			_ = e.cmd.Process.Kill()
-		}
-		go e.cmd.Wait()
-	}
 }
 
 func restoreDialogBody(entries []manifestEntry) []string {

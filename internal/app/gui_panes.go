@@ -253,7 +253,6 @@ func (g *guiApp) attached(s sessionInfo, p *embedded, err error) *guiPane {
 	}
 	p.identity = sessionIdentity(s)
 	if s.Shell {
-		p.shell = true
 		p.setWorkingDirectory(s.CWD)
 	}
 	gp := g.adoptPane(s.Name, p)

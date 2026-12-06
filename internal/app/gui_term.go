@@ -276,8 +276,6 @@ func (v *termView) gridSize(area image.Point) (cols, rows int) {
 	return max(2, area.X/v.font.cellW), max(1, area.Y/v.font.cellH)
 }
 
-func (v *termView) cellSize() image.Point { return image.Pt(v.font.cellW, v.font.cellH) }
-
 var asciiText = func() (t [128]string) {
 	for i := range t {
 		t[i] = string(rune(i))
@@ -1246,10 +1244,10 @@ func (v *termView) selectionText() string {
 	return text
 }
 
-func (v *termView) copySelection(gtx layout.Context) bool {
+func (v *termView) copySelection(gtx layout.Context) {
 	text := v.selectionText()
 	if text == "" {
-		return false
+		return
 	}
 	gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(text))})
 	// The write is carried out with the next frame, and an idle window draws
@@ -1259,7 +1257,6 @@ func (v *termView) copySelection(gtx layout.Context) bool {
 	if guiMac {
 		go copyToSystemClipboard(text) // pbcopy as well, should the toolkit's write not land
 	}
-	return true
 }
 
 // paste asks for the clipboard; the text arrives as a transfer.DataEvent.

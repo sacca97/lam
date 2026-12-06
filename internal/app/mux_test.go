@@ -128,8 +128,8 @@ func TestMuxRequestsAndSessionsShareOneConnection(t *testing.T) {
 		cols, rows int
 	}{{hostA, 100, 30}, {hostB, 80, 24}} {
 		typ, payload, err := readFrame(c.conn)
-		if err != nil || typ != frameResize {
-			t.Fatalf("first frame to the host = (%d, %v), want a resize", typ, err)
+		if err != nil || typ != frameAttachHistory {
+			t.Fatalf("first frame to the host = (%d, %v), want an attach with history", typ, err)
 		}
 		if cols, rows, ok := parseResize(payload); !ok || cols != c.cols || rows != c.rows {
 			t.Fatalf("size sent to the host = %dx%d, want %dx%d", cols, rows, c.cols, c.rows)
@@ -624,29 +624,6 @@ func TestMuxStalledPaneIsDetachedAndRPCsResume(t *testing.T) {
 	}
 	if _, err := client.call(remoteRequest{Op: "list"}); err != nil {
 		t.Fatalf("RPC after the stall: %v", err)
-	}
-}
-
-// A remote pane asks its host for the scrollback with the first screen.
-func TestMuxPaneStreamAsksForHistory(t *testing.T) {
-	t.Parallel()
-	host := newFakeHost("pane")
-	client := muxPair(t, host)
-	stream, err := client.OpenPaneStream("pane", 90, 20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hostConn := host.accepted(t, "pane")
-	typ, payload, err := readFrame(hostConn)
-	if err != nil || typ != frameAttachHistory {
-		t.Fatalf("first frame to the host = (%d, %v), want an attach with history", typ, err)
-	}
-	if cols, rows, ok := parseResize(payload); !ok || cols != 90 || rows != 20 {
-		t.Fatalf("size %dx%d", cols, rows)
-	}
-	go writeFrame(hostConn, frameSnapshot, []byte("history and screen"))
-	if typ, got, err := readFrame(stream); err != nil || typ != frameSnapshot || string(got) != "history and screen" {
-		t.Fatalf("pane got (%d, %q, %v)", typ, got, err)
 	}
 }
 

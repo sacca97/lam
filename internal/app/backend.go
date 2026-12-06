@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -46,14 +45,6 @@ type SessionBackend interface {
 	History(name string) (string, error)
 	// Send types text into the session followed by Enter.
 	Send(name, text string) error
-}
-
-// processAttacher is implemented by backends whose sessions are attached by
-// running a command on a terminal (the local one). Remote backends attach over
-// their connection instead (see streamAttacher).
-type processAttacher interface {
-	// AttachCmd returns the (unstarted) command that attaches a terminal to the session.
-	AttachCmd(name string) *exec.Cmd
 }
 
 // sessionRuntimeInspector is implemented by backends that can inspect a
@@ -194,9 +185,6 @@ func killSessionIdentity(target sessionInfo) error {
 	}
 	return fmt.Errorf("session %q is no longer active", target.Name)
 }
-
-// envWithout returns the environment minus the given variable names.
-func envWithout(names ...string) []string { return envFilter(os.Environ(), names...) }
 
 // envFilter returns env minus the given variable names.
 func envFilter(env []string, names ...string) []string {

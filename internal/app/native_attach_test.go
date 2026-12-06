@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"io"
 	"net"
-	"slices"
 	"testing"
 	"time"
 )
@@ -42,43 +41,6 @@ func TestAttachWithHistoryReplaysSnapshotBeforeLiveOutput(t *testing.T) {
 	}
 	if got := append(first[:], rest...); !bytes.Equal(got, response.Bytes()) {
 		t.Fatalf("replayed stream = %q, want %q", got, response.Bytes())
-	}
-}
-
-func BenchmarkAttachWithHistory(b *testing.B) {
-	for _, size := range []struct {
-		name  string
-		bytes int
-	}{{"256KiB", 256 << 10}, {"1MiB", 1 << 20}} {
-		b.Run(size.name, func(b *testing.B) {
-			var response bytes.Buffer
-			if err := writeFrame(&response, frameSnapshot, bytes.Repeat([]byte{'x'}, size.bytes)); err != nil {
-				b.Fatal(err)
-			}
-			dial := historyAttachDial(response.Bytes())
-			replay := make([]byte, response.Len())
-			var samples [1024]time.Duration
-			count := 0
-			b.ReportAllocs()
-			b.SetBytes(int64(size.bytes))
-			for b.Loop() {
-				start := time.Now()
-				conn, err := attachWithHistory("bench", 120, 40, dial)
-				if err != nil {
-					b.Fatal(err)
-				}
-				_, err = io.ReadFull(conn, replay)
-				_ = conn.Close()
-				if err != nil {
-					b.Fatal(err)
-				}
-				samples[count%len(samples)] = time.Since(start)
-				count++
-			}
-			durations := samples[:min(count, len(samples))]
-			slices.Sort(durations)
-			b.ReportMetric(float64(durations[(95*len(durations)+99)/100-1].Nanoseconds()), "p95-ns/attach")
-		})
 	}
 }
 

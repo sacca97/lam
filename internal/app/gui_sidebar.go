@@ -18,7 +18,6 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
-	"gioui.org/unit"
 	"gioui.org/widget"
 )
 
@@ -559,15 +558,14 @@ func (g *guiApp) layoutStateLabel(gtx layout.Context, r guiRow, pad int) layout.
 func (g *guiApp) layoutMachineRow(gtx layout.Context, r guiRow, pad int) layout.Dimensions {
 	w := gtx.Constraints.Max.X
 	h := gtx.Dp(32)
-	key := machineKey(r.host)
-	c := g.headers[key]
+	c := g.headers[r.host]
 	if c == nil {
 		c = new(widget.Clickable)
-		g.headers[key] = c
+		g.headers[r.host] = c
 	}
 	if c.Clicked(gtx) {
 		if r.connected {
-			g.toggleProject(key)
+			g.toggleHost(r.host)
 		} else {
 			g.connectTo(r.host)
 		}
@@ -725,16 +723,6 @@ func (g *guiApp) forgetHost(host string) {
 	g.settings.GUIHosts = slices.DeleteFunc(slices.Clone(g.settings.GUIHosts), func(h string) bool { return h == host })
 	saveSettings(g.settings)
 	g.rowsVer.Add(1)
-}
-
-// drawTextCentered draws one line centred in r.
-func (g *guiApp) drawTextCentered(gtx layout.Context, r image.Rectangle, size unit.Sp, weight font.Weight, c color.NRGBA, s string) {
-	gl, w, _ := g.shape(gtx, size, weight, s, 1<<20)
-	if len(gl) == 0 {
-		return
-	}
-	asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
-	g.paintGlyphs(gtx, gl, image.Pt((r.Min.X+r.Max.X-w)/2, (r.Min.Y+r.Max.Y)/2+(asc-desc)/2), c)
 }
 
 // fitPath is a folder as it is on its machine, from the home folder when it

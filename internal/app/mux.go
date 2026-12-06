@@ -46,7 +46,6 @@ const (
 	// screen leaves keystrokes and scrolling waiting behind seconds of output.
 	muxWindow        = 128 << 10
 	muxAckEvery      = 32 << 10
-	muxOpenTimeout   = 2 * time.Second
 	muxHandshakeWait = 15 * time.Second
 )
 
@@ -77,9 +76,6 @@ type muxOpen struct {
 	Name string `json:"name"`
 	Cols int    `json:"cols"`
 	Rows int    `json:"rows"`
-	// History asks for the scrollback with the first screen, for a pane
-	// whose emulator starts empty. An older remote ignores it.
-	History bool `json:"history,omitempty"`
 	// Watch opens no session: the remote sends a line with its server's
 	// process ID whenever its sessions change (server.go), 0 when it has no
 	// server. An older remote refuses it, having no session to open.
@@ -339,20 +335,7 @@ func (st *muxServerStream) run(open muxOpen) {
 		st.watch()
 		return
 	}
-	var conn net.Conn
-	var err error
-	if open.History {
-		conn, err = attachWithHistory(open.Name, open.Cols, open.Rows, st.srv.dial)
-	} else {
-		conn, err = st.srv.dial(open.Name, muxOpenTimeout)
-		if err == nil {
-			// The host takes the first frame of a connection as the attach
-			// request, and answers it with a snapshot of the screen.
-			if err = writeFrame(conn, frameResize, resizePayload(max(1, open.Cols), max(1, open.Rows))); err != nil {
-				conn.Close()
-			}
-		}
-	}
+	conn, err := attachWithHistory(open.Name, open.Cols, open.Rows, st.srv.dial)
 	if err != nil {
 		_ = st.srv.send(st.channel, muxFrameClose, []byte(fmt.Sprintf("no such session %q", open.Name)))
 		return
@@ -700,16 +683,10 @@ func (c *muxClient) close() {
 	c.release()
 }
 
-// OpenStream attaches a new channel to a session. The host sends a snapshot of
-// the screen right away, then its output.
+// OpenStream attaches a new channel to a session. The host sends the
+// scrollback and the screen right away, then its output.
 func (c *muxClient) OpenStream(name string, cols, rows int) (*muxStream, error) {
 	return c.openStream(muxOpen{Name: name, Cols: cols, Rows: rows})
-}
-
-// OpenPaneStream is OpenStream for a pane that starts empty: the first frame
-// brings the scrollback too.
-func (c *muxClient) OpenPaneStream(name string, cols, rows int) (*muxStream, error) {
-	return c.openStream(muxOpen{Name: name, Cols: cols, Rows: rows, History: true})
 }
 
 // OpenWatch opens the remote's stream of session changes (muxOpen.Watch).

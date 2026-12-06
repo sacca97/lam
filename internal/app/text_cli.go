@@ -105,13 +105,6 @@ func sessionAge(t time.Time) string {
 	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }
 
-// psCWD prefers the session's live working directory where /proc allows it,
-// else the directory it started in, with $HOME shortened to ~.
-func psCWD(s sessionInfo) string {
-	home, _ := os.UserHomeDir()
-	return psCWDWithHome(s, home)
-}
-
 func psCWDWithHome(s sessionInfo, home string) string {
 	dir := s.CWD
 	if pid, err := strconv.Atoi(s.PanePID); err == nil && pid > 0 {

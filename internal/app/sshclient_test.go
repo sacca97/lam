@@ -130,7 +130,6 @@ func useTestBackend(t *testing.T) *remoteTestBackend {
 // sshTestEnv is a temp HOME with a client key, ssh_config and known_hosts.
 type sshTestEnv struct {
 	home    string
-	paths   SSHPaths
 	signer  ssh.Signer
 	known   string
 	keyPath string

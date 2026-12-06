@@ -29,5 +29,4 @@ func (d *dirtyFlag) Store(dirty bool) {
 	}
 }
 
-func (d *dirtyFlag) Swap(dirty bool) bool { return d.v.Swap(dirty) }
-func (d *dirtyFlag) Load() bool           { return d.v.Load() }
+func (d *dirtyFlag) Load() bool { return d.v.Load() }

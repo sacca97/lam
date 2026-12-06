@@ -357,7 +357,7 @@ type streamAttacher interface {
 }
 
 func (b *remoteSessionBackend) OpenAttachStream(name string, cols, rows int) (io.ReadWriteCloser, error) {
-	return b.cur().OpenPaneStream(name, cols, rows)
+	return b.cur().OpenStream(name, cols, rows)
 }
 
 // newSSHSessionBackendKeysFirst connects the way people expect: with your
@@ -655,9 +655,6 @@ func (b *remoteSessionBackend) cachedDirectoryNonBlocking(op string) (string, bo
 func (b *remoteSessionBackend) CachedHomeDirectory() (string, bool) {
 	return b.cachedDirectoryNonBlocking("home")
 }
-
-// errUpdatedLocal means this machine was updated and must be started again.
-var errUpdatedLocal = errors.New("lam was updated")
 
 func (b *remoteSessionBackend) Name() string { return b.name }
 func (b *remoteSessionBackend) Close() {

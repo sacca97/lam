@@ -23,7 +23,6 @@ func (b *remoteTestBackend) Create(name, cwd, command string) error {
 	b.created <- sessionInfo{Name: name, CWD: cwd, Command: command}
 	return nil
 }
-func (*remoteTestBackend) AttachCmd(string) *exec.Cmd     { return exec.Command("true") }
 func (*remoteTestBackend) List() ([]sessionInfo, error)   { return nil, nil }
 func (*remoteTestBackend) Kill(string) error              { return nil }
 func (*remoteTestBackend) History(string) (string, error) { return "", nil }

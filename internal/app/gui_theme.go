@@ -51,14 +51,6 @@ func themeNamed(name string) guiTheme {
 	return t
 }
 
-// themeName is what the settings save for t.
-func themeName(t guiTheme) string {
-	if t.Dark {
-		return "dark"
-	}
-	return "light"
-}
-
 // contrast is the WCAG contrast ratio of two colours.
 func contrast(a, b color.NRGBA) float64 {
 	la, lb := luminance(a), luminance(b)

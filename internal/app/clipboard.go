@@ -1,9 +1,7 @@
 package app
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"io"
 	"os/exec"
 	"strings"
@@ -52,18 +50,4 @@ func copyToSystemClipboard(text string) bool {
 		}
 	}
 	return false
-}
-
-// osc52Text extracts the text of an OSC 52 clipboard write ("52;c;<base64>").
-// Clipboard queries ("?") and malformed payloads are ignored.
-func osc52Text(data []byte) (string, bool) {
-	parts := bytes.SplitN(data, []byte{';'}, 3)
-	if len(parts) != 3 || string(parts[2]) == "?" {
-		return "", false
-	}
-	text, err := base64.StdEncoding.DecodeString(string(parts[2]))
-	if err != nil || len(text) == 0 {
-		return "", false
-	}
-	return string(text), true
 }

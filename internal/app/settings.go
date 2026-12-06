@@ -9,7 +9,7 @@ import (
 // uiSettings are the interface preferences kept between runs.
 type uiSettings struct {
 	SidebarWidth      int         `json:"sidebarWidth,omitempty"`      // 0 keeps the default
-	CollapsedProjects []string    `json:"collapsedProjects,omitempty"` // folders folded in the sidebar
+	FoldedHosts       []string    `json:"foldedHosts,omitempty"`       // machines folded in the sidebar, "" for this one
 	MuteNotifications bool        `json:"muteNotifications,omitempty"` // no desktop notification when an agent finishes
 	GUIFontSize       float32     `json:"guiFontSize,omitempty"`       // terminal text size in lam-gui, in sp
 	GUILastHost       string      `json:"guiLastHost,omitempty"`       // the host lam-gui last connected to

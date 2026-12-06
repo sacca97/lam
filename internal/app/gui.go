@@ -95,18 +95,18 @@ type guiApp struct {
 	loginTried    string         // the host just logged in to: if ssh still asks, say so
 
 	// Everything below belongs to the UI goroutine.
-	connID    int          // the connection attempt that counts
-	gen       atomic.Int64 // counts backend switches
-	selected  string
-	filter    string
-	title     string // the window title now set
-	toasts    []toast
-	filterEd  textField // the search field's editor; filter is its text
-	collapsed map[string]bool
-	focus     guiFocus
-	rowCache  rowCache
-	shapes    map[shapeKey]shapedLine
-	shapesOld map[shapeKey]shapedLine
+	connID      int          // the connection attempt that counts
+	gen         atomic.Int64 // counts backend switches
+	selected    string
+	filter      string
+	title       string // the window title now set
+	toasts      []toast
+	filterEd    textField       // the search field's editor; filter is its text
+	foldedHosts map[string]bool // machines folded in the sidebar
+	focus       guiFocus
+	rowCache    rowCache
+	shapes      map[shapeKey]shapedLine
+	shapesOld   map[shapeKey]shapedLine
 
 	layouts    paneLayouts          // the split layouts, saved in the settings
 	single     *paneNode            // the layout of a session shown alone
@@ -142,7 +142,7 @@ type guiApp struct {
 	lastMods  key.Modifiers
 	skipEdits bool // drop typed text until the next key press
 	hideSide  bool
-	sideShown bool // whether the sidebar is drawn in the current frame
+	sideShown bool   // whether the sidebar is drawn in the current frame
 	sideHost  string // the machine whose sessions the sidebar lists; "" is this one
 	holdName  string // a session read by selecting it stays under Unread until another is selected
 	sideTag   bool   // sidebar edge drag
@@ -216,7 +216,7 @@ func newGUIState() *guiApp {
 		settings:    loadSettings(),
 		finishes:    newFinishWatcher(),
 		list:        layout.List{Axis: layout.Vertical},
-		collapsed:   map[string]bool{},
+		foldedHosts: map[string]bool{},
 		attachFail:  map[string]time.Time{},
 		attaching:   map[string]bool{},
 		panes:       map[string]*guiPane{},
@@ -240,8 +240,8 @@ func newGUIState() *guiApp {
 		name = env
 	}
 	g.th = themeNamed(name)
-	for _, cwd := range g.settings.CollapsedProjects {
-		g.collapsed[cwd] = true
+	for _, host := range g.settings.FoldedHosts {
+		g.foldedHosts[host] = true
 	}
 	g.shaper = newUIShaper()
 	go func() {
@@ -672,19 +672,18 @@ func (g *guiApp) stepSession(step int) {
 	g.selectSession(list[(i+step+len(list))%len(list)].Name)
 }
 
-func (g *guiApp) toggleProject(cwd string) {
-	if g.collapsed[cwd] {
-		delete(g.collapsed, cwd)
-	} else {
-		g.collapsed[cwd] = true
+// toggleHost folds or unfolds a machine in the sidebar and remembers it.
+func (g *guiApp) toggleHost(host string) {
+	g.foldedHosts[host] = !g.foldedHosts[host]
+	g.settings.FoldedHosts = g.settings.FoldedHosts[:0]
+	for h, folded := range g.foldedHosts {
+		if folded {
+			g.settings.FoldedHosts = append(g.settings.FoldedHosts, h)
+		}
 	}
-	g.rowCache.collapsedVer++
-	g.settings.CollapsedProjects = g.settings.CollapsedProjects[:0]
-	for folder := range g.collapsed {
-		g.settings.CollapsedProjects = append(g.settings.CollapsedProjects, folder)
-	}
-	slices.Sort(g.settings.CollapsedProjects)
+	slices.Sort(g.settings.FoldedHosts)
 	saveSettings(g.settings)
+	g.rowsVer.Add(1)
 }
 
 // ensureShell starts a shell when the machine has no sessions at all, so the
@@ -1513,19 +1512,17 @@ type guiRow struct {
 // rowCache remembers the built sidebar rows until something they depend on
 // changes, so an idle frame does not rebuild them.
 type rowCache struct {
-	rows         []guiRow
-	first        *sessionInfo
-	n            int
-	filter       string
-	selected     string
-	hostLabel    string
-	remoteHost   string
-	tabHost      string
-	guiGroup     string
-	ver          uint64
-	collapsedVer int
-	seenCollapse int
-	valid        bool
+	rows       []guiRow
+	first      *sessionInfo
+	n          int
+	filter     string
+	selected   string
+	hostLabel  string
+	remoteHost string
+	tabHost    string
+	guiGroup   string
+	ver        uint64
+	valid      bool
 }
 
 // cachedRows is sidebarRows(visible()), rebuilt only when its inputs change.
@@ -1540,14 +1537,13 @@ func (g *guiApp) cachedRows() []guiRow {
 	hostLabel, tabHost, guiGroup, ver := g.hostLabel(), g.tabHost(), g.settings.GUIGroup, g.rowsVer.Load()
 	if c.valid && c.first == first && c.n == len(all) && c.filter == g.filter && c.selected == g.selected &&
 		c.hostLabel == hostLabel && c.remoteHost == rhost && c.tabHost == tabHost && c.guiGroup == guiGroup &&
-		c.ver == ver && c.seenCollapse == c.collapsedVer {
+		c.ver == ver {
 		return c.rows
 	}
 	c.rows = g.sidebarRowsInto(c.rows[:0], filteredSessions(all, g.filter))
 	c.first, c.n, c.filter, c.selected = first, len(all), g.filter, g.selected
 	c.hostLabel, c.remoteHost, c.tabHost, c.guiGroup = hostLabel, rhost, tabHost, guiGroup
 	c.ver, c.valid = ver, true
-	c.seenCollapse = c.collapsedVer
 	return c.rows
 }
 
@@ -1577,13 +1573,9 @@ func (g *guiApp) setGroupByState(on bool) {
 	g.rowsVer.Add(1)
 }
 
-// sidebarRows lists the sessions as herdr's window lists its spaces: under
-// "Spaces", each machine (this computer, the host connected, then hosts
+// sidebarRowsInto lists the sessions as herdr's window lists its spaces:
+// under "Spaces", each machine (this computer, the host connected, then hosts
 // connected to before) with its sessions under it, by folder or by state.
-func (g *guiApp) sidebarRows(list []sessionInfo) []guiRow {
-	return g.sidebarRowsInto(nil, list)
-}
-
 func (g *guiApp) sidebarRowsInto(dst []guiRow, list []sessionInfo) []guiRow {
 	_, remote := g.mb.Remote()
 	var hostBuf [8]string
@@ -1610,7 +1602,7 @@ func (g *guiApp) sidebarRowsInto(dst []guiRow, list []sessionInfo) []guiRow {
 		if host == "" {
 			label = "This computer"
 		}
-		folded := g.collapsed[machineKey(host)]
+		folded := g.foldedHosts[host]
 		rows = append(rows, guiRow{machine: true, host: host, label: label, folded: folded, connected: connected})
 		if !connected || folded {
 			continue
@@ -1627,9 +1619,6 @@ func (g *guiApp) sidebarRowsInto(dst []guiRow, list []sessionInfo) []guiRow {
 	}
 	return rows
 }
-
-// machineKey is a machine's entry in the folded set, apart from any folder.
-func machineKey(host string) string { return "\x01machine\x00" + host }
 
 // appendStateRows appends the sessions for host under their state, the most
 // pressing first, and the ones that changed last first within each.
@@ -1801,16 +1790,16 @@ func (g *guiApp) pruneGone() {
 		g.pruned.ver, g.pruned.n, g.pruned.first = ver, len(list), first
 	}
 	live := make(map[string]bool, len(list))
-	machines := map[string]bool{machineKey(""): true}
+	machines := map[string]bool{"": true}
 	if _, remote := g.mb.Remote(); remote != "" {
-		machines[machineKey(remote)] = true
+		machines[remote] = true
 	}
 	for _, h := range g.settings.GUIHosts {
-		machines[machineKey(h)] = true
+		machines[h] = true
 	}
 	for _, s := range list {
 		live[s.Name] = true
-		machines[machineKey(s.Host)] = true
+		machines[s.Host] = true
 	}
 	for n := range g.rowClicks {
 		if !live[n] {

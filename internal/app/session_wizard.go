@@ -13,7 +13,6 @@ type sessionWizard struct {
 	defaultDir        string
 	defaultDirDisplay string
 	pathInput         []byte
-	cursor            int
 	completionMatches []string
 	lastCompletion    string
 	showCompletions   bool

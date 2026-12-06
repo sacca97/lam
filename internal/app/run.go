@@ -37,17 +37,6 @@ func Run() {
 				os.Exit(1)
 			}
 			return
-		case "host":
-			// Internal: runs one session's host process (see host.go).
-			if len(os.Args) != 5 {
-				fmt.Fprintln(os.Stderr, "usage: lam host <name> <cwd> <command>")
-				os.Exit(2)
-			}
-			if err := runHost(os.Args[2], os.Args[3], os.Args[4]); err != nil {
-				fmt.Fprintf(os.Stderr, "  Error: %v\n", err)
-				os.Exit(1)
-			}
-			return
 		case "server":
 			// Internal: the process that owns every session (see server.go).
 			takeover := len(os.Args) == 3 && os.Args[2] == "--takeover"

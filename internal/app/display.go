@@ -31,27 +31,6 @@ func filteredSessions(sessions []sessionInfo, query string) []sessionInfo {
 	return out
 }
 
-// groupKey identifies a project in the collapsed set: its folder, qualified by
-// the host when it is not on this machine.
-func groupKey(s sessionInfo) string {
-	if s.Host == "" {
-		return s.CWD
-	}
-	return s.Host + "\x00" + s.CWD
-}
-
-// sidebarRow is one entry of the session list: a project heading or a session.
-type sidebarRow struct {
-	header    bool
-	label     string // project name, for a heading
-	cwd       string // the folder a heading stands for
-	host      string // the machine that folder is on; empty for this one
-	count     int    // sessions under a heading
-	collapsed bool   // a heading whose sessions are hidden
-	session   int    // index into the visible sessions, for a session
-	height    int    // screen lines
-}
-
 // sessionProject names the folder a session belongs to.
 func sessionProject(s sessionInfo) string {
 	if s.CWD == "" {
@@ -177,33 +156,4 @@ func sessionLess(a, b sessionInfo) bool {
 		return a.CWD < b.CWD
 	}
 	return a.Name < b.Name
-}
-
-// buildSidebarRows lays the sessions out under their project headings, one
-// line each. The sessions must already be sorted so that each project is
-// contiguous. A collapsed project shows its heading and, if it holds it, the
-// selected session. A collapsed sidebar has no room for headings and shows one
-// line per session.
-func buildSidebarRows(sessions []sessionInfo, narrow bool, collapsed map[string]bool, selected int) []sidebarRow {
-	rows := make([]sidebarRow, 0, len(sessions)*2)
-	hidden := ""
-	for i := 0; i < len(sessions); i++ {
-		if !narrow && (i == 0 || sessions[i-1].CWD != sessions[i].CWD || sessions[i-1].Host != sessions[i].Host) {
-			count := 1
-			for j := i + 1; j < len(sessions) && sessions[j].CWD == sessions[i].CWD && sessions[j].Host == sessions[i].Host; j++ {
-				count++
-			}
-			folded := collapsed[groupKey(sessions[i])]
-			hidden = ""
-			if folded {
-				hidden = groupKey(sessions[i])
-			}
-			rows = append(rows, sidebarRow{header: true, label: sessionProject(sessions[i]), cwd: sessions[i].CWD, host: sessions[i].Host, count: count, collapsed: folded, height: 1})
-		}
-		if hidden != "" && hidden == groupKey(sessions[i]) && i != selected {
-			continue
-		}
-		rows = append(rows, sidebarRow{session: i, height: 1})
-	}
-	return rows
 }

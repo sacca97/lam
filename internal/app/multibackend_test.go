@@ -78,14 +78,4 @@ func TestSessionsSortLocalFirstAndGroupPerHost(t *testing.T) {
 	if !sessionLess(a, b) || sessionLess(b, a) {
 		t.Fatal("this machine's sessions come first")
 	}
-	rows := buildSidebarRows([]sessionInfo{a, b}, false, nil, 0)
-	headers := 0
-	for _, r := range rows {
-		if r.header {
-			headers++
-		}
-	}
-	if headers != 2 {
-		t.Fatalf("the same folder on two machines is two projects, got %d headings", headers)
-	}
 }

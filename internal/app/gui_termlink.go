@@ -26,72 +26,8 @@ func isWebLink(tok string) bool {
 	return false
 }
 
-// linkAt is the web address under column x of a terminal row, one string per
-// column (empty for blank cells), without the punctuation a sentence puts
-// after it.
-func linkAt(cols []string, x int) (termLink, bool) {
-	if x < 0 || x >= len(cols) {
-		return termLink{}, false
-	}
-	// The word around x, up to a blank or a quote. An address may hold
-	// brackets.
-	word := func() (lo, hi int, ok bool) {
-		blank := func(i int) bool {
-			c := cols[i]
-			if c == "\x00" {
-				return false
-			}
-			return c == "" || strings.TrimSpace(c) == "" || strings.ContainsAny(c, "\"'<>|`")
-		}
-		if blank(x) {
-			return 0, 0, false
-		}
-		lo, hi = x, x
-		for lo > 0 && !blank(lo-1) {
-			lo--
-		}
-		for hi+1 < len(cols) && !blank(hi+1) {
-			hi++
-		}
-		return lo, hi, true
-	}
-	text := func(lo, hi int) string {
-		return strings.ReplaceAll(strings.Join(cols[lo:hi+1], ""), "\x00", "")
-	}
-	if lo, hi, ok := word(); ok {
-		tok := text(lo, hi)
-		if isWebLink(tok) {
-			for hi > lo && (strings.ContainsAny(cols[hi], ".,;:!?") ||
-				cols[hi] == ")" && strings.Count(tok, ")") > strings.Count(tok, "(") ||
-				cols[hi] == "]" && strings.Count(tok, "]") > strings.Count(tok, "[")) {
-				if cols[hi] != "\x00" {
-					tok = strings.TrimSuffix(tok, cols[hi])
-				}
-				hi--
-			}
-			if x <= hi {
-				return termLink{tok, lo, hi}, true
-			}
-		}
-	}
-	return termLink{}, false
-}
-
-// rowColumns is the text of a laid-out row, one entry per column.
-func rowColumns(line *termLine) []string {
-	cols := make([]string, len(line.cells))
-	for i, c := range line.cells {
-		if c.skip {
-			cols[i] = "\x00" // the second half of a wide character
-		} else {
-			cols[i] = c.text
-		}
-	}
-	return cols
-}
-
 // linkAtCells is the web address under column x of a terminal row's cells,
-// without allocating an intermediate []string slice.
+// without the punctuation a sentence puts after it.
 func linkAtCells(cells []termCell, x int) (termLink, bool) {
 	if x < 0 || x >= len(cells) {
 		return termLink{}, false

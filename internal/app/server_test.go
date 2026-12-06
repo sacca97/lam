@@ -457,43 +457,6 @@ func TestAttachBringsTheScrollback(t *testing.T) {
 	}
 }
 
-// A host from before frameAttachHistory closes the connection on it; the
-// pane attaches again the old way and still gets the screen.
-func TestAttachFallsBackForAnOlderHost(t *testing.T) {
-	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
-	if err := ensurePrivateDir(socketDir()); err != nil {
-		t.Fatal(err)
-	}
-	ln, err := net.Listen("unix", sessionSocket("old"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			typ, _, err := readFrame(conn)
-			if err == nil && typ == frameResize {
-				_ = writeFrame(conn, frameSnapshot, []byte("old screen"))
-				continue // kept open, as an attach
-			}
-			conn.Close() // an unknown first frame, as an older host
-		}
-	}()
-	stream, err := nativeBackend{}.OpenAttachStream("old", 80, 24)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stream.Close()
-	typ, payload, err := readFrame(stream)
-	if err != nil || typ != frameSnapshot || string(payload) != "old screen" {
-		t.Fatalf("got %d %q %v", typ, payload, err)
-	}
-}
-
 // A real session goes by its folder's name, by agent-folder while an agent
 // runs in it, and keeps a name given by a rename.
 func TestSessionNameFollowsItsAgent(t *testing.T) {
