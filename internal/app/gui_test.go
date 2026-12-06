@@ -322,7 +322,7 @@ func TestGUITypingReachesTheSession(t *testing.T) {
 	d.frame()
 	d.frame()
 	if g.focusedPane().p == nil {
-		t.Fatalf("session not attached: %q", g.message)
+		t.Fatalf("session not attached: %v", g.toasts)
 	}
 	d.router.Queue(key.EditEvent{Text: "hello-gui"})
 	d.router.Queue(key.Event{Name: key.NameReturn, State: key.Press})
@@ -361,17 +361,17 @@ func TestGUIShortcutsOpenDialogs(t *testing.T) {
 	d.frame()
 	for _, c := range []struct {
 		name key.Name
-		want dialogKind
-	}{{"N", dlgNewSession}, {"R", dlgRename}, {"W", dlgStop}, {"Q", dlgQuitAll}, {",", dlgSettings}} {
+		want string
+	}{{"N", "*app.newSessionDialog"}, {"R", "*app.renameDialog"}, {"W", "*app.stopDialog"}, {"Q", "*app.quitAllDialog"}, {",", "*app.settingsDialog"}} {
 		d.router.Queue(key.Event{Name: c.name, Modifiers: key.ModCtrl | key.ModShift, State: key.Press})
 		d.frame()
-		if g.dlg.kind != c.want {
-			t.Errorf("Ctrl+Shift+%s opened dialog %d, want %d", c.name, g.dlg.kind, c.want)
+		if got := fmt.Sprintf("%T", g.overlay); got != c.want {
+			t.Errorf("Ctrl+Shift+%s opened %s, want %s", c.name, got, c.want)
 		}
 		d.router.Queue(key.Event{Name: key.NameEscape, State: key.Press})
 		d.frame()
-		if g.dlg.kind != dlgNone {
-			t.Errorf("Esc left dialog %d open", g.dlg.kind)
+		if g.overlay != nil {
+			t.Errorf("Esc left %T open", g.overlay)
 		}
 	}
 	// Typing into the rename field edits it.
@@ -379,7 +379,7 @@ func TestGUIShortcutsOpenDialogs(t *testing.T) {
 	d.frame()
 	d.router.Queue(key.Event{Name: key.NameDeleteBackward, State: key.Press}, key.EditEvent{Text: "X"})
 	d.frame()
-	if got := g.dlg.field.String(); got != "claude-laX" {
+	if got := g.overlay.(*renameDialog).field.String(); got != "claude-laX" {
 		t.Errorf("rename field = %q", got)
 	}
 }
@@ -488,15 +488,15 @@ func TestGUIButtonsRespondToClicks(t *testing.T) {
 	}
 	for _, c := range []struct {
 		id   string
-		want dialogKind
-	}{{"new", dlgNewSession}, {"rename", dlgRename}, {"stop", dlgStop}} {
+		want string
+	}{{"new", "*app.newSessionDialog"}, {"rename", "*app.renameDialog"}, {"stop", "*app.stopDialog"}} {
 		p, ok := find(c.id)
 		if !ok {
 			t.Fatalf("button %q not found", c.id)
 		}
 		click(p)
-		if g.dlg.kind != c.want {
-			t.Errorf("clicking %q opened dialog %d, want %d", c.id, g.dlg.kind, c.want)
+		if got := fmt.Sprintf("%T", g.overlay); got != c.want {
+			t.Errorf("clicking %q opened %s, want %s", c.id, got, c.want)
 		}
 		g.closeDialog()
 		d.frame()
@@ -522,22 +522,20 @@ func TestGUIConnectLogsInInAPane(t *testing.T) {
 	g.windowFocused = true
 	d := &guiDriver{t: t, g: g}
 	d.frame()
-	g.openConnect()
-	g.dlg.field.set("tester@" + srv.addr)
-	g.startConnect("tester@" + srv.addr)
+	g.connectTo("tester@" + srv.addr)
 	deadline := time.Now().Add(10 * time.Second)
 	for g.login == nil && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 		d.frame()
 	}
 	if g.login == nil {
-		t.Fatalf("no login pane: dialog %d, %q", g.dlg.kind, g.dlg.err)
+		t.Fatalf("no login pane: %#v", g.overlay)
 	}
 	if e := createdEntry(t, g.login.session.Name); !strings.Contains(e.Command, "BatchMode=no") || !strings.Contains(e.Command, "/ssh' ") {
 		t.Fatalf("the login pane runs %q", e.Command)
 	}
-	if g.dlg.kind != dlgNone || g.selected != g.login.session {
-		t.Fatalf("the login pane is not in front: dialog %d, selected %q", g.dlg.kind, g.selected)
+	if g.overlay != nil || g.selected != g.login.session {
+		t.Fatalf("the login pane is not in front: %T, selected %q", g.overlay, g.selected)
 	}
 	killAndWait(t, localClient, g.login.session.Name)
 
@@ -554,7 +552,7 @@ func TestGUIConnectLogsInInAPane(t *testing.T) {
 		d2.frame()
 	}
 	if g2.login == nil {
-		t.Fatalf("autoConnect: no login pane: dialog %d, %q, %q", g2.dlg.kind, g2.dlg.err, g2.message)
+		t.Fatalf("autoConnect: no login pane: %#v, %v", g2.overlay, g2.toasts)
 	}
 	defer killAndWait(t, localClient, g2.login.session.Name)
 	if g2.autoConnect != "" {
@@ -711,13 +709,13 @@ func TestGUIUpdateIsOffered(t *testing.T) {
 	g.upd.tag = "v9.9.9"
 
 	g.settings.NoUpdateCheck = false
-	vals := g.settingValues()
-	if !strings.HasPrefix(vals[settingVersion][0], "lam ") || vals[settingVersion][1] != "Update to v9.9.9" {
-		t.Fatalf("version row = %q", vals[settingVersion])
+	row := settingRows[len(settingRows)-1]
+	if !strings.HasPrefix(row.label, "lam ") || row.value(g) != "Update to v9.9.9" {
+		t.Fatalf("version row = %q %q", row.label, row.value(g))
 	}
 
 	g.openUpdate()
-	if g.dlg.kind != dlgUpdate {
+	if _, ok := g.overlay.(*updateDialog); !ok {
 		t.Fatal("the update dialog did not open")
 	}
 	title, ok, _, body := g.updateDialogText()
@@ -747,7 +745,7 @@ func TestGUIExitClosesThePaneQuietly(t *testing.T) {
 	d.frame()
 	d.frame()
 	if g.focusedPane().p == nil {
-		t.Fatalf("session not attached: %q", g.message)
+		t.Fatalf("session not attached: %v", g.toasts)
 	}
 	g.focusedPane().p.started = time.Now().Add(-paneRestartHold - time.Second) // an old pane, as one you have used a while
 	d.router.Queue(key.EditEvent{Text: "exit"})
@@ -755,8 +753,8 @@ func TestGUIExitClosesThePaneQuietly(t *testing.T) {
 	start := time.Now()
 	for time.Since(start) < 3*time.Second {
 		d.frame()
-		if g.message != "" {
-			t.Fatalf("after exit the window says %q", g.message)
+		if len(g.toasts) > 0 {
+			t.Fatalf("after exit the window says %q", g.toasts[0].text)
 		}
 		gone := true
 		for _, s := range g.allSessions() {
@@ -892,18 +890,19 @@ func TestPaletteRunsAnAction(t *testing.T) {
 	g := newTestApp(t, e)
 	d := &guiDriver{t: t, g: g}
 	g.openPalette()
+	pal := g.overlay.(*paletteDialog)
 	d.frame()
 	d.frame()
-	if len(g.paletteMatches()) < 8 {
-		t.Fatalf("palette offers %d items", len(g.paletteMatches()))
+	if n := len(pal.matches(g)); n < 8 {
+		t.Fatalf("palette offers %d items", n)
 	}
 	g.dialogText("shortcuts")
-	if got := g.paletteMatches(); len(got) == 0 || got[0].label != "Keyboard shortcuts" {
+	if got := pal.matches(g); len(got) == 0 || got[0].label != "Keyboard shortcuts" {
 		t.Fatalf("matches for shortcuts = %v", got)
 	}
 	g.dialogKey(d.gtx(), key.Event{Name: key.NameReturn, State: key.Press})
-	if g.dlg.kind != dlgHelp {
-		t.Fatalf("dialog = %v after Enter", g.dlg.kind)
+	if _, ok := g.overlay.(*helpDialog); !ok {
+		t.Fatalf("%T after Enter", g.overlay)
 	}
 }
 
@@ -914,7 +913,7 @@ func TestPaletteGoesToASession(t *testing.T) {
 	g.openPalette()
 	d.frame()
 	g.dialogText("opencode")
-	m := g.paletteMatches()
+	m := g.overlay.(*paletteDialog).matches(g)
 	if len(m) == 0 || m[0].label != "opencode-notes" {
 		t.Fatalf("matches = %v", m)
 	}
@@ -1124,14 +1123,14 @@ func TestGUINewSessionFollowsTheSelectedMachine(t *testing.T) {
 	}
 	g.selectSession(g.sessions[0].ref()) // a session of this machine
 	g.openNewSession()
-	if g.dlg.kind != dlgNewSession || g.dlg.wizard.host != "" {
-		t.Fatalf("the dialog is for host %q, want this machine", g.dlg.wizard.host)
+	if d, ok := g.overlay.(*newSessionDialog); !ok || d.host != "" {
+		t.Fatalf("the dialog is %#v, want one for this machine", g.overlay)
 	}
 	g.closeDialog()
 	g.selectSession(sessionRef{Host: "build-box", Name: "claude"})
 	g.openNewSession()
-	if g.dlg.wizard.host != "build-box" {
-		t.Fatalf("the dialog is for host %q, want build-box", g.dlg.wizard.host)
+	if d := g.overlay.(*newSessionDialog); d.host != "build-box" {
+		t.Fatalf("the dialog is for host %q, want build-box", d.host)
 	}
 }
 
@@ -1140,16 +1139,17 @@ func TestGUINewSessionFollowsTheSelectedMachine(t *testing.T) {
 func TestGUISettingsScrollOnAShortWindow(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
-	g.dlg = dialog{kind: dlgSettings}
+	sd := &settingsDialog{}
+	g.overlay = sd
 	renderGUI(t, g, 900, 330, 1)
-	if g.dlg.scroll != 0 {
-		t.Fatalf("scrolled before anything moved: %d", g.dlg.scroll)
+	if sd.scroll != 0 {
+		t.Fatalf("scrolled before anything moved: %d", sd.scroll)
 	}
-	g.dlg.row, g.dlg.reveal = guiSettingsRows-1, true
+	sd.row, sd.reveal = len(settingRows)-1, true
 	for range 3 {
 		renderGUI(t, g, 900, 330, 1)
 	}
-	if g.dlg.scroll == 0 {
+	if sd.scroll == 0 {
 		t.Fatal("the last row was not scrolled into view")
 	}
 }
@@ -1180,13 +1180,20 @@ func TestGUIToastsStackAndAct(t *testing.T) {
 	ran := false
 	g.say("first")
 	g.say("first") // the same message is not stacked twice
-	g.sayAction("Retry", func() { ran = true }, "second")
+	g.sayAction(&toastAction{"Retry", func() { ran = true }}, "second")
 	if len(g.toasts) != 2 {
 		t.Fatalf("toasts = %d", len(g.toasts))
 	}
 	d.frame()
 	d.frame()
-	g.hits["toast-act-1"] = true
+	// The newest message is the lowest; its button is at its right end.
+	p := f32.Pt(550, 665)
+	for ; p.X < 1100 && !g.clickable("toast-act-1").Hovered(); p.X += 4 {
+		d.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: p})
+		d.frame()
+	}
+	d.router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: p},
+		pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: p})
 	d.frame()
 	if !ran || len(g.toasts) != 1 {
 		t.Fatalf("action ran %v, toasts left %d", ran, len(g.toasts))

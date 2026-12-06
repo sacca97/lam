@@ -66,7 +66,7 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 	moveArea(gtx, image.Rect(0, 0, size.X, top))
 	b := gtx.Dp(30)
 	tr := image.Rect(size.X-pad/2-b, top/2-b/2, size.X-pad/2, top/2-b/2+b)
-	if g.ghostButton(gtx, "side-toggle", tr, "Hide sidebar  "+g.sideToggleKey(), false, icon(icSidebar)) {
+	if g.iconButton(gtx, "side-toggle", tr, "Hide sidebar  "+keySidebar.String(), false, icon(icSidebar)) {
 		g.setHideSide(true)
 		gtx.Execute(op.InvalidateCmd{})
 	}
@@ -124,14 +124,14 @@ func (g *guiApp) layoutSideFooter(gtx layout.Context, r image.Rectangle, pad int
 	cy := (r.Min.Y + r.Max.Y) / 2
 	b := gtx.Dp(30)
 	gr := image.Rect(r.Max.X-pad/2-b, cy-b/2, r.Max.X-pad/2, cy-b/2+b)
-	if g.ghostButton(gtx, "settings", gr, "Settings  "+map[bool]string{true: "⌘,", false: "Ctrl+Shift+,"}[guiMac], false, icon(icSettings)) {
-		g.dlg = dialog{kind: dlgSettings}
+	if g.iconButton(gtx, "settings", gr, "Settings  "+keySettings.String(), false, icon(icSettings)) {
+		g.openSettings()
 	}
 	right := gr.Min.X - gtx.Dp(6)
 	// A newer release: a quiet button before the wheel.
 	if tag, ok := g.upd.available(); ok {
-		w := g.buttonStyled(gtx, "update-chip", "↑ "+tag, image.Pt(right, cy), true, false, false)
-		if g.clicked(gtx, "update-chip") {
+		w, hit := g.button(gtx, "update-chip", "↑ "+tag, image.Pt(right, cy), true, btnSecondary)
+		if hit {
 			g.openUpdate()
 		}
 		right -= w + gtx.Dp(6)
@@ -156,7 +156,7 @@ func (g *guiApp) layoutSideFooter(gtx layout.Context, r image.Rectangle, pad int
 		pointer.CursorPointer.Add(gtx.Ops)
 	})
 	if c.Hovered() {
-		g.tooltip(gtx, mr, "Machines: connect, switch or disconnect  "+map[bool]string{true: "⌘O", false: "Ctrl+Shift+O"}[guiMac])
+		g.tooltip(gtx, mr, "Machines: connect, switch or disconnect  "+keyConnect.String())
 	}
 	func() {
 		defer clip.Rect(mr).Push(gtx.Ops).Pop()
@@ -190,21 +190,9 @@ func (g *guiApp) layoutRunBar(gtx layout.Context, r image.Rectangle) {
 	cy := (r.Min.Y + r.Max.Y) / 2
 	is := iconSizeSmall(gtx)
 	drawIcon(gtx, icSearch, image.Pt(r.Min.X+gtx.Dp(14), cy), is, g.th.TextDim)
-	keys := "Ctrl+Shift+K"
-	if guiMac {
-		keys = "⌘K"
-	}
-	kw := g.drawTextRightMid(gtx, image.Pt(r.Max.X-gtx.Dp(10), cy), g.th.TinySize, g.th.TextDim, keys)
+	kw := g.drawTextRightMid(gtx, image.Pt(r.Max.X-gtx.Dp(10), cy), g.th.TinySize, g.th.TextDim, keyPalette.String())
 	x := r.Min.X + gtx.Dp(28)
 	g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Normal, g.th.Text, "Search or run", r.Max.X-gtx.Dp(16)-kw-x)
-}
-
-// sideToggleKey is the shortcut that shows or hides the sidebar, for tooltips.
-func (g *guiApp) sideToggleKey() string {
-	if guiMac {
-		return "⌘B"
-	}
-	return "Ctrl+Shift+B"
 }
 
 func (g *guiApp) layoutEmptyList(gtx layout.Context, listErr string, pad int) {
@@ -224,8 +212,7 @@ func (g *guiApp) layoutEmptyList(gtx layout.Context, listErr string, pad int) {
 	// With nothing to show, the two things to do are buttons, not a hint.
 	x, y := pad+gtx.Dp(6), gtx.Dp(92)
 	if listErr == "" {
-		g.buttonStyled(gtx, "empty-new", "New session", image.Pt(x, y), false, false, true)
-		if g.clicked(gtx, "empty-new") {
+		if _, hit := g.button(gtx, "empty-new", "New session", image.Pt(x, y), false, btnPrimary); hit {
 			g.openNewSession()
 		}
 		y += gtx.Dp(40)
@@ -234,8 +221,7 @@ func (g *guiApp) layoutEmptyList(gtx layout.Context, listErr string, pad int) {
 	if g.link.Load() != nil {
 		label = "Change host"
 	}
-	g.buttonStyled(gtx, "empty-connect", label, image.Pt(x, y), false, false, false)
-	if g.clicked(gtx, "empty-connect") {
+	if _, hit := g.button(gtx, "empty-connect", label, image.Pt(x, y), false, btnSecondary); hit {
 		g.openConnect()
 	}
 }
@@ -269,50 +255,10 @@ func (g *guiApp) layoutSearch(gtx layout.Context, r image.Rectangle) {
 	}
 	if g.filter != "" {
 		cr := image.Rect(r.Dx()-gtx.Dp(28), gtx.Dp(3), r.Dx()-gtx.Dp(3), h-gtx.Dp(3))
-		if g.ghostButton(gtx, "filter-clear", cr, "", false, iconSmall(icX)) {
+		if g.iconButton(gtx, "filter-clear", cr, "", false, iconSmall(icX)) {
 			g.filter = ""
 		}
 	}
-}
-
-// ghostButton draws a square icon button, transparent until hovered (or
-// outlined when bordered), with a tooltip, and reports whether it was clicked.
-func (g *guiApp) ghostButton(gtx layout.Context, id string, r image.Rectangle, tip string, bordered bool, icon func(layout.Context, image.Point, color.NRGBA)) bool {
-	return g.ghostButtonTinted(gtx, id, r, tip, bordered, color.NRGBA{}, icon)
-}
-
-// ghostButtonTinted is ghostButton with a hover color (the close button's red).
-func (g *guiApp) ghostButtonTinted(gtx layout.Context, id string, r image.Rectangle, tip string, bordered bool, hoverBg color.NRGBA, icon func(layout.Context, image.Point, color.NRGBA)) bool {
-	c := g.clickable(id)
-	clicked := c.Clicked(gtx)
-	hovered := c.Hovered()
-	fg := g.th.TextDim
-	clickArea(gtx, c, r, func(gtx layout.Context) {
-		rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(g.th.ItemRadius))
-		switch {
-		case hovered && hoverBg.A > 0:
-			paint.FillShape(gtx.Ops, hoverBg, rr.Op(gtx.Ops))
-		case hovered:
-			paint.FillShape(gtx.Ops, g.th.Selected, rr.Op(gtx.Ops))
-		case bordered:
-			paint.FillShape(gtx.Ops, g.th.Surface, rr.Op(gtx.Ops))
-		}
-		if bordered {
-			paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
-		}
-		pointer.CursorPointer.Add(gtx.Ops)
-	})
-	if hovered {
-		fg = g.th.Text
-		if hoverBg == g.th.Danger {
-			fg = g.th.AccentText
-		}
-		if tip != "" {
-			g.tooltip(gtx, r, tip)
-		}
-	}
-	icon(gtx, image.Pt((r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2), fg)
-	return clicked
 }
 
 // tooltip shows a label under r (above it at the bottom edge), drawn over
@@ -394,7 +340,8 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int) layout.Dimensi
 	}
 	selected := s.ref() == g.selected
 	hovered := click.Hovered()
-	menuOpen := g.menu != nil && g.menu.s.ref() == s.ref()
+	m, ok := g.overlay.(*menu)
+	menuOpen := ok && m.row == s.ref()
 	inner := image.Rect(pad/2, gtx.Dp(1), w-pad/2, h-gtx.Dp(1))
 	dims := click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		rr := clip.UniformRRect(inner, gtx.Dp(g.th.ItemRadius))
@@ -452,6 +399,29 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int) layout.Dimensi
 	return dims
 }
 
+// openRowMenu selects a session and opens its menu where the pointer is.
+func (g *guiApp) openRowMenu(s sessionInfo) {
+	g.mu.Lock()
+	front := g.selected // the session in front, which "Split … with" keeps there
+	g.mu.Unlock()
+	g.selectSession(s.ref())
+	ref := s.ref()
+	var items []menuItem
+	if front.Name != "" && front != ref {
+		items = append(items,
+			menuItem{"Split right with " + front.Name, icSplitRight, false, func() { g.selectSession(front); g.placeBeside(ref, splitRight) }},
+			menuItem{"Split down with " + front.Name, icSplitDown, false, func() { g.selectSession(front); g.placeBeside(ref, splitDown) }})
+	}
+	if g.layouts.of(ref) != nil {
+		items = append(items, menuItem{"Take out of the split", icTakeOut, false, func() { g.dropFromLayouts(ref) }})
+	}
+	items = append(items,
+		menuItem{"Rename…", icPencil, false, func() { g.openRename(s) }},
+		menuItem{"New session here…", icFolderPlus, false, func() { g.openNewSessionIn(s.CWD, s.Host) }},
+		menuItem{"Stop…", icStop, true, func() { g.openStop(s) }})
+	g.openMenu(&menu{items: items, w: 250, row: ref})
+}
+
 // sessionColor is a session's square: a colour of the theme's palette, the
 // same for the session as long as it has its name.
 func (g *guiApp) sessionColor(s sessionInfo) color.NRGBA {
@@ -506,8 +476,8 @@ func (g *guiApp) layoutSpacesRow(gtx layout.Context, r guiRow, pad int) layout.D
 	g.drawTextMid(gtx, image.Pt(pad/2+gtx.Dp(8), cy), g.th.SmallSize, font.Normal, g.th.TextFaint, r.label, w)
 	b := gtx.Dp(26)
 	br := image.Rect(w-pad/2-b, cy-b/2, w-pad/2, cy-b/2+b)
-	if g.ghostButton(gtx, "new", br, "New session  "+map[bool]string{true: "⌘N", false: "Ctrl+Shift+N"}[guiMac], false, icon(icPlus)) {
-		g.openNewSessionOn(g.tabHost())
+	if g.iconButton(gtx, "new", br, "New session  "+keyNew.String(), false, icon(icPlus)) {
+		g.openNewSession()
 	}
 	return layout.Dimensions{Size: image.Pt(w, h)}
 }
@@ -603,9 +573,9 @@ func (g *guiApp) layoutMachineRow(gtx layout.Context, r guiRow, pad int) layout.
 	if !r.connected {
 		tip = "Connect to " + r.label
 	}
-	if g.ghostButton(gtx, "machine-new-"+r.host, br, tip, false, iconSmall(icPlus)) {
+	if g.iconButton(gtx, "machine-new-"+r.host, br, tip, false, iconSmall(icPlus)) {
 		if r.connected {
-			g.openNewSessionOn(r.host)
+			g.openNewSessionIn("", r.host)
 		} else {
 			g.connectTo(r.host)
 		}
@@ -642,19 +612,15 @@ func (g *guiApp) machineMenu(gtx layout.Context, r guiRow, size image.Point) {
 			host := r.host
 			var items []menuItem
 			if r.connected {
-				items = append(items, menuItem{"Disconnect", icX, true, func() {
-					g.connID++
-					g.switchLink(nil)
-				}})
+				items = append(items, menuItem{"Disconnect", icX, true, func() { g.switchLink(nil) }})
 			}
 			items = append(items, menuItem{"Forget", icStop, true, func() {
 				if r.connected {
-					g.connID++
 					g.switchLink(nil)
 				}
 				g.forgetHost(host)
 			}})
-			g.openMenu(items)
+			g.openMenu(&menu{items: items, w: 180})
 		}
 	}
 	pt := pointer.PassOp{}.Push(gtx.Ops)
@@ -672,17 +638,6 @@ func (g *guiApp) machineTag(host string) *bool {
 		g.hostTags[host] = t
 	}
 	return t
-}
-
-// connectTo connects to a host connected to before, as the connect dialog
-// would.
-func (g *guiApp) connectTo(host string) {
-	if g.dlg.kind != dlgNone {
-		return
-	}
-	g.openConnect()
-	g.dlg.field.set(host)
-	g.startConnect(host)
 }
 
 // layoutAddMachine is the last row: connecting to another machine.

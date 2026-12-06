@@ -26,37 +26,35 @@ func (g *guiApp) layoutEmptyMain(gtx layout.Context, r image.Rectangle) {
 	centre(font.SemiBold, "No sessions yet", false, gtx.Dp(30))
 	centre(font.Normal, "Start a shell and run an agent in it, or connect to another machine.", true, gtx.Dp(44))
 
-	type starter struct{ id, label string }
-	starters := []starter{{"main-new", "New session"}, {"main-connect", "Connect to a host"}}
+	starters := []struct {
+		id, label string
+		kind      buttonKind
+		run       func()
+	}{{"main-new", "New session", btnPrimary, g.openNewSession}, {"main-connect", "Connect to a host", btnSecondary, g.openConnect}}
 	total, gap := 0, gtx.Dp(10)
-	widths := make([]int, len(starters))
-	for i, s := range starters {
+	for _, s := range starters {
 		_, w, _ := g.shape(gtx, g.th.SmallSize, font.Medium, s.label, 1<<20)
-		widths[i] = w + gtx.Dp(28)
-		total += widths[i] + gap
+		total += w + gtx.Dp(28) + gap
 	}
 	x := cx - (total-gap)/2
-	for i, s := range starters {
-		g.buttonStyled(gtx, s.id, s.label, image.Pt(x, y+gtx.Dp(16)), false, false, i == 0)
-		x += widths[i] + gap
+	var run func()
+	for _, s := range starters {
+		w, hit := g.button(gtx, s.id, s.label, image.Pt(x, y+gtx.Dp(16)), false, s.kind)
+		x += w + gap
+		if hit {
+			run = s.run
+		}
 	}
 	y += gtx.Dp(64)
-	if g.clicked(gtx, "main-new") {
-		g.openNewSession()
-	}
-	if g.clicked(gtx, "main-connect") {
-		g.openConnect()
+	if run != nil {
+		run()
 	}
 
-	mod := "Ctrl+Shift+"
-	if guiMac {
-		mod = "⌘"
-	}
 	hints := [][2]string{
-		{mod + "N", "New session"},
-		{mod + "K", "Command palette"},
-		{mod + "O", "Connect to a host"},
-		{"F1", "All shortcuts"},
+		{keyNew.String(), "New session"},
+		{keyPalette.String(), "Command palette"},
+		{keyConnect.String(), "Connect to a host"},
+		{keyHelp.String(), "All shortcuts"},
 	}
 	keysW, descW, colGap := gtx.Dp(130), gtx.Dp(160), gtx.Dp(12)
 	if guiMac {

@@ -202,9 +202,9 @@ func restoreDialogBody(entries []manifestEntry) []string {
 func quitAllBody(sessions []sessionInfo, remote bool) []string {
 	where := ""
 	if remote {
-		where = " on the remote host"
+		where = " here and on the remote host"
 	}
-	body := []string{fmt.Sprintf("Stop %d session(s)%s and quit?", len(sessions), where)}
+	body := []string{fmt.Sprintf("Stop %d session(s)%s and close lam?", len(sessions), where)}
 	for i, s := range sessions {
 		if i == 4 && len(sessions) > 5 {
 			body = append(body, fmt.Sprintf("… and %d more", len(sessions)-4))

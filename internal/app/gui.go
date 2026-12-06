@@ -88,12 +88,9 @@ type guiApp struct {
 	nsView        uintptr                  // the macOS window's view, to style its title bar
 	statusSince   map[sessionRef]time.Time // when each session's status last changed
 	lastStatus    map[sessionRef]string
-	connRes       *connectResult // a finished connection attempt
-	login         *sshLogin      // a pane where ssh asks to log in
-	loginTried    string         // the host just logged in to: if ssh still asks, say so
 
 	// Everything below belongs to the UI goroutine.
-	connID      int          // the connection attempt that counts
+	login       *sshLogin    // a pane where ssh asks to log in
 	gen         atomic.Int64 // counts backend switches
 	selected    sessionRef
 	filter      string
@@ -118,8 +115,7 @@ type guiApp struct {
 	attaching  map[sessionRef]bool // remote panes whose attach is under way
 	emptyTried bool                // a shell was started for an empty machine
 
-	dlg     dialog
-	message string
+	overlay overlay // the menu or dialog open, nil when none
 
 	rowClicks  map[sessionRef]*widget.Clickable
 	rowTags    map[sessionRef]*bool
@@ -127,7 +123,6 @@ type guiApp struct {
 	keyFilters []event.Filter
 	headers    map[string]*widget.Clickable
 	buttons    map[string]*widget.Clickable
-	hits       map[string]bool // buttons clicked, read before they are laid out
 	list       layout.List
 	pruned     struct {
 		ver   uint64
@@ -147,8 +142,6 @@ type guiApp struct {
 	sideTag   bool       // sidebar edge drag
 	dragging  int        // 0 none, 1 sidebar edge
 	lastEdge  time.Time
-	menu      *rowMenu
-	ctxMenu   *contextMenu
 	pressTag  bool
 	lastPress image.Point // window position of the last pointer press
 	finishes  *finishWatcher
@@ -225,7 +218,6 @@ func newGUIState() *guiApp {
 		hostTags:    map[string]*bool{},
 		headers:     map[string]*widget.Clickable{},
 		buttons:     map[string]*widget.Clickable{},
-		hits:        map[string]bool{},
 		statusSince: map[sessionRef]time.Time{},
 		lastStatus:  map[sessionRef]string{},
 	}
@@ -264,7 +256,7 @@ func newGUIApp() *guiApp {
 	g.selected = sessionRef{Name: lastSelectedSession()}
 	g.applySessions(listSessionsWithError())
 	if entries, err := localClient.Restorable(); err == nil && len(entries) > 0 {
-		g.dlg = dialog{kind: dlgRestore, restore: entries, restoreOn: localClient}
+		g.openRestore(entries, localClient)
 	}
 	return g
 }
@@ -553,7 +545,7 @@ func (g *guiApp) updateTitle() {
 }
 
 func (g *guiApp) say(format string, args ...any) {
-	g.sayAction("", nil, format, args...)
+	g.sayAction(nil, format, args...)
 }
 
 // toast is a message over the window: it goes by itself, or when clicked, and
@@ -561,17 +553,20 @@ func (g *guiApp) say(format string, args ...any) {
 type toast struct {
 	text   string
 	until  time.Time
-	action string
-	run    func()
+	action *toastAction
+}
+
+type toastAction struct {
+	label string
+	run   func()
 }
 
 const maxToasts = 4
 
-// sayAction shows a message with a button that runs act (none when label is empty).
-func (g *guiApp) sayAction(label string, act func(), format string, args ...any) {
+// sayAction shows a message with a button that runs act, when there is one.
+func (g *guiApp) sayAction(act *toastAction, format string, args ...any) {
 	text := fmt.Sprintf(format, args...)
-	g.message = text
-	t := toast{text: text, until: time.Now().Add(6 * time.Second), action: label, run: act}
+	t := toast{text: text, until: time.Now().Add(6 * time.Second), action: act}
 	for i := range g.toasts {
 		if g.toasts[i].text == text { // the same thing again: keep one, refreshed
 			g.toasts[i] = t
@@ -729,14 +724,11 @@ func (g *guiApp) runUITasks() {
 func (g *guiApp) layout(gtx layout.Context) layout.Dimensions {
 	g.runUITasks()
 	g.flushProgramCopies(gtx)
-	g.pollConnect()
 	g.watchSSHLogin()
-	if g.autoConnect != "" && g.dlg.kind == dlgNone {
+	if g.autoConnect != "" && g.overlay == nil {
 		host := g.autoConnect
 		g.autoConnect = ""
-		g.openConnect()
-		g.dlg.field.set(host)
-		g.startConnect(host)
+		g.connectTo(host)
 	}
 	g.pruneGone()
 	g.updateTitle()
@@ -762,11 +754,8 @@ func (g *guiApp) layout(gtx layout.Context) layout.Dimensions {
 		}
 		if pe, ok := ev.(pointer.Event); ok {
 			g.lastPress = image.Pt(int(pe.Position.X), int(pe.Position.Y))
-			if g.menu != nil && !g.lastPress.In(g.menu.rect.Add(g.menu.at)) {
-				g.menu = nil // a press outside the menu closes it
-			}
-			if g.ctxMenu != nil && !g.lastPress.In(g.ctxMenu.rect.Add(g.ctxMenu.at)) {
-				g.ctxMenu = nil
+			if m, ok := g.overlay.(*menu); ok && !g.lastPress.In(m.rect.Add(m.at)) {
+				g.overlay = nil // a press outside the menu closes it
 			}
 		}
 	}
@@ -793,27 +782,20 @@ func (g *guiApp) layout(gtx layout.Context) layout.Dimensions {
 		mg.Constraints = layout.Exact(image.Pt(size.X-x, size.Y))
 		g.layoutMain(mg)
 	}()
-	if g.dlg.kind != dlgNone {
-		g.menu = nil // a dialog opened over it: nothing is to be picked from the menu
-		g.ctxMenu = nil
-	}
-	if g.menu != nil {
-		g.layoutMenu(gtx)
-	}
-	if g.ctxMenu != nil {
-		g.layoutContextMenu(gtx)
+	if m, ok := g.overlay.(*menu); ok {
+		g.layoutMenu(gtx, m)
 	}
 	g.layoutToasts(gtx, size)
-	if g.dlg.kind != dlgNone {
+	if d := g.dlg(); d != nil {
 		// A dialog fades in rather than cutting in.
-		now := time.Now()
-		if g.dlg.opened.IsZero() {
-			g.dlg.opened = now
+		f, now := d.frame(), time.Now()
+		if f.opened.IsZero() {
+			f.opened = now
 		}
 		const fade = 110 * time.Millisecond
-		t := min(float32(now.Sub(g.dlg.opened))/float32(fade), 1)
+		t := min(float32(now.Sub(f.opened))/float32(fade), 1)
 		stack := paint.PushOpacity(gtx.Ops, 0.15+0.85*t)
-		g.layoutDialog(gtx)
+		d.layout(g, gtx)
 		stack.Pop()
 		if t < 1 {
 			gtx.Execute(op.InvalidateCmd{})
@@ -939,7 +921,7 @@ func (g *guiApp) drawView(gtx layout.Context, v *termView, r image.Rectangle, fo
 	g.mu.Lock()
 	windowFocused := g.windowFocused
 	g.mu.Unlock()
-	v.Layout(vg, focused && windowFocused && g.dlg.kind == dlgNone)
+	v.Layout(vg, focused && windowFocused && g.dlg() == nil)
 }
 
 // layoutToasts stacks the messages up from the bottom centre of the window.
@@ -958,8 +940,8 @@ func (g *guiApp) layoutToasts(gtx layout.Context, size image.Point) {
 		next = minTime(next, t.until)
 		gl, w, _ := g.shape(gtx, g.th.SmallSize, font.Normal, t.text, size.X*2/3)
 		aw := 0
-		if t.action != "" {
-			_, aw, _ = g.shape(gtx, g.th.SmallSize, font.Medium, t.action, 1<<20)
+		if t.action != nil {
+			_, aw, _ = g.shape(gtx, g.th.SmallSize, font.Medium, t.action.label, 1<<20)
 			aw += gtx.Dp(32)
 		}
 		r := image.Rect(size.X/2-(w+aw)/2-padX, y-h, size.X/2+(w+aw)/2+padX, y)
@@ -983,10 +965,8 @@ func (g *guiApp) layoutToasts(gtx layout.Context, size image.Point) {
 			asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
 			g.paintGlyphs(gtx, gl, image.Pt(r.Min.X+padX, r.Min.Y+h/2+(asc-desc)/2), g.th.Text)
 		}
-		if t.action != "" {
-			bid := "toast-act-" + fmt.Sprint(i)
-			g.toastActionButton(gtx, bid, t.action, image.Pt(r.Max.X-gtx.Dp(6), r.Min.Y+h/2))
-			if g.clicked(gtx, bid) {
+		if t.action != nil {
+			if _, hit := g.button(gtx, fmt.Sprint("toast-act-", i), t.action.label, image.Pt(r.Max.X-gtx.Dp(6), r.Min.Y+h/2), true, btnToast); hit {
 				act = i
 			}
 		}
@@ -994,11 +974,9 @@ func (g *guiApp) layoutToasts(gtx layout.Context, size image.Point) {
 	gtx.Execute(op.InvalidateCmd{At: next})
 	switch {
 	case act >= 0:
-		run := g.toasts[act].run
+		run := g.toasts[act].action.run
 		g.toasts = slices.Delete(g.toasts, act, act+1)
-		if run != nil {
-			run()
-		}
+		run()
 	case dismiss >= 0:
 		g.toasts = slices.Delete(g.toasts, dismiss, dismiss+1)
 	}
@@ -1032,7 +1010,7 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 			x0 = gtx.Dp(macButtonsW)
 		}
 		r := image.Rect(x0, cy-b/2, x0+b, cy+b/2)
-		if g.ghostButton(gtx, "side-show", r, "Show sidebar  "+g.sideToggleKey(), false, icon(icSidebar)) {
+		if g.iconButton(gtx, "side-show", r, "Show sidebar  "+keySidebar.String(), false, icon(icSidebar)) {
 			g.setHideSide(false)
 			gtx.Execute(op.InvalidateCmd{})
 		}
@@ -1041,24 +1019,24 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 
 	x := width - gtx.Dp(8)
 	b := gtx.Dp(30)
-	btn := func(id, tip string, hover color.NRGBA, icon func(layout.Context, image.Point, color.NRGBA)) bool {
+	btn := func(id, tip string, danger bool, icon func(layout.Context, image.Point, color.NRGBA)) bool {
 		r := image.Rect(x-b, cy-b/2, x, cy-b/2+b)
 		x -= b + gtx.Dp(2)
-		return g.ghostButtonTinted(gtx, id, r, tip, false, hover, icon)
+		return g.iconButton(gtx, id, r, tip, danger, icon)
 	}
 	if guiOwnTitleBar {
-		if btn("win-close", "", g.th.Danger, iconSmall(icX)) {
+		if btn("win-close", "", true, iconSmall(icX)) {
 			g.win.Perform(system.ActionClose)
 		}
 		maximized := g.maximized
-		if btn("win-max", "", color.NRGBA{}, iconSmall(map[bool]iconID{false: icMaximize, true: icRestore}[maximized])) {
+		if btn("win-max", "", false, iconSmall(map[bool]iconID{false: icMaximize, true: icRestore}[maximized])) {
 			if maximized {
 				g.win.Perform(system.ActionUnmaximize)
 			} else {
 				g.win.Perform(system.ActionMaximize)
 			}
 		}
-		if btn("win-min", "", color.NRGBA{}, iconSmall(icMinimize)) {
+		if btn("win-min", "", false, iconSmall(icMinimize)) {
 			g.win.Perform(system.ActionMinimize)
 		}
 		x -= gtx.Dp(6)
@@ -1066,127 +1044,30 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 		x -= gtx.Dp(8)
 	}
 
-	mod := "Ctrl+Shift+"
-	if guiMac {
-		mod = "⌘"
-	}
 	s, ok := g.selectedInfo()
 	if !ok {
 		return
 	}
-	if btn("stop", "Close pane  "+mod+"W", color.NRGBA{}, icon(icClosePane)) {
+	if btn("stop", "Close pane  "+keyStop.String(), false, icon(icClosePane)) {
 		g.closePane(s)
 	}
 	if root := g.currentLayout(); root != nil && !root.leaf() {
-		if btn("zoom", "Zoom  "+mod+"Z", color.NRGBA{}, icon(map[bool]iconID{false: icZoomIn, true: icZoomOut}[g.zoomed])) {
+		if btn("zoom", "Zoom  "+keyZoom.String(), false, icon(map[bool]iconID{false: icZoomIn, true: icZoomOut}[g.zoomed])) {
 			g.zoomed = !g.zoomed
 		}
 	}
-	if btn("rename", "Rename  "+mod+"R", color.NRGBA{}, icon(icPencil)) {
+	if btn("rename", "Rename  "+keyRename.String(), false, icon(icPencil)) {
 		g.openRename(s)
 	}
-	splitDownKey := mod + "T"
-	if guiMac {
-		splitDownKey = "⌘⇧D"
-	}
-	if btn("split-down", "Split down  "+splitDownKey, color.NRGBA{}, icon(icSplitDown)) {
+	if btn("split-down", "Split down  "+keySplitDown.String(), false, icon(icSplitDown)) {
 		g.splitPane(splitDown)
 	}
-	if btn("split-right", "Split right  "+mod+"D", color.NRGBA{}, icon(icSplitRight)) {
+	if btn("split-right", "Split right  "+keySplitRight.String(), false, icon(icSplitRight)) {
 		g.splitPane(splitRight)
 	}
 
 	// The session's name, as herdr names its tab; its state is in the sidebar.
 	g.drawTextMid(gtx, image.Pt(pad, cy), g.th.UISize, font.SemiBold, g.th.Text, displayName(s), x-pad-gtx.Dp(20))
-}
-
-// button draws a pill button with its right (alignRight) or left edge at
-// pt.X, centred on pt.Y, and returns its width.
-func (g *guiApp) button(gtx layout.Context, id, label string, pt image.Point, alignRight, danger bool) int {
-	return g.buttonStyled(gtx, id, label, pt, alignRight, danger, false)
-}
-
-func (g *guiApp) buttonStyled(gtx layout.Context, id, label string, pt image.Point, alignRight, danger, primary bool) int {
-	gl, tw, _ := g.shape(gtx, g.th.SmallSize, font.Medium, label, 1<<20)
-	padX, h := gtx.Dp(14), gtx.Dp(32)
-	w := tw + 2*padX
-	x0 := pt.X
-	if alignRight {
-		x0 = pt.X - w
-	}
-	r := image.Rect(x0, pt.Y-h/2, x0+w, pt.Y-h/2+h)
-	c := g.clickable(id)
-	// Layout consumes the click events, so they are read first.
-	if c.Clicked(gtx) {
-		g.hits[id] = true
-	}
-	// Primary buttons are filled (red when they destroy something);
-	// secondary ones are outlined.
-	hov := c.Hovered()
-	bg, fg, border := color.NRGBA{}, g.th.TextDim, g.th.Border
-	switch {
-	case primary && danger:
-		bg, fg, border = g.th.Danger, g.th.AccentText, color.NRGBA{}
-		if hov {
-			bg = mix(g.th.Danger, g.th.AccentText, 0.15)
-		}
-	case primary:
-		bg, fg, border = g.th.Accent, g.th.AccentText, color.NRGBA{}
-		if hov {
-			bg = mix(g.th.Accent, g.th.Text, 0.2)
-		}
-	case danger:
-		fg, border = g.th.Danger, g.th.Danger
-		if hov {
-			bg, fg = g.th.Danger, g.th.AccentText
-		}
-	case hov:
-		bg, fg = g.th.Hover, g.th.Text
-	}
-	clickArea(gtx, c, r, func(gtx layout.Context) {
-		rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(g.th.ItemRadius))
-		if bg.A > 0 {
-			paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
-		}
-		if border.A > 0 {
-			paint.FillShape(gtx.Ops, border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
-		}
-		pointer.CursorPointer.Add(gtx.Ops)
-	})
-	if len(gl) > 0 {
-		asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
-		g.paintGlyphs(gtx, gl, image.Pt(r.Min.X+padX, pt.Y+(asc-desc)/2), fg)
-	}
-	return w
-}
-
-// toastActionButton draws a compact 24dp pill button inside a 34dp pill toast.
-func (g *guiApp) toastActionButton(gtx layout.Context, id, label string, pt image.Point) int {
-	gl, tw, _ := g.shape(gtx, g.th.SmallSize, font.Medium, label, 1<<20)
-	padX, h := gtx.Dp(10), gtx.Dp(24)
-	w := tw + 2*padX
-	r := image.Rect(pt.X-w, pt.Y-h/2, pt.X, pt.Y-h/2+h)
-	c := g.clickable(id)
-	if c.Clicked(gtx) {
-		g.hits[id] = true
-	}
-	bg, fg := color.NRGBA{}, g.th.TextDim
-	if c.Hovered() {
-		bg, fg = g.th.Hover, g.th.Text
-	}
-	clickArea(gtx, c, r, func(gtx layout.Context) {
-		rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, h/2)
-		if bg.A > 0 {
-			paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
-		}
-		paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
-		pointer.CursorPointer.Add(gtx.Ops)
-	})
-	if len(gl) > 0 {
-		asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
-		g.paintGlyphs(gtx, gl, image.Pt(r.Min.X+padX, pt.Y+(asc-desc)/2), fg)
-	}
-	return w
 }
 
 func (g *guiApp) clickable(id string) *widget.Clickable {
@@ -1199,13 +1080,6 @@ func (g *guiApp) clickable(id string) *widget.Clickable {
 		g.buttons[id] = c
 	}
 	return c
-}
-
-// clicked reports whether the button drawn as id was clicked.
-func (g *guiApp) clicked(gtx layout.Context, id string) bool {
-	hit := g.hits[id]
-	delete(g.hits, id)
-	return hit
 }
 
 // handleKeys routes the keyboard: an open dialog or the filter field first,
@@ -1239,7 +1113,7 @@ func (g *guiApp) handleKeys(gtx layout.Context) {
 			r.Close()
 			text := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(string(data))
 			switch {
-			case g.dlg.kind != dlgNone:
+			case g.dlg() != nil:
 				g.dialogText(text)
 			case g.focus == focusFilter:
 				g.filterInsert(text)
@@ -1252,16 +1126,14 @@ func (g *guiApp) handleKeys(gtx layout.Context) {
 			}
 			ctrlAltSuper := ev.Modifiers&keyMods() != 0
 			pasteKey := ev.Name == "V" && ev.Modifiers&(key.ModCtrl|key.ModCommand) != 0
-			dialogBefore := g.dlg.kind
+			inDialog := g.dlg() != nil
 			switch {
-			case pasteKey && (g.dlg.kind != dlgNone || g.focus == focusFilter):
+			case pasteKey && (inDialog || g.focus == focusFilter):
 				gtx.Execute(clipboard.ReadCmd{Tag: tag})
-			case g.dlg.kind != dlgNone:
+			case inDialog:
 				g.dialogKey(gtx, ev)
-			case g.menu != nil && ev.Name == key.NameEscape:
-				g.menu = nil
-			case g.ctxMenu != nil && ev.Name == key.NameEscape:
-				g.ctxMenu = nil
+			case g.overlay != nil && ev.Name == key.NameEscape:
+				g.overlay = nil // the menu
 			case g.shortcut(gtx, ev):
 			case g.focus == focusFilter:
 				g.filterKey(ev)
@@ -1275,7 +1147,7 @@ func (g *guiApp) handleKeys(gtx layout.Context) {
 				}
 			}
 			// The character of the key that closed a dialog is not for the program.
-			g.skipEdits = dialogBefore != dlgNone && g.dlg.kind == dlgNone
+			g.skipEdits = inDialog && g.dlg() == nil
 		case key.EditEvent:
 			if g.skipEdits {
 				continue
@@ -1284,7 +1156,7 @@ func (g *guiApp) handleKeys(gtx layout.Context) {
 				continue // already sent as a key
 			}
 			switch {
-			case g.dlg.kind != dlgNone:
+			case g.dlg() != nil:
 				g.dialogText(ev.Text)
 			case g.focus == focusFilter:
 				g.filterInsert(ev.Text)
@@ -1327,108 +1199,6 @@ func printable(n key.Name) bool {
 	}
 	r := []rune(string(n))
 	return len(r) == 1 && r[0] >= ' '
-}
-
-// shortcut handles lam's own keys and reports whether it took the event.
-// They need Ctrl+Shift (or Shift with the page keys), which terminals leave
-// unused, so nothing a program understands is taken from it.
-func (g *guiApp) shortcut(gtx layout.Context, ev key.Event) bool {
-	m := ev.Modifiers
-	ctrl, shift := m.Contain(key.ModCtrl), m.Contain(key.ModShift)
-	// cs is the modifier of lam's own shortcuts: Ctrl+Shift, or Cmd on a Mac,
-	// where Cmd never reaches a terminal program anyway. zm is the zoom key's.
-	cs, zm := ctrl && shift, ctrl && shift // Ctrl+- alone is the shell's undo
-	if guiMac {
-		cs, zm = m.Contain(key.ModCommand), m.Contain(key.ModCommand)
-		ctrl = false // Ctrl+PgUp/PgDn stay the program's
-	}
-	v := g.focusedView()
-	zoom := func(delta float32) {
-		if delta == 0 {
-			g.settings.GUIFontSize = 0 // back to the default size
-		} else {
-			g.settings.GUIFontSize = min(max(g.fontSize()+delta, minGUIFontSize), maxGUIFontSize)
-		}
-		saveSettings(g.settings)
-	}
-	switch {
-	case cs && ev.Name == "C":
-		if v != nil {
-			v.copySelection(gtx)
-		}
-	case cs && ev.Name == "V":
-		if v != nil {
-			v.paste(gtx)
-		}
-	case cs && ev.Name == "T", guiMac && cs && shift && ev.Name == "D":
-		g.splitPane(splitDown)
-	case cs && ev.Name == "D":
-		g.splitPane(splitRight)
-	case cs && ev.Name == "Z":
-		g.zoomed = !g.zoomed
-	case ctrl && m.Contain(key.ModAlt) && !shift || guiMac && cs && m.Contain(key.ModAlt):
-		switch ev.Name {
-		case key.NameLeftArrow:
-			g.moveFocus(-1, 0)
-		case key.NameRightArrow:
-			g.moveFocus(1, 0)
-		case key.NameUpArrow:
-			g.moveFocus(0, -1)
-		case key.NameDownArrow:
-			g.moveFocus(0, 1)
-		default:
-			return false
-		}
-	case cs && ev.Name == "N":
-		g.openNewSession()
-	case cs && ev.Name == "O":
-		g.openConnect()
-	case cs && ev.Name == "F":
-		g.focus = focusFilter
-		g.setHideSide(false)
-	case cs && ev.Name == "R":
-		if s, ok := g.selectedInfo(); ok {
-			g.openRename(s)
-		}
-	case cs && ev.Name == "W":
-		if s, ok := g.selectedInfo(); ok {
-			g.openStop(s)
-		}
-	case guiMac && cs && !shift && ev.Name == "Q":
-		g.win.Perform(system.ActionClose) // quit; the sessions keep running
-	case cs && ev.Name == "Q":
-		g.openQuitAll()
-	case cs && ev.Name == ",":
-		g.dlg = dialog{kind: dlgSettings}
-	case cs && ev.Name == "K", cs && ev.Name == "P" && (shift || !guiMac):
-		g.openPalette()
-	case cs && ev.Name == "B", ev.Name == key.NameF2 && m == 0:
-		g.setHideSide(!g.hideSide)
-	case cs && ev.Name == "/", ev.Name == key.NameF1 && m == 0:
-		g.dlg = dialog{kind: dlgHelp}
-	case cs && ev.Name == key.NameUpArrow, ctrl && !shift && ev.Name == key.NamePageUp, guiMac && cs && (ev.Name == "[" || ev.Name == "{"):
-		g.stepSession(-1)
-	case cs && ev.Name == key.NameDownArrow, ctrl && !shift && ev.Name == key.NamePageDown, guiMac && cs && (ev.Name == "]" || ev.Name == "}"):
-		g.stepSession(1)
-	case shift && !cs && ev.Name == key.NamePageUp && v != nil:
-		v.scrollPage(-1)
-	case shift && !cs && ev.Name == key.NamePageDown && v != nil:
-		v.scrollPage(1)
-	case shift && !cs && ev.Name == key.NameHome && v != nil:
-		v.scrollToTop()
-	case shift && !cs && ev.Name == key.NameEnd && v != nil:
-		v.scrollToBottom()
-	case zm && (ev.Name == "=" || ev.Name == "+"):
-		zoom(1)
-	case zm && ev.Name == "-":
-		zoom(-1)
-	case zm && ev.Name == "0":
-		zoom(0)
-	default:
-		return false
-	}
-	gtx.Execute(op.InvalidateCmd{})
-	return true
 }
 
 func (g *guiApp) filterKey(ev key.Event) {

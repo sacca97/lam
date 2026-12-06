@@ -4,24 +4,22 @@ package app
 
 import (
 	"fmt"
+	"image"
 	"os"
 	"slices"
 	"strings"
 	"time"
+
+	"gioui.org/font"
+	"gioui.org/io/key"
+	"gioui.org/io/pointer"
+	"gioui.org/layout"
 )
 
 // Connecting to another machine: the host is reached with your ssh
 // (ssh_managed.go), in the background; the window stays usable and the
 // dialog shows the outcome. What ssh asks (a password, a new host key) is
 // asked in a login pane running ssh itself.
-
-// connectResult is a finished connection attempt, waiting for the UI goroutine.
-type connectResult struct {
-	id   int
-	host string
-	link *remoteLink
-	err  error
-}
 
 // remoteHost is the host connected, "" when none.
 func (g *guiApp) remoteHost() string {
@@ -102,19 +100,122 @@ func (g *guiApp) wake() {
 	}
 }
 
-func (g *guiApp) openConnect() {
-	d := dialog{kind: dlgConnect}
-	d.field.set(g.settings.GUILastHost)
-	g.dlg = d
+// connectDialog connects to a host; while it is open it shows the attempt
+// under way.
+type connectDialog struct {
+	dialogFrame
+	field      textField
+	err        string
+	dialing    bool // an attempt is under way; closing the dialog drops it
+	afterLogin bool // the host was just logged in to in a pane: if ssh still asks, it is said
 }
 
-// startConnect connects to host from the connect dialog. An empty host, or
-// "local", goes back to this machine's own sessions.
-func (g *guiApp) startConnect(host string) {
+func (g *guiApp) openConnect() {
+	d := &connectDialog{}
+	d.field.set(g.settings.GUILastHost)
+	g.overlay = d
+}
+
+// connectTo connects to host as the connect dialog does, in the dialog.
+func (g *guiApp) connectTo(host string) *connectDialog {
+	d := &connectDialog{}
+	d.field.set(host)
+	g.overlay = d
+	d.connect(g, host)
+	return d
+}
+
+func (d *connectDialog) layout(g *guiApp, gtx layout.Context) {
+	ok, hint := "Connect", "user@host, or a name from ~/.ssh/config"
+	if d.dialing {
+		ok, hint = "", "Connecting…"
+	}
+	var body []string
+	if host := g.remoteHost(); host != "" {
+		body = []string{"Connected to " + host + ". Leave it empty to disconnect."}
+	}
+	g.layoutCard(gtx, &d.dialogFrame, card{
+		title: "Connect to a host", ok: ok, cancel: "Cancel", body: body, note: d.err,
+		contentH: gtx.Dp(44) + d.savedHostsHeight(g, gtx),
+		onOK:     func() { d.confirm(g) },
+		content: func(at image.Point, w int, _ image.Rectangle) {
+			g.drawField(gtx, image.Rect(at.X, at.Y, at.X+w, at.Y+gtx.Dp(36)), &d.field, hint, d.dialing)
+			d.layoutSavedHosts(g, gtx, at.X, at.Y+gtx.Dp(44), w)
+		},
+	})
+}
+
+func (d *connectDialog) key(g *guiApp, _ layout.Context, ev key.Event) {
+	switch {
+	case isEnter(ev):
+		d.confirm(g)
+	case d.dialing:
+	case d.field.key(ev):
+		d.err = ""
+	}
+}
+
+func (d *connectDialog) text(_ *guiApp, s string) {
+	if !d.dialing {
+		d.field.insert(s)
+		d.err = ""
+	}
+}
+
+func (d *connectDialog) confirm(g *guiApp) {
+	if !d.dialing {
+		d.connect(g, d.field.String())
+	}
+}
+
+const maxSavedHostRows = 6
+
+// savedHostsHeight is the room the saved hosts take in the dialog.
+func (d *connectDialog) savedHostsHeight(g *guiApp, gtx layout.Context) int {
+	n := min(len(g.settings.GUIHosts), maxSavedHostRows)
+	if d.dialing || n == 0 {
+		return 0
+	}
+	return gtx.Dp(26) + n*gtx.Dp(listRowH)
+}
+
+// layoutSavedHosts lists the hosts connected to before: a click connects,
+// the × forgets. It is also the way to reach a host whose tab did not fit in
+// the sidebar.
+func (d *connectDialog) layoutSavedHosts(g *guiApp, gtx layout.Context, x, y, w int) {
+	if d.savedHostsHeight(g, gtx) == 0 {
+		return
+	}
+	g.sectionLabel(gtx, image.Pt(x+gtx.Dp(rowInset), y+gtx.Dp(13)), "Saved hosts", w)
+	y += gtx.Dp(26)
+	for i, host := range slices.Clone(g.settings.GUIHosts[:min(len(g.settings.GUIHosts), maxSavedHostRows)]) {
+		r := image.Rect(x, y+i*gtx.Dp(listRowH), x+w, y+(i+1)*gtx.Dp(listRowH))
+		c := g.clickable("ch-" + host)
+		if c.Clicked(gtx) {
+			d.field.set(host)
+			d.connect(g, host)
+			return
+		}
+		clickArea(gtx, c, r, func(gtx layout.Context) {
+			g.rowBackground(gtx, r.Size(), false, c.Hovered())
+			pointer.CursorPointer.Add(gtx.Ops)
+		})
+		is := iconSizeSmall(gtx)
+		drawIcon(gtx, icServer, image.Pt(r.Min.X+gtx.Dp(rowInset)+is/2, r.Min.Y+r.Dy()/2), is, g.th.TextDim)
+		g.drawTextMid(gtx, image.Pt(r.Min.X+gtx.Dp(rowInset)+is+gtx.Dp(10), r.Min.Y+r.Dy()/2), g.th.UISize, font.Normal, g.th.Text, host, r.Dx()-gtx.Dp(80))
+		xr := image.Rect(r.Max.X-gtx.Dp(30), r.Min.Y+gtx.Dp(3), r.Max.X-gtx.Dp(4), r.Max.Y-gtx.Dp(3))
+		if g.iconButton(gtx, "chx-"+host, xr, "Forget "+host, false, iconSmall(icX)) {
+			g.forgetHost(host)
+			return
+		}
+	}
+}
+
+// connect connects to host. An empty host, or "local", goes back to this
+// machine's own sessions.
+func (d *connectDialog) connect(g *guiApp, host string) {
 	host = strings.TrimSpace(host)
-	d := &g.dlg
 	if host == "" || host == "local" {
-		g.connID++
 		g.closeDialog()
 		g.switchLink(nil)
 		return
@@ -123,65 +224,49 @@ func (g *guiApp) startConnect(host string) {
 		d.err = err.Error()
 		return
 	}
-	g.connID++
-	id := g.connID
-	d.busy, d.err = true, ""
+	d.dialing, d.err = true, ""
 	go func() {
 		link, err := connectRemote(host, g.watch.signal)
-		g.mu.Lock()
-		g.connRes = &connectResult{id: id, host: host, link: link, err: err}
-		g.mu.Unlock()
-		g.wake()
+		g.onUI(func() { d.connected(g, host, link, err) })
 	}()
 }
 
-// pollConnect brings the result of a connection attempt into the interface.
-// It runs at the start of each frame.
-func (g *guiApp) pollConnect() {
-	g.mu.Lock()
-	res := g.connRes
-	g.connRes = nil
-	g.mu.Unlock()
-	if res == nil {
-		return
-	}
-	if res.id != g.connID || res.err != nil && g.dlg.kind != dlgConnect {
-		// Cancelled, or failed with the dialog already closed.
-		if res.err == nil {
-			res.link.Close()
-		} else if res.id == g.connID {
-			g.say("Connect %s: %v", res.host, res.err)
+// connected brings the outcome of an attempt into the window.
+func (d *connectDialog) connected(g *guiApp, host string, link *remoteLink, err error) {
+	if g.overlay != d || !d.dialing { // cancelled
+		if err == nil {
+			link.Close()
 		}
 		return
 	}
-	if sshNeedsLogin(res.err) && g.loginTried != res.host {
+	d.dialing = false
+	switch {
+	case sshNeedsLogin(err) && !d.afterLogin:
 		// ssh has a question (a password, a new host): it asks it in a pane.
 		g.closeDialog()
-		g.openSSHLogin(res.host)
+		g.openSSHLogin(host)
 		return
-	}
-	g.loginTried = ""
-	if res.err != nil {
-		g.dlg.busy, g.dlg.err = false, res.err.Error()
+	case err != nil:
+		d.err = err.Error()
 		return
 	}
 	g.closeDialog()
-	g.settings.GUILastHost = res.host
-	g.settings.GUIHosts = append([]string{res.host}, slices.DeleteFunc(slices.Clone(g.settings.GUIHosts), func(h string) bool { return h == res.host })...)
+	g.settings.GUILastHost = host
+	g.settings.GUIHosts = append([]string{host}, slices.DeleteFunc(slices.Clone(g.settings.GUIHosts), func(h string) bool { return h == host })...)
 	if len(g.settings.GUIHosts) > 8 {
 		g.settings.GUIHosts = g.settings.GUIHosts[:8]
 	}
 	saveSettings(g.settings)
-	g.switchLink(res.link)
-	g.sideHost = res.host
+	g.switchLink(link)
+	g.sideHost = host
 	go func() { // sessions there that ended with a reboot or a crash
-		entries, err := res.link.Restorable()
+		entries, err := link.Restorable()
 		if err != nil || len(entries) == 0 {
 			return
 		}
 		g.onUI(func() {
-			if g.dlg.kind == dlgNone && g.link.Load() == res.link {
-				g.dlg = dialog{kind: dlgRestore, restore: entries, restoreOn: res.link.lamClient}
+			if g.overlay == nil && g.link.Load() == link {
+				g.openRestore(entries, link.lamClient)
 			}
 		})
 	}()
@@ -233,10 +318,7 @@ func (g *guiApp) watchSSHLogin() {
 		l.listed = true
 	case l.listed || time.Since(l.started) > 10*time.Second:
 		g.login = nil
-		g.loginTried = l.host // a second refusal is reported, not asked again
-		g.dlg = dialog{kind: dlgConnect}
-		g.dlg.field.set(l.host)
-		g.startConnect(l.host)
+		g.connectTo(l.host).afterLogin = true // a second refusal is reported, not asked again
 	}
 }
 

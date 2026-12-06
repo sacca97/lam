@@ -256,7 +256,7 @@ func (g *guiApp) attached(s sessionInfo, p *embedded, err error) *guiPane {
 			g.refreshAsync() // it has just ended: nothing to say
 			return nil
 		}
-		g.sayAction("Retry", func() { delete(g.attachFail, ref) }, "Attach %s: %v", s.Name, err)
+		g.sayAction(&toastAction{"Retry", func() { delete(g.attachFail, ref) }}, "Attach %s: %v", s.Name, err)
 		return nil
 	}
 	delete(g.attachFail, ref)
@@ -425,7 +425,7 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name sessionRef, r image.Rectang
 		g.mu.Lock()
 		windowFocused := g.windowFocused
 		g.mu.Unlock()
-		keys := focused && windowFocused && g.dlg.kind == dlgNone && g.focus != focusFilter
+		keys := focused && windowFocused && g.dlg() == nil && g.focus != focusFilter
 		radius, cardR := gtx.Dp(4), r
 		card := clip.UniformRRect(cardR, radius)
 		paint.FillShape(gtx.Ops, g.th.TermBg, card.Op(gtx.Ops))

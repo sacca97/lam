@@ -4,22 +4,6 @@ import (
 	"strings"
 )
 
-// sessionWizard is the new-session form: the folder a shell starts in. An
-// agent is run in that shell like anywhere else. busy is set while the
-// folder is resolved or the session is created in the background.
-type sessionWizard struct {
-	host              string                 // the remote machine the session is for; empty for this one
-	src               sessionDirectorySource // where its folders are browsed; nil means the default
-	defaultDir        string
-	defaultDirDisplay string
-	pathInput         []byte
-	completionMatches []string
-	lastCompletion    string
-	showCompletions   bool
-	error             string
-	busy              bool // a remote or slow step is running in the background
-}
-
 // maxFieldBytes bounds a one-line field (directory, name, filter). Each insert
 // copies the field, so a huge paste would otherwise freeze the interface.
 const maxFieldBytes = 4096

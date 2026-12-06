@@ -9,13 +9,10 @@ import (
 	"strings"
 
 	"gioui.org/font"
-	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
-	"gioui.org/op/clip"
-	"gioui.org/op/paint"
 )
 
 // The command palette: one box to reach a session or anything lam can do.
@@ -25,51 +22,61 @@ type paletteItem struct {
 	keys          string       // its shortcut, drawn as keys
 	icon          iconID       // an action's icon
 	s             *sessionInfo // a session, drawn with its state's dot
-	run           func()
+	run           func(gtx layout.Context)
 }
 
 const paletteRows = 9
 
-func (g *guiApp) openPalette() { g.dlg = dialog{kind: dlgPalette} }
+type paletteDialog struct {
+	dialogFrame
+	field  textField
+	row    int
+	reveal bool // bring the row into view
+	cache  struct {
+		items    []paletteItem
+		query    string
+		selected sessionRef
+		ver      uint64
+		valid    bool
+	}
+}
+
+func (g *guiApp) openPalette() { g.overlay = &paletteDialog{} }
 
 // paletteAll is everything the palette offers now: the sessions on every
 // machine, then the actions that make sense for what is on screen.
 func (g *guiApp) paletteAll() []paletteItem {
 	var items []paletteItem
 	add := func(ic iconID, label, keys string, run func()) {
-		items = append(items, paletteItem{label: label, keys: keys, icon: ic, run: run})
-	}
-	mod := "Ctrl+Shift+"
-	if guiMac {
-		mod = "⌘"
+		items = append(items, paletteItem{label: label, keys: keys, icon: ic, run: func(layout.Context) { run() }})
 	}
 	for _, s := range g.allSessions() {
 		name := s.ref()
-		label := displayName(s)
 		where := providerName(s)
 		if s.CWD != "" {
 			where += " · " + shortenHomePath(s.CWD, g.sourceFor(s.Host))
 		}
-		items = append(items, paletteItem{label: label, detail: where, s: &s, run: func() { g.selectSession(name); g.setFocus(focusMain) }})
+		items = append(items, paletteItem{label: displayName(s), detail: where, s: &s,
+			run: func(layout.Context) { g.selectSession(name); g.setFocus(focusMain) }})
 	}
-	add(icPlus, "New session", mod+"N", g.openNewSession)
+	sel, selOK := g.selectedInfo()
+	for i := range guiActions {
+		a := &guiActions[i]
+		if a.label == "" || !a.available(g) {
+			continue
+		}
+		label := a.label
+		if a.named {
+			label += " " + displayName(sel)
+		}
+		items = append(items, paletteItem{label: label, keys: a.keys[0].String(), icon: a.icon,
+			run: func(gtx layout.Context) { a.run(g, gtx, key.Event{}) }})
+	}
 	if host := g.remoteHost(); host != "" {
 		add(icServer, "Disconnect from "+host, "", g.openConnect)
 	}
-	add(icServer, "Connect to a host", mod+"O", g.openConnect)
-	if s, ok := g.selectedInfo(); ok {
-		add(icPencil, "Rename "+displayName(s), mod+"R", func() { g.openRename(s) })
-		add(icStop, "Stop "+displayName(s), mod+"W", func() { g.openStop(s) })
-		add(icSplitRight, "Split right", mod+"D", func() { g.splitPane(splitRight) })
-		splitDownKeys := mod + "T"
-		if guiMac {
-			splitDownKeys = "⌘⇧D"
-		}
-		add(icSplitDown, "Split down", splitDownKeys, func() { g.splitPane(splitDown) })
-		add(icZoomIn, "Zoom the pane", mod+"Z", func() { g.zoomed = !g.zoomed })
-		if g.layouts.of(s.ref()) != nil {
-			add(icTakeOut, "Take "+displayName(s)+" out of the split", "", func() { g.dropFromLayouts(s.ref()) })
-		}
+	if selOK && g.layouts.of(sel.ref()) != nil {
+		add(icTakeOut, "Take "+displayName(sel)+" out of the split", "", func() { g.dropFromLayouts(sel.ref()) })
 	}
 	shown := g.currentLayout().names()
 	for _, o := range g.allSessions() {
@@ -77,16 +84,11 @@ func (g *guiApp) paletteAll() []paletteItem {
 			add(icSplitRight, "Show "+displayName(o)+" beside", "", func() { g.placeBeside(name, splitRight) })
 		}
 	}
-	add(icSidebar, "Toggle the sidebar", mod+"B", func() { g.setHideSide(!g.hideSide) })
 	if g.groupByState() {
 		add(icByProject, "Group sessions by project", "", func() { g.setGroupByState(false) })
 	} else {
 		add(icByState, "Group sessions by state", "", func() { g.setGroupByState(true) })
 	}
-	add(icSearch, "Search sessions", mod+"F", func() { g.focus = focusFilter; g.setHideSide(false) })
-	add(icSettings, "Settings", mod+",", func() { g.dlg = dialog{kind: dlgSettings} })
-	add(icKeyboard, "Keyboard shortcuts", "F1", func() { g.dlg = dialog{kind: dlgHelp} })
-	add(icPower, "Stop all sessions and quit", mod+"Q", g.openQuitAll)
 	return items
 }
 
@@ -115,21 +117,18 @@ func fuzzyScore(q, s string) int {
 	return 1000 + len(s)
 }
 
-// paletteMatches are the items that match the query, best first.
-func (g *guiApp) paletteMatches() []paletteItem {
-	d := &g.dlg
-	q := d.field.String()
-	ver := g.rowsVer.Load()
-	if d.palValid && d.palQuery == q && d.palVer == ver && d.palSelected == g.selected {
-		return d.palCache
+// matches are the items that match the query, best first.
+func (d *paletteDialog) matches(g *guiApp) []paletteItem {
+	q, ver, c := d.field.String(), g.rowsVer.Load(), &d.cache
+	if c.valid && c.query == q && c.ver == ver && c.selected == g.selected {
+		return c.items
 	}
-	all := g.paletteAll()
 	type scored struct {
 		it    paletteItem
 		score int
 	}
 	var hits []scored
-	for _, it := range all {
+	for _, it := range g.paletteAll() {
 		if sc := fuzzyScore(q, it.label+" "+it.detail); sc >= 0 {
 			if strings.HasSuffix(it.label, " beside") {
 				sc += 10 // going to a session is the likelier wish
@@ -142,98 +141,71 @@ func (g *guiApp) paletteMatches() []paletteItem {
 	for i, h := range hits {
 		out[i] = h.it
 	}
-	d.palCache, d.palQuery, d.palVer, d.palSelected, d.palValid = out, q, ver, g.selected, true
+	c.items, c.query, c.ver, c.selected, c.valid = out, q, ver, g.selected, true
 	return out
 }
 
-func (g *guiApp) paletteKey(ev key.Event) {
-	d := &g.dlg
-	items := g.paletteMatches()
+func (d *paletteDialog) text(_ *guiApp, s string) {
+	d.field.insert(s)
+	d.row, d.scroll = 0, 0
+}
+
+func (d *paletteDialog) key(g *guiApp, gtx layout.Context, ev key.Event) {
+	items := d.matches(g)
 	switch {
-	case ev.Name == key.NameEscape:
-		g.closeDialog()
 	case ev.Name == key.NameUpArrow, ev.Name == key.NameTab && ev.Modifiers.Contain(key.ModShift):
-		d.row = max(0, d.row-1)
-		d.reveal = true
+		d.row, d.reveal = max(0, d.row-1), true
 	case ev.Name == key.NameDownArrow, ev.Name == key.NameTab:
-		d.row = min(max(len(items)-1, 0), d.row+1)
-		d.reveal = true
-	case ev.Name == key.NameReturn, ev.Name == key.NameEnter:
+		d.row, d.reveal = min(max(len(items)-1, 0), d.row+1), true
+	case isEnter(ev):
 		if d.row < len(items) {
-			run := items[d.row].run
 			g.closeDialog()
-			run()
+			items[d.row].run(gtx)
 		}
 	case d.field.key(ev):
 		d.row, d.scroll = 0, 0
 	}
 }
 
-func (g *guiApp) layoutPalette(gtx layout.Context) {
-	size := gtx.Constraints.Max
-	d := &g.dlg
-	paint.FillShape(gtx.Ops, g.th.Scrim, clip.Rect{Max: size}.Op())
-	st := clip.Rect{Max: size}.Push(gtx.Ops)
-	event.Op(gtx.Ops, &d.scrim)
-	st.Pop()
-	for {
-		ev, ok := gtx.Event(pointer.Filter{Target: &d.scrim, Kinds: pointer.Press})
-		if !ok {
-			break
-		}
-		if _, ok := ev.(pointer.Event); ok {
-			g.closeDialog()
-			return
-		}
+func (d *paletteDialog) layout(g *guiApp, gtx layout.Context) {
+	if g.dialogScrim(gtx, &d.dialogFrame) {
+		g.closeDialog()
+		return
 	}
-
-	items := g.paletteMatches()
+	size := gtx.Constraints.Max
+	items := d.matches(g)
 	d.row = min(d.row, max(len(items)-1, 0))
 	rowH, pad := gtx.Dp(listRowH), gtx.Dp(8)
-	visible := min(max(len(items), 1), paletteRows)
-	visible = min(visible, max(1, (size.Y-gtx.Dp(140))/rowH))
-	// Keep the chosen row in view.
-	if d.reveal {
+	visible := min(max(len(items), 1), paletteRows, max(1, (size.Y-gtx.Dp(140))/rowH))
+	maxTop := max(len(items)-visible, 0)
+	if d.reveal { // keep the chosen row in view
 		d.scroll = min(max(d.scroll, d.row-visible+1), d.row)
 		d.reveal = false
 	}
-	d.scroll = max(0, min(d.scroll, max(len(items)-visible, 0)))
 	w := min(size.X-gtx.Dp(32), gtx.Dp(600))
 	h := pad + gtx.Dp(40) + pad + visible*rowH + pad
 	top := panelTop(gtx, size.Y, h)
 	card := image.Rect((size.X-w)/2, top, (size.X+w)/2, top+h)
-	cardArea := clip.Rect(card).Push(gtx.Ops)
-	event.Op(gtx.Ops, &d.cardTag)
-	cardArea.Pop()
-	for {
-		ev, ok := gtx.Event(pointer.Filter{Target: &d.cardTag, Kinds: pointer.Press | pointer.Scroll, ScrollY: pointer.ScrollRange{Min: -1 << 20, Max: 1 << 20}})
-		if !ok {
-			break
-		}
-		if pe, ok := ev.(pointer.Event); ok && pe.Kind == pointer.Scroll {
-			step := 1
-			if pe.Scroll.Y < 0 {
-				step = -1
-			}
-			d.scroll = max(0, min(d.scroll+step, max(len(items)-visible, 0)))
-		}
+	step := 0
+	if sy := g.dialogCard(gtx, &d.dialogFrame, card); sy != 0 {
+		step = map[bool]int{true: 1, false: -1}[sy > 0]
 	}
-	g.panel(gtx, card)
+	d.scroll = max(0, min(d.scroll+step, maxTop))
 
 	defer op.Offset(card.Min).Push(gtx.Ops).Pop()
 	inner := w - 2*pad
-	g.drawField(gtx, image.Rect(pad, pad, pad+inner, pad+gtx.Dp(40)), &d.field, "Type a command or a session name")
+	g.drawField(gtx, image.Rect(pad, pad, pad+inner, pad+gtx.Dp(40)), &d.field, "Type a command or a session name", false)
 	y := pad + gtx.Dp(40) + pad
 	if len(items) == 0 {
 		g.drawTextMid(gtx, image.Pt(pad+gtx.Dp(rowInset), y+rowH/2), g.th.UISize, font.Normal, g.th.TextFaint, "Nothing matches", inner)
 		return
 	}
-	var chosen func()
+	var chosen func(layout.Context)
 	for i := 0; i < visible && d.scroll+i < len(items); i++ {
 		idx := d.scroll + i
 		it := items[idx]
 		r := image.Rect(pad, y+i*rowH, pad+inner, y+(i+1)*rowH)
-		c := g.clickable(paletteID(i))
+		c := g.clickable("pal-" + string(rune('a'+i)))
 		if c.Clicked(gtx) {
 			chosen = it.run
 		}
@@ -266,25 +238,10 @@ func (g *guiApp) layoutPalette(gtx layout.Context) {
 		}()
 	}
 	if len(items) > visible {
-		listH := visible * rowH
-		trackPad := gtx.Dp(4)
-		trackH := max(1, listH-2*trackPad)
-		thumbH := max(gtx.Dp(20), trackH*visible/len(items))
-		thumbH = min(thumbH, trackH)
-		maxPalScroll := len(items) - visible
-		thumbY := y + trackPad
-		if maxPalScroll > 0 && trackH > thumbH {
-			thumbY += (trackH - thumbH) * d.scroll / maxPalScroll
-		}
-		sbW := max(2, gtx.Dp(3))
-		sbX := w - gtx.Dp(3) - sbW
-		sbR := image.Rect(sbX, thumbY, sbX+sbW, thumbY+thumbH)
-		paint.FillShape(gtx.Ops, g.th.Border, clip.UniformRRect(sbR, sbW/2).Op(gtx.Ops))
+		g.scrollThumb(gtx, image.Rect(0, y, w-gtx.Dp(3), y+visible*rowH), d.scroll, maxTop, len(items))
 	}
 	if chosen != nil {
 		g.closeDialog()
-		chosen()
+		chosen(gtx)
 	}
 }
-
-func paletteID(i int) string { return "pal-" + string(rune('a'+i)) }

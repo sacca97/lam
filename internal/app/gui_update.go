@@ -7,6 +7,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"gioui.org/io/key"
+	"gioui.org/layout"
 )
 
 // guiUpdate tracks the newest release and the installation of it. The window
@@ -132,8 +135,19 @@ func (g *guiApp) openUpdate() {
 	g.upd.mu.Lock()
 	g.upd.failed = ""
 	g.upd.mu.Unlock()
-	g.dlg = dialog{kind: dlgUpdate}
+	g.overlay = &updateDialog{}
 }
+
+type updateDialog struct{ dialogFrame }
+
+func (d *updateDialog) layout(g *guiApp, gtx layout.Context) {
+	title, ok, cancel, body := g.updateDialogText()
+	g.layoutCard(gtx, &d.dialogFrame, card{title: title, ok: ok, cancel: cancel, body: body,
+		dismiss: !g.upd.isInstalling(), onOK: g.startInstall})
+}
+
+// key takes nothing: replacing the program takes a click, never a stray Enter.
+func (*updateDialog) key(*guiApp, layout.Context, key.Event) {}
 
 // startInstall downloads the release, checks it and swaps it in.
 func (g *guiApp) startInstall() {

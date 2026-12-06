@@ -118,41 +118,43 @@ func (g *guiApp) toggleSwitch(gtx layout.Context, right, cy int, on bool) {
 	paint.FillShape(gtx.Ops, knob, clip.Ellipse{Min: image.Pt(kx, cy-d/2), Max: image.Pt(kx+d, cy-d/2+d)}.Op(gtx.Ops))
 }
 
-// contextMenu is a generic right-click menu opened at the last pointer press.
-type contextMenu struct {
+// menu is a right-click menu, opened where the pointer was pressed.
+type menu struct {
 	items []menuItem
-	at    image.Point
-	rect  image.Rectangle
+	w     unit.Dp
+	row   sessionRef      // the session whose row it belongs to, shown hovered while it is open
+	at    image.Point     // window position
+	rect  image.Rectangle // relative to at, set when drawn
 }
 
-// openMenu opens a floating context menu with items at the last pointer press.
-func (g *guiApp) openMenu(items []menuItem) {
-	g.menu = nil
-	g.ctxMenu = &contextMenu{items: items, at: g.lastPress}
+type menuItem struct {
+	label  string
+	icon   iconID
+	danger bool
+	run    func()
 }
 
-func (g *guiApp) layoutContextMenu(gtx layout.Context) {
-	m := g.ctxMenu
-	if m == nil || len(m.items) == 0 {
-		return
-	}
-	itemH, w, pad := gtx.Dp(listRowH), gtx.Dp(180), gtx.Dp(5)
+func (*menu) isOverlay() {}
+
+func (g *guiApp) openMenu(m *menu) {
+	m.at = g.lastPress
+	g.overlay = m
+}
+
+func (g *guiApp) layoutMenu(gtx layout.Context, m *menu) {
+	itemH, w, pad, margin := gtx.Dp(listRowH), gtx.Dp(m.w), gtx.Dp(5), gtx.Dp(4)
 	h := len(m.items)*itemH + 2*pad
 	size := gtx.Constraints.Max
-	at := image.Pt(min(m.at.X, size.X-w-gtx.Dp(4)), min(m.at.Y, size.Y-h-gtx.Dp(4)))
-	m.at = at
+	m.at = image.Pt(max(margin, min(m.at.X, size.X-w-margin)), max(margin, min(m.at.Y, size.Y-h-margin)))
 	m.rect = image.Rect(0, 0, w, h)
-	defer op.Offset(at).Push(gtx.Ops).Pop()
+	defer op.Offset(m.at).Push(gtx.Ops).Pop()
 	g.panel(gtx, m.rect)
 	for i, it := range m.items {
-		id := fmt.Sprintf("ctxmenu-%d", i)
-		c := g.clickable(id)
+		c := g.clickable(fmt.Sprintf("menu-%d", i))
 		if c.Clicked(gtx) {
-			g.ctxMenu = nil
+			g.overlay = nil
 			gtx.Execute(op.InvalidateCmd{})
-			if it.run != nil {
-				it.run()
-			}
+			it.run()
 			return
 		}
 		r := image.Rect(pad, pad+i*itemH, w-pad, pad+(i+1)*itemH)
@@ -165,12 +167,104 @@ func (g *guiApp) layoutContextMenu(gtx layout.Context) {
 			if it.danger {
 				col, icol = g.th.Danger, g.th.Danger
 			}
-			is := iconSizeSmall(gtx)
-			cy := r.Dy() / 2
-			x := gtx.Dp(rowInset)
-			drawIcon(gtx, it.icon, image.Pt(x+is/2, cy), is, icol)
+			is, x := iconSizeSmall(gtx), gtx.Dp(rowInset)
+			drawIcon(gtx, it.icon, image.Pt(x+is/2, r.Dy()/2), is, icol)
 			x += is + gtx.Dp(10)
-			g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Normal, col, it.label, r.Dx()-x-gtx.Dp(rowInset))
+			g.drawTextMid(gtx, image.Pt(x, r.Dy()/2), g.th.UISize, font.Normal, col, it.label, r.Dx()-x-gtx.Dp(rowInset))
 		}()
 	}
+}
+
+// buttonKind is how a button with words looks.
+type buttonKind int
+
+const (
+	btnSecondary     buttonKind = iota // outlined
+	btnPrimary                         // filled with the accent
+	btnDanger                          // outlined in red
+	btnDangerPrimary                   // filled red: it destroys something
+	btnToast                           // small and round, inside a message
+)
+
+// button draws a button with words with its right (alignRight) or left edge
+// at pt.X, centred on pt.Y, and returns its width and whether it was clicked.
+func (g *guiApp) button(gtx layout.Context, id, label string, pt image.Point, alignRight bool, kind buttonKind) (int, bool) {
+	gl, tw, _ := g.shape(gtx, g.th.SmallSize, font.Medium, label, 1<<20)
+	padX, h, radius := gtx.Dp(14), gtx.Dp(32), gtx.Dp(g.th.ItemRadius)
+	if kind == btnToast {
+		padX, h = gtx.Dp(10), gtx.Dp(24)
+		radius = h / 2
+	}
+	w := tw + 2*padX
+	x0 := pt.X
+	if alignRight {
+		x0 -= w
+	}
+	r := image.Rect(x0, pt.Y-h/2, x0+w, pt.Y-h/2+h)
+	c := g.clickable(id)
+	clicked := c.Clicked(gtx) // laying it out consumes the click, so it is read first
+	hov := c.Hovered()
+	bg, fg, border := color.NRGBA{}, g.th.TextDim, g.th.Border
+	switch kind {
+	case btnDangerPrimary:
+		bg, fg, border = g.th.Danger, g.th.AccentText, color.NRGBA{}
+		if hov {
+			bg = mix(g.th.Danger, g.th.AccentText, 0.15)
+		}
+	case btnPrimary:
+		bg, fg, border = g.th.Accent, g.th.AccentText, color.NRGBA{}
+		if hov {
+			bg = mix(g.th.Accent, g.th.Text, 0.2)
+		}
+	case btnDanger:
+		fg, border = g.th.Danger, g.th.Danger
+		if hov {
+			bg, fg = g.th.Danger, g.th.AccentText
+		}
+	case btnSecondary, btnToast:
+		if hov {
+			bg, fg = g.th.Hover, g.th.Text
+		}
+	}
+	clickArea(gtx, c, r, func(gtx layout.Context) {
+		rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, radius)
+		if bg.A > 0 {
+			paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
+		}
+		if border.A > 0 {
+			paint.FillShape(gtx.Ops, border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+		}
+		pointer.CursorPointer.Add(gtx.Ops)
+	})
+	if len(gl) > 0 {
+		asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
+		g.paintGlyphs(gtx, gl, image.Pt(r.Min.X+padX, pt.Y+(asc-desc)/2), fg)
+	}
+	return w, clicked
+}
+
+// iconButton draws a square icon button, transparent until hovered (red
+// when danger), with a tooltip, and reports whether it was clicked.
+func (g *guiApp) iconButton(gtx layout.Context, id string, r image.Rectangle, tip string, danger bool, icon func(layout.Context, image.Point, color.NRGBA)) bool {
+	c := g.clickable(id)
+	clicked := c.Clicked(gtx)
+	hovered := c.Hovered()
+	bg, fg := g.th.Selected, g.th.TextDim
+	if hovered {
+		fg = g.th.Text
+		if danger {
+			bg, fg = g.th.Danger, g.th.AccentText
+		}
+	}
+	clickArea(gtx, c, r, func(gtx layout.Context) {
+		if hovered {
+			paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(g.th.ItemRadius)).Op(gtx.Ops))
+		}
+		pointer.CursorPointer.Add(gtx.Ops)
+	})
+	if hovered && tip != "" {
+		g.tooltip(gtx, r, tip)
+	}
+	icon(gtx, image.Pt((r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2), fg)
+	return clicked
 }

@@ -208,11 +208,12 @@ func BenchmarkHoverLink(b *testing.B) {
 func BenchmarkPaletteMatches200(b *testing.B) {
 	g := benchSidebarApp(200)
 	g.openPalette()
-	g.dlg.field.set("agent-1")
+	d := g.overlay.(*paletteDialog)
+	d.field.set("agent-1")
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		g.dlg.palValid = false
-		_ = g.paletteMatches()
+		d.cache.valid = false
+		_ = d.matches(g)
 	}
 }
