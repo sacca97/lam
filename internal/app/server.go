@@ -76,6 +76,7 @@ type lamServer struct {
 	sessions  map[*hostSession]struct{}
 	starting  map[string]struct{} // names of sessions being created, which keep the server from exiting
 	idle      *time.Timer
+	awake     *keepAwake // shared by all sessions on this server
 	done      chan struct{}
 	exit      func(code int) // how a server that handed its sessions over goes
 
@@ -85,7 +86,10 @@ type lamServer struct {
 }
 
 func newLamServer() *lamServer {
-	s := &lamServer{sessions: map[*hostSession]struct{}{}, starting: map[string]struct{}{}, done: make(chan struct{}), exit: os.Exit}
+	s := &lamServer{
+		sessions: map[*hostSession]struct{}{}, starting: map[string]struct{}{},
+		awake: newKeepAwake(), done: make(chan struct{}), exit: os.Exit,
+	}
 	s.answered.L = &s.mu
 	return s
 }
@@ -118,6 +122,7 @@ func runServer(takeover bool) error {
 		return err
 	}
 	s := newLamServer()
+	defer s.awake.Release()
 	if self, err := selfBinary(); err == nil {
 		s.built = binaryBuilt(self)
 	}
@@ -172,11 +177,13 @@ func (s *lamServer) watchSocket() {
 	if err != nil {
 		return
 	}
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-s.done:
 			return
-		case <-time.After(2 * time.Second):
+		case <-ticker.C:
 		}
 		now, err := os.Stat(serverSocket())
 		if err != nil && os.IsNotExist(err) || err == nil && !os.SameFile(st, now) {
@@ -211,20 +218,39 @@ func claimServerSocket() (*net.UnixListener, error) {
 }
 
 func (s *lamServer) acceptLoop() {
+	var backoff time.Duration
 	for {
-		conn, err := s.ln.Accept()
+		conn, err := s.ln.AcceptUnix()
 		if err != nil {
 			s.mu.Lock()
 			phase := s.phase
 			s.mu.Unlock()
-			if phase == serverStopping || phase == serverHanded || !isTimeout(err) && !errors.Is(err, syscall.ECONNABORTED) {
+			if phase == serverStopping || phase == serverHanded || errors.Is(err, net.ErrClosed) {
 				return
+			}
+			if backoff == 0 {
+				logEvent("server %d: accept: %v", os.Getpid(), err)
+			}
+			backoff = min(max(2*backoff, 10*time.Millisecond), time.Second)
+			select {
+			case <-s.done:
+				return
+			case <-time.After(backoff):
 			}
 			continue
 		}
-		if uc, ok := conn.(*net.UnixConn); ok {
-			go s.handle(uc)
+		if backoff != 0 {
+			backoff = 0
+			// A handoff can finish while the retry is asleep.
+			s.mu.Lock()
+			stopped := s.phase == serverStopping || s.phase == serverHanded
+			s.mu.Unlock()
+			if stopped {
+				conn.Close()
+				return
+			}
 		}
+		go s.handle(conn)
 	}
 }
 
@@ -244,7 +270,7 @@ func (s *lamServer) handle(conn *net.UnixConn) {
 	case reqWatch:
 		_ = conn.SetDeadline(time.Time{})
 		s.watch(conn)
-	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqSend, reqStatus, reqClearUnread,
+	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqFollowHistory, reqSend, reqStatus, reqClearUnread,
 		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable:
 		s.respond(conn, req, payload)
 	}
@@ -262,6 +288,11 @@ func (s *lamServer) respond(conn *net.UnixConn, req request, payload []byte) {
 		defer s.leave()
 	}
 	resp, err := s.answer(req, payload)
+	if req == reqRestore {
+		// The initial deadline bounded the request read. Start the reply's
+		// budget after all the sessions have been restored.
+		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	}
 	switch {
 	case errors.Is(err, errNoSession):
 		_ = writeFrame(conn, answerNoSession, nil)
@@ -301,19 +332,32 @@ func (s *lamServer) answer(req request, payload []byte) ([]byte, error) {
 		if h == nil {
 			return nil, errNoSession
 		}
-		h.writeInput([]byte(r.Text))
-		return nil, nil
+		return nil, h.writeInput([]byte(r.Text))
 	case reqKill, reqHistory, reqStatus, reqClearUnread:
 		h := s.find(string(payload))
 		if h == nil {
 			return nil, errNoSession
 		}
 		return h.answer(req)
+	case reqFollowHistory:
+		return s.followHistory(payload)
 	case reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable:
 		return answerAboutMachine(req, payload)
 	case reqAttach, reqHandoff, reqWatch:
 	}
 	return nil, fmt.Errorf("request %d is not answered once", req)
+}
+
+func (s *lamServer) followHistory(payload []byte) ([]byte, error) {
+	var r historyRequest
+	if err := json.Unmarshal(payload, &r); err != nil {
+		return nil, err
+	}
+	h := s.find(r.Name)
+	if h == nil {
+		return nil, errNoSession
+	}
+	return h.followHistory(r.Version), nil
 }
 
 // answerAboutMachine serves what a client on another machine asks about this
@@ -349,7 +393,7 @@ func answerAboutMachine(req request, payload []byte) ([]byte, error) {
 		}
 		restored, failures := restoreNamed(names)
 		return json.Marshal(restoreResult{Restored: restored, Failures: failures})
-	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqSend, reqStatus, reqClearUnread,
+	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqFollowHistory, reqSend, reqStatus, reqClearUnread,
 		reqAttach, reqHandoff, reqWatch:
 	}
 	return nil, fmt.Errorf("request %d is not about the machine", req)
@@ -472,8 +516,10 @@ func (s *lamServer) rename(name, newName string) error {
 // addLocked serves h until it ends.
 func (s *lamServer) addLocked(h *hostSession) {
 	s.sessions[h] = struct{}{}
+	h.awake = s.awake
 	notify := s.notify
 	h.onChange.Store(&notify)
+	h.startLoops()
 	go s.notify()
 	go func() {
 		h.run()
@@ -567,11 +613,12 @@ type sessionWatch struct {
 }
 
 // sleep waits d, or reports false once the watch is done.
-func (w *sessionWatch) sleep(d time.Duration) bool {
+func (w *sessionWatch) sleep(timer *time.Timer, d time.Duration) bool {
+	timer.Reset(d)
 	select {
 	case <-w.done:
 		return false
-	case <-time.After(d):
+	case <-timer.C:
 		return true
 	}
 }
@@ -596,6 +643,9 @@ func (w *sessionWatch) signal() {
 // again every two seconds; after losing one (an upgrade hands over to the
 // next) at once.
 func (w *sessionWatch) run() {
+	timer := time.NewTimer(time.Second)
+	timer.Stop()
+	defer timer.Stop()
 	for {
 		_ = localClient.watch(w.done, func(pid int) {
 			w.pid.Store(int64(pid))
@@ -603,12 +653,12 @@ func (w *sessionWatch) run() {
 		})
 		if w.pid.Swap(0) != 0 {
 			w.signal() // look again: the sessions may have moved on
-			if !w.sleep(100 * time.Millisecond) {
+			if !w.sleep(timer, 100*time.Millisecond) {
 				return
 			}
 			continue
 		}
-		if !w.sleep(2 * time.Second) {
+		if !w.sleep(timer, 2*time.Second) {
 			return
 		}
 	}

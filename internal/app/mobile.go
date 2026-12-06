@@ -137,8 +137,11 @@ func (l *MobileLink) Attach(name string, cols, rows int) (*MobileAttach, error) 
 	return &MobileAttach{stream: stream}, nil
 }
 
-// ReadOutput blocks until the session has terminal output and returns it. It
-// returns an error when the session or the connection ends.
+// ErrMobileInputRejected is a warning from the host. The attachment stays open.
+var ErrMobileInputRejected = errInputRejected
+
+// ReadOutput blocks until the session has terminal output, a warning, or
+// the connection ends.
 func (a *MobileAttach) ReadOutput() ([]byte, error) {
 	for {
 		typ, payload, err := a.stream.readFrame()
@@ -151,19 +154,15 @@ func (a *MobileAttach) ReadOutput() ([]byte, error) {
 		if typ == frameSnapshot || typ == frameOutput {
 			return payload, nil
 		}
+		if typ == frameInputRejected {
+			return nil, ErrMobileInputRejected
+		}
 	}
 }
 
 // WriteInput sends bytes to the session as if typed.
 func (a *MobileAttach) WriteInput(data []byte) error {
-	for len(data) > 0 {
-		n := min(len(data), 4096)
-		if err := a.stream.writeFrame(frameInput, data[:n]); err != nil {
-			return err
-		}
-		data = data[n:]
-	}
-	return nil
+	return a.stream.writeInput(data)
 }
 
 // Resize tells the session the terminal size.

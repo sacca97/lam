@@ -3,9 +3,9 @@
 package app
 
 import (
+	"cmp"
 	"image"
 	"slices"
-	"sort"
 	"strings"
 
 	"gioui.org/font"
@@ -20,6 +20,7 @@ import (
 
 type paletteItem struct {
 	label, detail string
+	search        string
 	keys          string       // its shortcut, drawn as keys
 	icon          iconID       // an action's icon
 	s             *sessionInfo // a session, drawn with its state's dot
@@ -30,28 +31,48 @@ const paletteRows = 9
 
 type paletteDialog struct {
 	dialogFrame
-	field  textField
-	row    int
-	reveal bool // bring the row into view
+	field    textField
+	row      int
+	reveal   bool // bring the row into view
+	sessions []sessionInfo
+	context  paletteContext
+	items    []paletteItem
+	query    string
+	scored   []paletteScore
+	hits     []paletteItem
+}
+
+type paletteContext struct {
+	selected              sessionRef
+	filter                string
+	layoutRevision        uint64
+	link                  *remoteLink
+	remoteHome            string
+	groupByState, hasView bool
+}
+
+type paletteScore struct {
+	index, score int
 }
 
 func (g *guiApp) openPalette() { g.overlay = &paletteDialog{} }
 
 // paletteAll is everything the palette offers now: the sessions on every
 // machine, then the actions that make sense for what is on screen.
-func (g *guiApp) paletteAll() []paletteItem {
-	var items []paletteItem
+func (g *guiApp) paletteAll(sessions []sessionInfo) []paletteItem {
+	items := make([]paletteItem, 0, 2*len(sessions)+len(guiActions))
 	add := func(ic iconID, label string, run func()) {
 		items = append(items, paletteItem{label: label, icon: ic, run: func(layout.Context) { run() }})
 	}
-	for _, s := range g.allSessions() {
+	for i := range sessions {
+		s := &sessions[i]
 		name := s.ref()
-		where := providerName(s)
+		where := providerName(*s)
 		if s.CWD != "" {
 			where += " · " + shortenHomePath(s.CWD, g.sourceFor(s.Host))
 		}
 		items = append(items, paletteItem{
-			label: displayName(s), detail: where, s: &s,
+			label: displayName(*s), detail: where, s: s,
 			run: func(layout.Context) { g.selectSession(name); g.keyboardToPane() },
 		})
 	}
@@ -77,7 +98,7 @@ func (g *guiApp) paletteAll() []paletteItem {
 		add(icTakeOut, "Take "+displayName(sel)+" out of the split", func() { g.dropFromLayouts(sel.ref()) })
 	}
 	shown := paneNames(g.currentLayout())
-	for _, o := range g.allSessions() {
+	for _, o := range sessions {
 		if name := o.ref(); g.selected.Name != "" && !slices.Contains(shown, name) {
 			add(icSplitRight, "Show "+displayName(o)+" beside", func() { g.placeBeside(name, splitRight) })
 		}
@@ -87,14 +108,18 @@ func (g *guiApp) paletteAll() []paletteItem {
 	} else {
 		add(icByState, "Group sessions by state", func() { g.setGroupByState(true) })
 	}
+	for i := range items {
+		item := &items[i]
+		item.search = strings.ToLower(item.label + " " + item.detail)
+	}
 	return items
 }
 
-// fuzzyScore is how well q matches s: lower is better, -1 when it does not.
+// fuzzyScore measures how well lowercase q matches lowercase s. Lower is
+// better, with -1 for no match.
 // A substring beats letters spread through the text, and an earlier one beats
 // a later one.
 func fuzzyScore(q, s string) int {
-	q, s = strings.ToLower(q), strings.ToLower(s)
 	if q == "" {
 		return 0
 	}
@@ -117,26 +142,49 @@ func fuzzyScore(q, s string) int {
 
 // matches are the items that match the query, best first.
 func (d *paletteDialog) matches(g *guiApp) []paletteItem {
-	q := d.field.String()
-	type scored struct {
-		it    paletteItem
-		score int
+	sessions := g.allSessions()
+	ctx := paletteContext{
+		selected: g.selected, filter: g.filter, layoutRevision: g.layoutRevision,
+		link: g.link.Load(), groupByState: g.groupByState(), hasView: g.focusedView() != nil,
 	}
-	var hits []scored
-	for _, it := range g.paletteAll() {
-		if sc := fuzzyScore(q, it.label+" "+it.detail); sc >= 0 {
+	if ctx.link != nil {
+		ctx.link.mu.Lock()
+		ctx.remoteHome = ctx.link.home
+		ctx.link.mu.Unlock()
+	}
+	// Published session slices are immutable. Replacements also cover
+	// status changes, which affect the state dots on cached rows.
+	rebuild := d.items == nil || d.context != ctx || len(d.sessions) != len(sessions) ||
+		(len(sessions) > 0 && &d.sessions[0] != &sessions[0])
+	if rebuild {
+		d.sessions, d.context = sessions, ctx
+		d.items = g.paletteAll(sessions)
+	} else if string(d.field.buf) == d.query {
+		return d.hits
+	}
+	d.query = d.field.String()
+	q := strings.ToLower(d.query)
+	d.scored = d.scored[:0]
+	for i, it := range d.items {
+		if sc := fuzzyScore(q, it.search); sc >= 0 {
 			if strings.HasSuffix(it.label, " beside") {
 				sc += 10 // going to a session is the likelier wish
 			}
-			hits = append(hits, scored{it, sc})
+			d.scored = append(d.scored, paletteScore{i, sc})
 		}
 	}
-	sort.SliceStable(hits, func(i, j int) bool { return hits[i].score < hits[j].score })
-	out := make([]paletteItem, len(hits))
-	for i, h := range hits {
-		out[i] = h.it
+	slices.SortFunc(d.scored, func(a, b paletteScore) int {
+		if n := cmp.Compare(a.score, b.score); n != 0 {
+			return n
+		}
+		return cmp.Compare(a.index, b.index)
+	})
+	clear(d.hits)
+	d.hits = d.hits[:0]
+	for _, hit := range d.scored {
+		d.hits = append(d.hits, d.items[hit.index])
 	}
-	return out
+	return d.hits
 }
 
 func (d *paletteDialog) text(_ *guiApp, s string) {
@@ -145,13 +193,14 @@ func (d *paletteDialog) text(_ *guiApp, s string) {
 }
 
 func (d *paletteDialog) key(g *guiApp, gtx layout.Context, ev key.Event) {
-	items := d.matches(g)
 	switch {
 	case ev.Name == key.NameUpArrow, ev.Name == key.NameTab && ev.Modifiers.Contain(key.ModShift):
 		d.row, d.reveal = max(0, d.row-1), true
 	case ev.Name == key.NameDownArrow, ev.Name == key.NameTab:
+		items := d.matches(g)
 		d.row, d.reveal = min(max(len(items)-1, 0), d.row+1), true
 	case isEnter(ev):
+		items := d.matches(g)
 		if d.row < len(items) {
 			g.closeDialog()
 			items[d.row].run(gtx)

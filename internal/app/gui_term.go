@@ -3,6 +3,7 @@
 package app
 
 import (
+	"errors"
 	"image"
 	"image/color"
 	"io"
@@ -63,27 +64,30 @@ type termView struct {
 	modes       termModes
 
 	// input
-	tag        bool // pointer and clipboard events
-	ptrFilters []event.Filter
-	scrollAcc  float32
-	lastScroll time.Time
-	sel        termSelection
-	gesture    termGesture // what the press in progress does; nil when none
-	hoverBar   bool
-	blinkStart time.Time
-	gbuf       []byte
-	onPress    func()            // a click in the pane: it takes the keyboard
-	onLink     func(string) bool // a Ctrl or Cmd click on a link: reports whether it opened
-	link       *shownLink        // the link under the pointer, nil when none
-	linkKey    func() bool       // whether Ctrl (or Cmd) is down now
+	tag            bool // pointer and clipboard events
+	ptrFilters     []event.Filter
+	scrollAcc      float32
+	lastScroll     time.Time
+	sel            termSelection
+	gesture        termGesture // what the press in progress does; nil when none
+	hoverBar       bool
+	blinkStart     time.Time
+	gbuf           []byte
+	onPress        func()            // a click in the pane: it takes the keyboard
+	onLink         func(string) bool // a Ctrl or Cmd click on a link: reports whether it opened
+	onPasteError   func(error)
+	onInputError   func(error)
+	lastInputError time.Time
+	link           *shownLink  // the link under the pointer, nil when none
+	linkKey        func() bool // whether Ctrl (or Cmd) is down now
 	// Smooth scrolling: sub is how many pixels of the row above the viewport
 	// show at the top, and pending is scrolling still to animate, in pixels
 	// (positive towards the newest output).
 	sub     float32
 	pending float32
 
-	legibleCache map[[3]color.NRGBA]color.NRGBA
-	style        ghosttyStyle
+	contrast *contrastCache
+	style    ghosttyStyle
 }
 
 type termModes struct {
@@ -161,8 +165,8 @@ type screenPoint struct {
 	y uint64
 }
 
-func newTermView(th *guiTheme, fb *fallbackFonts) *termView {
-	return &termView{th: th, fb: fb}
+func newTermView(th *guiTheme, fb *fallbackFonts, contrast *contrastCache) *termView {
+	return &termView{th: th, fb: fb, contrast: contrast}
 }
 
 // attach shows p, or nothing when p is nil.
@@ -185,7 +189,7 @@ func (v *termView) attach(p *embedded) {
 	v.enc, _ = gh.NewKeyEncoder()
 	v.kev, _ = gh.NewKeyEvent()
 	v.applyColors()
-	v.lines, v.full, v.sel, v.sub, v.pending = nil, true, termSelection{}, 0, 0
+	v.sel, v.sub, v.pending = termSelection{}, 0, 0
 	v.blinkStart = time.Now()
 }
 
@@ -227,6 +231,15 @@ func (v *termView) detach() {
 	}
 	v.rs, v.ri, v.rc, v.enc, v.kev = nil, nil, nil, nil, nil
 	v.pane = nil
+	v.releaseRows()
+}
+
+// releaseRows drops rasterized rows and their reuse state. The terminal and
+// viewport stay in place, and the next draw repaints the whole grid.
+func (v *termView) releaseRows() {
+	v.lines, v.prevLines = nil, nil
+	v.rowHashHead, v.rowHashNext = nil, nil
+	v.full = true
 }
 
 // key sends a key press to the program. It returns false when the key has
@@ -241,8 +254,9 @@ func (v *termView) key(name key.Name, mods key.Modifiers) bool {
 	if !ok {
 		return false
 	}
-	v.typed()
-	_ = v.pane.writeInput(out)
+	if v.sendInput(out) {
+		v.typed()
+	}
 	return true
 }
 
@@ -251,8 +265,20 @@ func (v *termView) text(s string) {
 	if v.pane == nil || s == "" {
 		return
 	}
-	v.typed()
-	_ = v.pane.writeInput([]byte(s))
+	if v.sendInput([]byte(s)) {
+		v.typed()
+	}
+}
+
+func (v *termView) sendInput(data []byte) bool {
+	if err := v.pane.writeInput(data); err != nil {
+		if v.onInputError != nil && time.Since(v.lastInputError) >= time.Second {
+			v.lastInputError = time.Now()
+			v.onInputError(err)
+		}
+		return false
+	}
+	return true
 }
 
 // setFont switches to a terminal font, which guiApp owns.
@@ -276,7 +302,7 @@ var asciiText = func() (t [128]string) {
 
 // update reads the screen from libghostty and redraws the rows that changed.
 func (v *termView) update() {
-	if v.pane == nil || v.rs == nil {
+	if v.pane == nil || v.rs == nil || v.font == nil {
 		return
 	}
 	var dirty gh.RenderStateDirty
@@ -297,9 +323,7 @@ func (v *termView) update() {
 	if err := v.rs.RowIterator(v.ri); err != nil {
 		return
 	}
-	v.redrawRows(dirty)
-	_ = v.rs.SetDirty(gh.RenderStateDirtyFalse)
-	v.full = false
+	v.full = !v.redrawRows(dirty) || v.rs.Clean() != nil
 }
 
 // readScreenState reads the colours, the cursor and the size of the screen.
@@ -325,33 +349,63 @@ func (v *termView) readScreenState() {
 // redrawRows draws the rows that changed. Every row may have moved (the view
 // scrolled): rows drawn before are reused where their cells are the same.
 // After a change of ours (font, colours, size) every row is drawn afresh.
-func (v *termView) redrawRows(dirty gh.RenderStateDirty) {
+func (v *termView) redrawRows(dirty gh.RenderStateDirty) bool {
 	reuse := !v.full && dirty == gh.RenderStateDirtyFull
 	all := v.full || reuse
 	if reuse {
 		v.prepareRowReuse()
 	}
 	v.lines[0].valid = false // the row above exists only while scrolled back
-	for v.ri.Next() {
+	next := v.ri.Next
+	onlyDirty := !all && v.canSkipCleanRows(dirty)
+	if onlyDirty {
+		next = func() bool {
+			_, ok := v.ri.NextDirty()
+			return ok
+		}
+	}
+	for next() {
 		vy, err := v.ri.ViewportY()
 		if err != nil || vy < -1 || int(vy) >= v.rows {
-			continue
+			return false
 		}
-		line := &v.lines[vy+1]
-		draw := all || !line.valid
-		if !draw {
-			draw, _ = v.ri.Dirty()
+		if !v.redrawRow(&v.lines[vy+1], onlyDirty || all, reuse) {
+			return false
 		}
-		if !draw {
-			continue
-		}
-		v.readRow(line)
-		line.hash = hashCells(line.cells)
-		if !reuse || !v.reuseRow(line) {
-			v.drawRow(line)
-		}
-		_ = v.ri.SetDirty(false)
 	}
+	return true
+}
+
+func (v *termView) redrawRow(line *termLine, force, reuse bool) bool {
+	if !force && line.valid {
+		dirty, err := v.ri.Dirty()
+		if err != nil || !dirty {
+			return err == nil
+		}
+	}
+	if !v.readRow(line) {
+		return false
+	}
+	line.hash = hashCells(line.cells)
+	if !reuse || !v.reuseRow(line) {
+		v.drawRow(line)
+	}
+	return true
+}
+
+// At the bottom the overscan row is not drawn. Missing cached rows and
+// scrollback still need the full iterator.
+func (v *termView) canSkipCleanRows(dirty gh.RenderStateDirty) bool {
+	if dirty != gh.RenderStateDirtyPartial || v.sub != 0 ||
+		v.scrollbar.Offset+v.scrollbar.Len < v.scrollbar.Total {
+		return false
+	}
+	for i := 1; i < len(v.lines); i++ {
+		if !v.lines[i].valid {
+			return false
+		}
+	}
+	return true
 }
 
 // readModes notes the terminal modes the view acts on.
@@ -452,46 +506,69 @@ func mix(a, b color.NRGBA, t float32) color.NRGBA {
 	return color.NRGBA{R: m(a.R, b.R), G: m(a.G, b.G), B: m(a.B, b.B), A: 255}
 }
 
-func (v *termView) readRow(line *termLine) {
+func (v *termView) readRow(line *termLine) bool {
 	line.cells = line.cells[:0]
 	if v.ri.Cells(v.rc) != nil {
-		return
+		return false
 	}
 	defFg, defBg := rgbOf(v.colors.Foreground), rgbOf(v.colors.Background)
 	var st gh.RenderCellStyle
+	var selected *gh.RenderStateRowSelection
+	if v.sel.active {
+		selected, _ = v.ri.Selection()
+	}
+	var raw gh.CellsView
+	var readRaw bool
 	wideTail := false
-	for v.rc.Next() {
+	for x := 0; v.rc.Next(); x++ {
 		c := termCell{span: 1, fg: defFg, bg: defBg}
-		v.readCellText(&c)
+		if v.readCellText(&c) && v.cellIsWide(x, &raw, &readRaw) {
+			c.span = 2
+		}
 		c.skip = wideTail && c.text == ""
 		wideTail = c.span == 2
 		v.styleCell(&c, &st)
-		if v.sel.active {
-			if selected, _ := v.rc.Selected(); selected {
-				c.bg = v.th.Selection
-				if c.fg == c.bg {
-					c.fg = defFg
-				}
+		if selected != nil && x >= int(selected.StartX) && x <= int(selected.EndX) {
+			c.bg = v.th.Selection
+			if c.fg == c.bg {
+				c.fg = defFg
 			}
 		}
 		line.cells = append(line.cells, c)
 	}
+	return true
 }
 
-// readCellText reads the current cell's characters and whether it is wide.
-func (v *termView) readCellText(c *termCell) {
+// Borrow the packed cells once per row when width checks are needed.
+func (v *termView) cellIsWide(x int, raw *gh.CellsView, readRaw *bool) bool {
+	if !*readRaw {
+		*raw, _ = v.ri.CellsRaw()
+		*readRaw = true
+	}
+	var cell *gh.Cell
+	if x < raw.Len() {
+		cell = raw.Cell(x)
+	} else {
+		cell, _ = v.rc.Raw()
+	}
+	if cell == nil {
+		return false
+	}
+	wide, _ := cell.Wide()
+	return wide == gh.CellWideWide
+}
+
+// readCellText reports whether the characters need a width check.
+func (v *termView) readCellText(c *termCell) bool {
 	v.gbuf, _ = v.rc.AppendGraphemes(v.gbuf[:0])
 	switch {
 	case len(v.gbuf) == 1 && v.gbuf[0] < 0x80:
 		c.text = asciiText[v.gbuf[0]]
 	case len(v.gbuf) > 0:
 		c.text = string(v.gbuf)
-		if raw, err := v.rc.Raw(); err == nil && raw != nil {
-			if wide, _ := raw.Wide(); wide == gh.CellWideWide {
-				c.span = 2
-			}
-		}
+		return true
 	}
+	return false
 }
 
 // styleCell gives the current cell its colours and style, and makes its
@@ -506,7 +583,7 @@ func (v *termView) styleCell(c *termCell, st *gh.RenderCellStyle) {
 		if faint {
 			want = 2
 		}
-		c.fg = v.legible(c.fg, c.bg, want)
+		c.fg = v.contrast.legible(c.fg, c.bg, want)
 	}
 }
 
@@ -572,14 +649,29 @@ func (v *termView) underlineStyle(def color.NRGBA) (gh.SGRUnderline, color.NRGBA
 	return gh.SGRUnderline(st.underline), def
 }
 
+const contrastCacheLimit = 4096
+
+type contrastKey struct {
+	fg, bg  color.NRGBA
+	minimum float64
+}
+
+// contrastCache is shared by the GUI's terminal views. When it fills, new
+// entries replace the oldest ones individually.
+type contrastCache struct {
+	colors map[contrastKey]color.NRGBA
+	order  []contrastKey
+	next   int
+}
+
 // legible is fg, moved toward black or white until it reads on bg: a program
 // that picks white text on a coloured ground for a dark terminal stays
 // readable in a light theme, and the other way round (Ghostty's and iTerm's
 // "minimum contrast"). Answers are kept, as a screen has few colour pairs.
-func (v *termView) legible(fg, bg color.NRGBA, want float64) color.NRGBA {
-	k := [3]color.NRGBA{fg, bg, {A: uint8(want * 10)}}
-	if c, ok := v.legibleCache[k]; ok {
-		return c
+func (c *contrastCache) legible(fg, bg color.NRGBA, want float64) color.NRGBA {
+	k := contrastKey{fg, bg, want}
+	if result, ok := c.colors[k]; ok {
+		return result
 	}
 	out := fg
 	if contrast(fg, bg) < want {
@@ -594,10 +686,17 @@ func (v *termView) legible(fg, bg color.NRGBA, want float64) color.NRGBA {
 			}
 		}
 	}
-	if v.legibleCache == nil || len(v.legibleCache) > 4096 {
-		v.legibleCache = map[[3]color.NRGBA]color.NRGBA{}
+	if c.colors == nil {
+		c.colors = make(map[contrastKey]color.NRGBA)
 	}
-	v.legibleCache[k] = out
+	if len(c.order) < contrastCacheLimit {
+		c.order = append(c.order, k)
+	} else {
+		delete(c.colors, c.order[c.next])
+		c.order[c.next] = k
+		c.next = (c.next + 1) % contrastCacheLimit
+	}
+	c.colors[k] = out
 	return out
 }
 
@@ -612,13 +711,7 @@ func (v *termView) drawRow(line *termLine) {
 		img = image.NewRGBA(image.Rect(0, 0, w, h))
 		line.buf[line.cur] = img
 	}
-	bg := rgbOf(v.colors.Background)
-	fillRGBA(img, img.Rect, bg)
-	for x, c := range line.cells {
-		if c.bg != bg && !c.skip {
-			fillRGBA(img, image.Rect(x*cw, 0, (x+int(c.span))*cw, h), c.bg)
-		}
-	}
+	fillRowBackground(img, line.cells, cw, rgbOf(v.colors.Background))
 	for x, c := range line.cells {
 		if c.skip || c.text == "" {
 			continue
@@ -640,6 +733,28 @@ func (v *termView) drawRow(line *termLine) {
 	line.op = paint.NewImageOp(img)
 	line.op.Filter = paint.FilterNearest
 	line.valid = true
+}
+
+// fillRowBackground paints adjacent cells with the same color in one pass.
+func fillRowBackground(img *image.RGBA, cells []termCell, cellW int, bg color.NRGBA) {
+	fillRGBA(img, img.Rect, bg)
+	start, end := 0, 0
+	var runColor color.NRGBA
+	for x, c := range cells {
+		if c.bg == bg || c.skip {
+			continue
+		}
+		if x != end || c.bg != runColor {
+			if start < end {
+				fillRGBA(img, image.Rect(start*cellW, 0, end*cellW, img.Rect.Max.Y), runColor)
+			}
+			start, runColor = x, c.bg
+		}
+		end = x + int(c.span)
+	}
+	if start < end {
+		fillRGBA(img, image.Rect(start*cellW, 0, end*cellW, img.Rect.Max.Y), runColor)
+	}
 }
 
 // stamp draws a glyph mask in color c with its cell's left edge at x. It
@@ -968,9 +1083,14 @@ func (v *termView) handlePointer(gtx layout.Context, size image.Point) {
 		switch ev := ev.(type) { //nolint:exhaustive // the filters above deliver only pointer events and dropped or pasted text
 		case transfer.DataEvent:
 			r := ev.Open()
-			data, _ := io.ReadAll(io.LimitReader(r, 64<<20))
+			data, err := io.ReadAll(io.LimitReader(r, maxPendingInput+1))
 			r.Close()
-			v.pasteBytes(data)
+			if err == nil {
+				err = v.pasteBytes(data)
+			}
+			if err != nil && v.onPasteError != nil {
+				v.onPasteError(err)
+			}
 		case pointer.Event:
 			v.pointerEvent(gtx, ev, size)
 		}
@@ -1122,7 +1242,7 @@ func (v *termView) scroll(ev pointer.Event, cell image.Point) {
 	if v.modes.cursorK {
 		seq = "\x1bO" + seq[2:]
 	}
-	_ = v.pane.writeInput([]byte(strings.Repeat(seq, steps)))
+	v.sendInput([]byte(strings.Repeat(seq, steps)))
 }
 
 // withTerminal runs f on the pane's terminal; with no pane attached (a session
@@ -1317,20 +1437,29 @@ func (v *termView) paste(gtx layout.Context) {
 	gtx.Execute(clipboard.ReadCmd{Tag: &v.tag})
 }
 
-func (v *termView) pasteBytes(data []byte) {
+func (v *termView) pasteBytes(data []byte) error {
 	if v.pane == nil || len(data) == 0 {
-		return
+		return nil
+	}
+	if len(data) > maxPendingInput {
+		return errors.New("clipboard text exceeds the 64 MiB input limit")
 	}
 	// PasteEncode turns newlines into carriage returns and, in bracketed
 	// paste mode, wraps the text and strips anything that would end the
 	// bracket early.
 	out, err := gh.PasteEncode(data, v.modes.bracketed)
 	if err != nil {
-		return
+		return err
+	}
+	if len(out) > maxPendingInput {
+		return errors.New("encoded paste exceeds the 64 MiB input limit")
+	}
+	if err := v.pane.queueFrame(framePasteStart, out); err != nil {
+		return err
 	}
 	v.clearSelection()
 	v.scrollToBottom()
-	_ = v.pane.writeInput(out)
+	return nil
 }
 
 // windowFocus tells a program that asked (mode 1004) about focus changes.

@@ -7,6 +7,8 @@ package app
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,13 +65,14 @@ type hostFrame struct {
 
 // hostClient is one attached lam attach process.
 type hostClient struct {
-	conn    net.Conn
-	out     chan hostFrame
-	pending atomic.Int64  // bytes queued in out and not yet taken by the writer
-	done    chan struct{} // closed once the client is gone
-	once    sync.Once
-	bye     chan struct{} // closed to end the stream for a handoff
-	byeOnce sync.Once
+	conn          net.Conn
+	out           chan hostFrame
+	pending       atomic.Int64  // bytes queued in out and not yet taken by the writer
+	done          chan struct{} // closed once the client is gone
+	once          sync.Once
+	bye           chan struct{} // closed to end the stream for a handoff
+	byeOnce       sync.Once
+	inputRejected chan struct{}
 
 	// Guarded by the session's mu.
 	rateStart time.Time // start of the current flood-measuring interval
@@ -126,15 +129,21 @@ func (c *hostClient) writeLoop() {
 			_ = cw.CloseWrite()
 		}
 	}()
+	var rejected <-chan struct{}
 	for {
 		select {
 		case <-c.bye:
 			return
+		case <-rejected:
+			if writeFrame(c.conn, frameInputRejected, nil) != nil {
+				return
+			}
 		case f := <-c.out:
 			c.pending.Add(-frameSize(f))
 			if writeFrame(c.conn, f.typ, f.payload) != nil {
 				return
 			}
+			rejected = c.inputRejected // the initial screen goes first
 		case <-c.done:
 			return
 		}
@@ -145,7 +154,10 @@ func newHostClient(conn net.Conn) *hostClient {
 	if uc, ok := conn.(*net.UnixConn); ok {
 		_ = uc.SetWriteBuffer(hostSendBuffer)
 	}
-	return &hostClient{conn: conn, out: make(chan hostFrame, hostOutQueue), done: make(chan struct{}), bye: make(chan struct{})}
+	return &hostClient{
+		conn: conn, out: make(chan hostFrame, hostOutQueue), done: make(chan struct{}),
+		bye: make(chan struct{}), inputRejected: make(chan struct{}, 1),
+	}
 }
 
 type hostSession struct {
@@ -153,16 +165,17 @@ type hostSession struct {
 	awake      *keepAwake
 	meter      outputMeter
 	// resizeUntil is when the redraw a resize causes is over (unix nanoseconds).
-	resizeUntil atomic.Int64
-	metaMu      sync.Mutex  // guards meta and state
-	meta        sessionMeta // meta.Name is the session's name; meta.PID, the command's process group, never changes
-	state       hostState
-	stateCond   sync.Cond   // signaled on every change of state, with metaMu
-	unread      atomic.Bool // it finished something nobody has looked at yet
-	ptmx        *os.File
-	inMu        sync.Mutex // guards inBuf and inWake
-	inBuf       []byte
-	inWake      bool
+	resizeUntil   atomic.Int64
+	metaMu        sync.Mutex  // guards meta and state
+	meta          sessionMeta // meta.Name is the session's name; meta.PID, the command's process group, never changes
+	state         hostState
+	stateCond     sync.Cond   // signaled on every change of state, with metaMu
+	unread        atomic.Bool // it finished something nobody has looked at yet
+	ptmx          *os.File
+	inMu          sync.Mutex // guards inBuf, inWake and pasteReserved
+	inBuf         []byte
+	inWake        bool
+	pasteReserved int
 
 	onChange atomic.Pointer[func()]      // set by the server: tells watching clients
 	reading  atomic.Pointer[paneReading] // the last look at the pane (host_detect.go)
@@ -173,6 +186,7 @@ type hostSession struct {
 	mu           sync.Mutex
 	term         *gh.Terminal // libghostty; not thread-safe, only touched under mu
 	termGen      atomic.Uint64
+	historyID    string // assigned on first follow, unique even after handoff
 	cols         int
 	rows         int
 	clients      map[*hostClient]struct{}
@@ -323,13 +337,11 @@ func startHostSession(name, cwd, command string, env []string) (*hostSession, er
 		h.setReason(fmt.Sprintf("command exited (%v)", describeExit(cmd, waitErr)))
 		close(h.exited)
 	}()
-	h.startLoops()
 	return h, nil
 }
 
 func newHostSessionState(meta sessionMeta, ptmx *os.File, cols, rows int) *hostSession {
 	h := &hostSession{
-		awake:   newKeepAwake(),
 		meta:    meta,
 		ptmx:    ptmx,
 		cols:    cols,
@@ -352,7 +364,7 @@ func (h *hostSession) openTerminal(screen string) error {
 	// written first asks nothing a program waits on: h.term is set after it.
 	term, err := newHostTerminal(h.cols, h.rows, func(data []byte) {
 		if h.term != nil {
-			h.writeInput(append([]byte(nil), data...))
+			_ = h.writeInput(append([]byte(nil), data...))
 		}
 	}, h.signalOptions()...)
 	if err != nil {
@@ -539,7 +551,7 @@ func (h *hostSession) answer(req request) ([]byte, error) {
 		return json.Marshal(st)
 	case reqClearUnread:
 		h.unread.Store(false)
-	case reqHello, reqHandoff, reqWatch, reqCreate, reqList, reqAttach, reqRename, reqSend,
+	case reqHello, reqHandoff, reqWatch, reqCreate, reqList, reqAttach, reqRename, reqSend, reqFollowHistory,
 		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable:
 		return nil, fmt.Errorf("request %d is not about one session", req)
 	}
@@ -649,6 +661,8 @@ func (h *hostSession) register(conn net.Conn, cols, rows int, history bool) *hos
 func (h *hostSession) serve(cl *hostClient) {
 	go cl.writeLoop()
 	r := bufio.NewReaderSize(cl.conn, 32<<10)
+	paste := incomingPaste{host: h}
+	var lastRejection time.Time
 	for {
 		typ, payload, err := readFrame(r)
 		if err != nil {
@@ -656,25 +670,86 @@ func (h *hostSession) serve(cl *hostClient) {
 		}
 		switch typ {
 		case frameInput:
-			h.writeInput(payload)
+			if h.writeInput(payload) != nil {
+				cl.rejectInput(&lastRejection)
+			}
+		case framePasteStart:
+			if !paste.start(payload) {
+				cl.rejectInput(&lastRejection)
+			}
+		case framePasteChunk:
+			if !paste.appendChunk(payload) {
+				cl.rejectInput(&lastRejection)
+			}
 		case frameResize:
 			if cols, rows, ok := parseResize(payload); ok {
 				h.mu.Lock()
 				h.resizeLocked(cols, rows)
 				h.mu.Unlock()
 			}
-		case frameOutput, frameSnapshot: // only the server sends these
+		case frameOutput, frameSnapshot, frameInputRejected: // only the server sends these
 		}
 	}
+	paste.cancel()
 	h.mu.Lock()
 	delete(h.clients, cl)
 	h.mu.Unlock()
 	cl.close()
 }
 
-func isTimeout(err error) bool {
-	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout() || errors.Is(err, os.ErrDeadlineExceeded)
+func (cl *hostClient) rejectInput(last *time.Time) {
+	if time.Since(*last) < time.Second {
+		return
+	}
+	*last = time.Now()
+	select {
+	case cl.inputRejected <- struct{}{}:
+	default:
+	}
+}
+
+// incomingPaste holds one attachment's incomplete paste and its reservation.
+type incomingPaste struct {
+	host *hostSession
+	data []byte
+}
+
+func (p *incomingPaste) start(payload []byte) bool {
+	p.cancel()
+	if len(payload) != 4 {
+		return false
+	}
+	size := binary.BigEndian.Uint32(payload)
+	if size == 0 || size > maxPendingInput || !p.host.reservePaste(int(size)) {
+		return false
+	}
+	p.data = make([]byte, 0, int(size))
+	return true
+}
+
+func (p *incomingPaste) appendChunk(payload []byte) bool {
+	if p.data == nil || len(payload) > cap(p.data)-len(p.data) {
+		p.cancel()
+		return false
+	}
+	p.data = append(p.data, payload...)
+	if len(p.data) == cap(p.data) {
+		p.host.inMu.Lock()
+		p.host.pasteReserved -= cap(p.data)
+		p.host.queueInputLocked(p.data)
+		p.host.inMu.Unlock()
+		p.data = nil
+	}
+	return true
+}
+
+func (p *incomingPaste) cancel() {
+	if p.data != nil {
+		p.host.inMu.Lock()
+		p.host.pasteReserved -= cap(p.data)
+		p.host.inMu.Unlock()
+		p.data = nil
+	}
 }
 
 // resizeLocked resizes the pty and the emulator. h.mu must be held.
@@ -775,10 +850,33 @@ func (h *hostSession) screenText() string { return h.formatted(false, true) }
 
 // history returns the scrollback followed by the screen, as plain text.
 func (h *hostSession) history() string {
-	if s := strings.TrimRight(h.formatted(false, false), "\n "); s != "" {
+	return trimHistory(h.formatted(false, false))
+}
+
+func trimHistory(text string) string {
+	if s := strings.TrimRight(text, "\n "); s != "" {
 		return s + "\n"
 	}
 	return ""
+}
+
+// followHistory formats a snapshot only when the emulator has changed.
+func (h *hostSession) followHistory(previous string) []byte {
+	h.mu.Lock()
+	if h.historyID == "" {
+		h.historyID = rand.Text()
+	}
+	var version [64]byte
+	token := append(version[:0], h.historyID...)
+	token = append(token, ':')
+	token = strconv.AppendUint(token, h.termGen.Load(), 10)
+	if previous == string(token) {
+		h.mu.Unlock()
+		return nil
+	}
+	text := h.formatLocked(false, false)
+	h.mu.Unlock()
+	return []byte(string(token) + "\n" + trimHistory(text))
 }
 
 // describeExit says how the session's command ended.
@@ -795,19 +893,47 @@ func describeExit(cmd *exec.Cmd, waitErr error) string {
 // maxPendingInput bounds the input waiting for a program that is not reading.
 const maxPendingInput = 64 << 20
 
+var (
+	errHostInputFull = errors.New("session input queue is full")
+	errInputRejected = errors.New("session refused input")
+)
+
+// reservePaste admits the whole encoded paste before accepting any of its
+// chunks, so the PTY receives both bracket markers or neither.
+func (h *hostSession) reservePaste(size int) bool {
+	h.inMu.Lock()
+	defer h.inMu.Unlock()
+	if len(h.inBuf)+h.pasteReserved+size > maxPendingInput {
+		return false
+	}
+	h.pasteReserved += size
+	return true
+}
+
 // writeInput hands input to the pty without waiting for the program to read it,
 // so a connection loop that also carries resize and detach is never held up.
-func (h *hostSession) writeInput(data []byte) {
-	h.inMu.Lock()
-	if len(h.inBuf)+len(data) > maxPendingInput {
-		h.inMu.Unlock()
-		return
+func (h *hostSession) writeInput(data []byte) error {
+	if len(data) == 0 {
+		return nil
 	}
-	h.inBuf = append(h.inBuf, data...)
-	start := !h.inWake
-	h.inWake = true
-	h.inMu.Unlock()
-	if start {
+	h.inMu.Lock()
+	defer h.inMu.Unlock()
+	if len(h.inBuf)+h.pasteReserved+len(data) > maxPendingInput {
+		return errHostInputFull
+	}
+	h.queueInputLocked(data)
+	return nil
+}
+
+// queueInputLocked takes ownership of data and starts the drainer if needed.
+func (h *hostSession) queueInputLocked(data []byte) {
+	if len(h.inBuf) == 0 {
+		h.inBuf = data
+	} else {
+		h.inBuf = append(h.inBuf, data...)
+	}
+	if !h.inWake {
+		h.inWake = true
 		go h.drainInput()
 	}
 }

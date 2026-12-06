@@ -41,36 +41,38 @@ var keepAwakeCommand = func(pid int) *exec.Cmd {
 // releases it a grace period after the last report. It never polls: Touch is
 // called when something happens and a single timer does the releasing.
 type keepAwake struct {
-	mu       sync.Mutex
-	cmd      *exec.Cmd
-	starting bool // a helper is being started; Touch must not start another
-	gen      uint64
-	timer    *time.Timer
-	last     time.Time // the last Touch that was not skipped
-	grace    time.Duration
-	throttle time.Duration
-	off      bool // LAM_KEEP_AWAKE=0, read once
-	command  func(pid int) *exec.Cmd
+	mu           sync.Mutex
+	cmd          *exec.Cmd
+	starting     bool // a helper is being started; Touch must not start another
+	gen          uint64
+	timer        *time.Timer
+	lastActivity time.Time
+	lastUpdate   time.Time // the last Touch that checked the helper and timer
+	grace        time.Duration
+	throttle     time.Duration
+	off          bool // LAM_KEEP_AWAKE=0, read once
+	command      func(pid int) *exec.Cmd
 }
 
 func newKeepAwake() *keepAwake {
 	return &keepAwake{grace: keepAwakeGrace, throttle: time.Second, off: os.Getenv("LAM_KEEP_AWAKE") == "0", command: keepAwakeCommand}
 }
 
-// Touch records activity. Repeated calls within a second cost one comparison,
+// Touch records activity. Repeated calls within a second leave the timer alone,
 // and the helper is started in the background so a caller on a hot path never
 // waits for a fork.
 func (k *keepAwake) Touch() {
 	if k == nil || k.off {
 		return
 	}
-	now := time.Now()
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if now.Sub(k.last) < k.throttle {
+	now := time.Now()
+	k.lastActivity = now
+	if now.Sub(k.lastUpdate) < k.throttle {
 		return
 	}
-	k.last = now
+	k.lastUpdate = now
 	if k.cmd == nil && !k.starting {
 		k.starting = true
 		gen := k.gen
@@ -121,7 +123,7 @@ func (k *keepAwake) start(gen uint64) {
 func (k *keepAwake) expire() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if since := time.Since(k.last); since < k.grace {
+	if since := time.Since(k.lastActivity); since < k.grace {
 		k.timer.Reset(k.grace - since)
 		return
 	}

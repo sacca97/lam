@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -11,6 +12,56 @@ import (
 	"testing"
 	"time"
 )
+
+func TestHostRefusesWholePasteWhenInputQueueIsFull(t *testing.T) {
+	server, peer := net.Pipe()
+	defer peer.Close()
+	if err := peer.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	cl := newHostClient(server)
+	cl.send(hostFrame{typ: frameSnapshot})
+	h := &hostSession{inWake: true, pasteReserved: maxPendingInput - 1}
+	done := make(chan struct{})
+	go func() {
+		h.serve(cl)
+		close(done)
+	}()
+	send := func(typ frameType, payload []byte) {
+		t.Helper()
+		if err := writeFrame(peer, typ, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(want frameType) {
+		t.Helper()
+		got, _, err := readFrame(peer)
+		if got != want || err != nil {
+			t.Fatalf("got frame %v, error %v, want %v", got, err, want)
+		}
+	}
+
+	expect(frameSnapshot)
+	const paste = "\x1b[200~text\x1b[201~"
+	var size [4]byte
+	binary.BigEndian.PutUint32(size[:], uint32(len(paste)))
+	send(framePasteStart, size[:])
+	send(framePasteChunk, []byte(paste[:6]))
+	send(framePasteChunk, []byte(paste[6:]))
+	expect(frameInputRejected)
+	send(frameInput, []byte("x"))
+	h.inMu.Lock()
+	h.pasteReserved -= maxPendingInput - 1
+	h.inMu.Unlock()
+	send(framePasteStart, size[:])
+	send(framePasteChunk, []byte(paste[:6]))
+	send(framePasteChunk, []byte(paste[6:]))
+	peer.Close()
+	<-done
+	if got := string(h.inBuf); got != "x"+paste || h.pasteReserved != 0 {
+		t.Fatalf("PTY queue got %q with %d bytes reserved, want only the next input and accepted paste", got, h.pasteReserved)
+	}
+}
 
 // A rename moves the session, its unread mark and Claude's status report to
 // the new name at once, and refuses a name another session has.

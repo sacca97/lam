@@ -29,7 +29,7 @@ const notifyMaxGap = 45 * time.Second
 // SSH host notifies on the machine the person is sitting at.
 type finishWatcher struct {
 	mu       sync.Mutex // refreshes can overlap
-	sessions map[string]finishTrack
+	sessions map[sessionRef]finishTrack
 	last     time.Time // the previous update
 }
 
@@ -51,7 +51,7 @@ func (w *finishWatcher) reset() {
 }
 
 func newFinishWatcher() *finishWatcher {
-	return &finishWatcher{sessions: map[string]finishTrack{}}
+	return &finishWatcher{sessions: map[sessionRef]finishTrack{}}
 }
 
 // update records the new list and returns the agent sessions that went from
@@ -62,18 +62,18 @@ func (w *finishWatcher) update(sessions []sessionInfo, now time.Time) []sessionI
 	defer w.mu.Unlock()
 	if !w.last.IsZero() && now.Sub(w.last) > notifyMaxGap {
 		// The machine slept: work recorded before says nothing about now.
-		maps.DeleteFunc(w.sessions, func(_ string, t finishTrack) bool { return !t.blocked })
+		maps.DeleteFunc(w.sessions, func(_ sessionRef, t finishTrack) bool { return !t.blocked })
 	}
 	w.last = now
 	var finished []sessionInfo
-	seen := make(map[string]bool, len(sessions))
+	seen := make(map[sessionRef]bool, len(sessions))
 	for _, s := range sessions {
-		seen[s.Name] = true
+		seen[s.ref()] = true
 		if w.track(s, now) {
 			finished = append(finished, s)
 		}
 	}
-	maps.DeleteFunc(w.sessions, func(name string, _ finishTrack) bool { return !seen[name] })
+	maps.DeleteFunc(w.sessions, func(ref sessionRef, _ finishTrack) bool { return !seen[ref] })
 	return finished
 }
 
@@ -84,31 +84,32 @@ func (w *finishWatcher) track(s sessionInfo, now time.Time) bool {
 	if agent == noAgent {
 		return false
 	}
-	t, tracked := w.sessions[s.Name]
+	ref := s.ref()
+	t, tracked := w.sessions[ref]
 	switch s.Activity {
 	case agentBlocked: // reported once, at once
-		w.sessions[s.Name] = finishTrack{blocked: true}
+		w.sessions[ref] = finishTrack{blocked: true}
 		return !t.blocked
 	case agentWorking:
 		if !tracked || t.blocked {
 			t = finishTrack{since: now}
 		}
 		t.quiet = time.Time{}
-		w.sessions[s.Name] = t
+		w.sessions[ref] = t
 	case agentIdle:
 		if !tracked || t.blocked {
-			delete(w.sessions, s.Name)
+			delete(w.sessions, ref)
 			return false
 		}
-		return w.quiet(s.Name, t, agent.spec().rules != "", now)
+		return w.quiet(ref, t, agent.spec().rules != "", now)
 	case agentUnknown:
 		// A host that did not answer: keep the work, but the quiet period
 		// starts over.
 		if t.blocked {
-			delete(w.sessions, s.Name)
+			delete(w.sessions, ref)
 		} else if tracked {
 			t.quiet = time.Time{}
-			w.sessions[s.Name] = t
+			w.sessions[ref] = t
 		}
 	}
 	return false
@@ -118,15 +119,15 @@ func (w *finishWatcher) track(s sessionInfo, now time.Time) bool {
 // is done. An agent whose screen is read is idle when its screen says so, as
 // in herdr; otherwise a pause between steps must not count, nor a burst of
 // redraw shorter than real work.
-func (w *finishWatcher) quiet(name string, t finishTrack, screenRead bool, now time.Time) bool {
+func (w *finishWatcher) quiet(ref sessionRef, t finishTrack, screenRead bool, now time.Time) bool {
 	if t.quiet.IsZero() {
 		t.quiet = now
-		w.sessions[name] = t
+		w.sessions[ref] = t
 	}
 	if !screenRead && now.Sub(t.quiet) < notifyQuietFor {
 		return false
 	}
-	delete(w.sessions, name)
+	delete(w.sessions, ref)
 	return screenRead || t.quiet.Sub(t.since) >= notifyMinWork
 }
 
@@ -278,27 +279,28 @@ func wsl() bool {
 // previous list. A notice already there when a session is first seen is old.
 type noticeWatcher struct {
 	mu   sync.Mutex
-	seen map[string]time.Time
+	seen map[sessionRef]time.Time
 }
 
 func (w *noticeWatcher) update(sessions []sessionInfo) (fresh []sessionInfo) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.seen == nil {
-		w.seen = map[string]time.Time{}
+		w.seen = map[sessionRef]time.Time{}
 	}
-	alive := make(map[string]bool, len(sessions))
+	alive := make(map[sessionRef]bool, len(sessions))
 	for _, s := range sessions {
-		alive[s.Name] = true
-		last, known := w.seen[s.Name]
-		w.seen[s.Name] = s.NoticeAt
+		ref := s.ref()
+		alive[ref] = true
+		last, known := w.seen[ref]
+		w.seen[ref] = s.NoticeAt
 		if known && s.Notice != "" && s.NoticeAt.After(last) {
 			fresh = append(fresh, s)
 		}
 	}
-	for name := range w.seen {
-		if !alive[name] {
-			delete(w.seen, name)
+	for ref := range w.seen {
+		if !alive[ref] {
+			delete(w.seen, ref)
 		}
 	}
 	return fresh

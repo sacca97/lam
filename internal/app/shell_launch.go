@@ -43,9 +43,9 @@ func existingDir(path string) string {
 // command started from the shell remains its child while it runs; a zombie no
 // longer represents work that should keep the shell session alive.
 func processHasLiveChildren(pid int) (bool, error) {
-	tree, ok := processTree(pid)
+	children, ok := processChildrenLive(pid, true)
 	if !ok {
 		return false, os.ErrNotExist
 	}
-	return len(tree) > 1, nil
+	return children, nil
 }

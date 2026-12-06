@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +51,57 @@ func TestFinishWatcherReportsLongWorkOnly(t *testing.T) {
 	w.update(nil, start.Add(4*time.Minute))
 	if len(w.sessions) != 0 {
 		t.Fatalf("stopped sessions still tracked: %v", w.sessions)
+	}
+}
+
+func TestFinishWatcherTracksSameNameOnDifferentHosts(t *testing.T) {
+	w := newFinishWatcher()
+	now := time.Unix(1000, 0)
+	local := sessionInfo{Name: "api", Command: "claude"}
+	remote := sessionInfo{Name: "api", Host: "fedora", Command: "claude"}
+	for _, step := range []struct {
+		local, remote agentState
+		want          []string
+	}{
+		{agentWorking, agentWorking, nil},
+		{agentIdle, agentWorking, []string{""}},
+		{agentIdle, agentIdle, []string{"fedora"}},
+		{agentBlocked, agentBlocked, []string{"", "fedora"}},
+		{agentBlocked, agentBlocked, nil},
+	} {
+		local.Activity, remote.Activity = step.local, step.remote
+		var hosts []string
+		for _, session := range w.update([]sessionInfo{local, remote}, now) {
+			hosts = append(hosts, session.Host)
+		}
+		if !slices.Equal(hosts, step.want) {
+			t.Errorf("local %v, remote %v: reported hosts %q, want %q", step.local, step.remote, hosts, step.want)
+		}
+		now = now.Add(time.Second)
+	}
+}
+
+func TestNoticeWatcherTracksSameNameOnDifferentHosts(t *testing.T) {
+	var w noticeWatcher
+	now := time.Unix(1000, 0)
+	local := sessionInfo{Name: "api"}
+	remote := sessionInfo{Name: "api", Host: "fedora"}
+	w.update([]sessionInfo{local, remote})
+
+	local.Notice, local.NoticeAt = "Local notice", now.Add(time.Second)
+	remote.Notice, remote.NoticeAt = "Remote notice", now
+	want := []sessionInfo{local, remote}
+	if got := w.update(want); !slices.Equal(got, want) {
+		t.Errorf("new notices = %v, want both notices", got)
+	}
+	if got := w.update([]sessionInfo{remote, local}); len(got) != 0 {
+		t.Errorf("refresh in reverse order repeated notices: %v", got)
+	}
+
+	w.update([]sessionInfo{local})
+	remote.NoticeAt = now.Add(2 * time.Second)
+	if got := w.update([]sessionInfo{local, remote}); len(got) != 0 {
+		t.Errorf("returning session replayed a notice from while it was absent: %v", got)
 	}
 }
 

@@ -2,8 +2,11 @@ package app
 
 import (
 	"encoding/json"
+	"net"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestResumeCommand(t *testing.T) {
@@ -93,6 +96,40 @@ func TestRemoteRestoreOps(t *testing.T) {
 	}
 	if left := readManifest(); len(left) != 0 {
 		t.Fatalf("manifest = %#v", left)
+	}
+}
+
+func TestRestoreReplyAfterInitialDeadline(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	addr := &net.UnixAddr{Name: filepath.Join(shortTempDir(t), "restore.sock"), Net: "unix"}
+	listener, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := net.DialUnix("unix", nil, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	server, err := listener.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	if err := server.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	newLamServer().respond(server, reqRestore, []byte("[]"))
+	server.Close()
+	data, err := readAnswer(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result restoreResult
+	if err := json.Unmarshal(data, &result); err != nil || result.Restored != 0 || len(result.Failures) != 0 {
+		t.Fatalf("restore reply %s, error %v", data, err)
 	}
 }
 

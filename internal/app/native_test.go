@@ -65,6 +65,56 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+func TestReadRawFrameIntoReusesPayload(t *testing.T) {
+	var wire bytes.Buffer
+	if err := writeFrame(&wire, frameOutput, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFrame(&wire, frameOutput, []byte("next")); err != nil {
+		t.Fatal(err)
+	}
+	var hdr [5]byte
+	buf := make([]byte, 0, 16)
+	typ, first, err := readRawFrameInto(&wire, &hdr, buf)
+	if typ != byte(frameOutput) || string(first) != "first" || err != nil {
+		t.Fatalf("first frame = %d, %q, %v", typ, first, err)
+	}
+	typ, next, err := readRawFrameInto(&wire, &hdr, first)
+	if typ != byte(frameOutput) || string(next) != "next" || err != nil || &next[0] != &first[0] {
+		t.Fatalf("next frame = %d, %q, %v, reused %v", typ, next, err, len(next) != 0 && &next[0] == &first[0])
+	}
+	oversized := encodeFrameHeader(frameOutput, maxFramePayload+1)
+	if _, _, err := readRawFrameInto(bytes.NewReader(oversized[:]), &hdr, buf); err == nil || !strings.Contains(err.Error(), "frame too large") {
+		t.Fatalf("oversized frame error = %v", err)
+	}
+}
+
+func TestFollowHistoryOnlyReturnsChangedSnapshots(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const name = "conditional-history"
+	c := localClient
+	if err := c.Create(name, t.TempDir(), "cat"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, c, name)
+	_, initial, err := c.followHistory(name, "")
+	if initial == "" || err != nil {
+		t.Fatalf("initial version = %q, %v", initial, err)
+	}
+	if text, version, err := c.followHistory(name, initial); text != "" || version != initial || err != nil {
+		t.Fatalf("unchanged snapshot = %q, %q, %v", text, version, err)
+	}
+	const marker = "history-output-marker"
+	if err := c.Send(name, marker); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "changed history", 3*time.Second, func() bool {
+		text, version, err := c.followHistory(name, initial)
+		return err == nil && version != initial && strings.Contains(text, marker)
+	})
+}
+
 func TestCommandName(t *testing.T) {
 	cases := map[string]string{
 		"sh -c 'claude --permission-mode auto'": "claude",

@@ -3,6 +3,9 @@ package org.lam.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import com.termux.terminal.RemoteSession
 import com.termux.terminal.TerminalColors
 import com.termux.terminal.TerminalSession
@@ -26,6 +29,7 @@ class Held(val name: String) {
 
     val output = object : Output {
         override fun onOutput(data: ByteArray) = remote.feed(data)
+        override fun onInputRejected(reason: String) = Pool.showInputWarning(name, reason)
         override fun onClosed(reason: String) {
             synchronized(this@Held) {
                 dead = true
@@ -120,6 +124,11 @@ object Pool {
 
     private val held = LinkedHashMap<String, Held>(16, 0.75f, true)
     private lateinit var appContext: Context
+    private val main = Handler(Looper.getMainLooper())
+
+    fun showInputWarning(name: String, reason: String) {
+        main.post { Toast.makeText(appContext, "$name: $reason", Toast.LENGTH_SHORT).show() }
+    }
 
     /** The view currently showing a session, if any. */
     @Volatile var view: TerminalView? = null

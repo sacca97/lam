@@ -48,24 +48,25 @@ type divider struct {
 
 // guiPane is a session attached for drawing.
 type guiPane struct {
-	p        *embedded
-	view     *termView
-	seen     bool            // drawn this frame
-	lastSeen time.Time       // when it was last drawn
-	endedAt  time.Time       // when its stream ended, for a session of this machine
-	rect     image.Rectangle // where it was drawn last frame, in main-area coordinates
+	p           *embedded
+	view        *termView
+	seen        bool            // drawn this frame
+	hiddenSince time.Time       // zero while the pane is visible
+	endedAt     time.Time       // when its stream ended, for a session of this machine
+	rect        image.Rectangle // where it was drawn last frame, in main-area coordinates
 }
 
 func (*guiPane) isPaneState() {}
 
 // A pane that leaves the screen stays attached for a while, so going back
 // to it is instant: no new connection, no snapshot to wait for. The ones not
-// shown for longest go first once there are too many. A pane attached again
-// gets its scrollback from the server (frameAttachHistory), so letting one go
-// loses nothing, and each kept costs up to about 4.5 MB of history.
+// shown for longest go first once there are too many. Row images are discarded
+// earlier, after a brief grace period for quick switches. A pane attached
+// again gets its scrollback from the server (frameAttachHistory).
 const (
-	hiddenPaneKeep = 2 * time.Minute
-	maxHiddenPanes = 4
+	hiddenPaneKeep     = 2 * time.Minute
+	hiddenRowCacheKeep = time.Second
+	maxHiddenPanes     = 4
 )
 
 // currentLayout is what the main area shows: the selected session's layout,
@@ -87,6 +88,7 @@ func (g *guiApp) placeBeside(name sessionRef, dir splitDir) {
 		return
 	}
 	g.layouts.place(g.selected, name, dir)
+	g.pruneDividers()
 	g.zoomed = false
 	g.saveLayouts()
 	g.selectSession(name)
@@ -95,11 +97,35 @@ func (g *guiApp) placeBeside(name sessionRef, dir splitDir) {
 // dropFromLayouts takes a session out of the split it is in; it keeps running.
 func (g *guiApp) dropFromLayouts(names ...sessionRef) {
 	if g.layouts.drop(names...) {
+		g.pruneDividers()
 		g.saveLayouts()
 	}
 }
 
+func (g *guiApp) pruneDividers() {
+	live := make(map[*paneSplit]bool, len(g.dividers))
+	var visit func(*paneSplit)
+	visit = func(s *paneSplit) {
+		live[s] = true
+		if a, ok := s.a.(*paneSplit); ok {
+			visit(a)
+		}
+		if b, ok := s.b.(*paneSplit); ok {
+			visit(b)
+		}
+	}
+	for _, root := range g.layouts {
+		visit(root)
+	}
+	for s := range g.dividers {
+		if !live[s] {
+			delete(g.dividers, s)
+		}
+	}
+}
+
 func (g *guiApp) saveLayouts() {
+	g.layoutRevision++
 	g.settings.Layouts = g.layouts.saved()
 	saveSettings(g.settings)
 }
@@ -294,16 +320,16 @@ func (g *guiApp) attached(s sessionInfo, p *embedded, err error) *guiPane {
 	if s.agent() == noAgent {
 		p.setWorkingDirectory(s.CWD)
 	}
-	gp := g.adoptPane(ref, p)
-	gp.lastSeen = time.Now()
-	return gp
+	return g.adoptPane(ref, p)
 }
 
 // adoptPane shows an attached session in a pane of its own.
 func (g *guiApp) adoptPane(name sessionRef, p *embedded) *guiPane {
-	v := newTermView(&g.th, g.fb)
+	v := newTermView(&g.th, g.fb, &g.contrast)
 	v.onPress = func() { g.focusPane(name) }
 	v.onLink = g.openTerminalLink
+	v.onPasteError = func(err error) { g.say("Paste failed: %v", err) }
+	v.onInputError = func(err error) { g.say("%s: %v", name.Name, err) }
 	v.linkKey = func() bool { return g.lastMods&(key.ModCtrl|key.ModCommand) != 0 }
 	v.attach(p)
 	gp := &guiPane{p: p, view: v}
@@ -326,9 +352,12 @@ func (g *guiApp) focusedPane() *guiPane { return g.pane(g.selected) }
 
 // layoutPanes draws the layout shown into body.
 func (g *guiApp) layoutPanes(gtx layout.Context, body image.Rectangle) {
-	for _, st := range g.panes {
+	for name, st := range g.panes {
 		if gp, ok := st.(*guiPane); ok {
 			gp.seen = false
+			if gp.p.inputRejected.Swap(false) {
+				g.say("%s: %v", name.Name, errInputRejected)
+			}
 		}
 	}
 	switch root := g.currentLayout().(type) {
@@ -345,24 +374,42 @@ func (g *guiApp) layoutPanes(gtx layout.Context, body image.Rectangle) {
 		g.layoutLeaf(gtx, g.selected, body, false)
 	case nil:
 	}
-	now := time.Now()
+	g.keepHiddenPanes(gtx)
+}
+
+func (g *guiApp) keepHiddenPanes(gtx layout.Context) {
+	now := gtx.Now
 	var hidden []sessionRef
 	for name, st := range g.panes {
 		gp, ok := st.(*guiPane)
 		if !ok {
 			continue
 		}
-		switch {
-		case gp.seen:
-			gp.lastSeen = now
-		case now.Sub(gp.lastSeen) > hiddenPaneKeep:
+		if gp.seen {
+			gp.hiddenSince = time.Time{}
+			continue
+		}
+		if gp.hiddenSince.IsZero() {
+			gp.hiddenSince = now
+		}
+		detachAt := gp.hiddenSince.Add(hiddenPaneKeep)
+		if !now.Before(detachAt) {
 			g.dropPane(name)
-		default:
-			hidden = append(hidden, name)
+			continue
+		}
+		hidden = append(hidden, name)
+		gtx.Execute(op.InvalidateCmd{At: detachAt})
+		if gp.view.lines != nil || gp.view.prevLines != nil {
+			releaseAt := gp.hiddenSince.Add(hiddenRowCacheKeep)
+			if now.Before(releaseAt) {
+				gtx.Execute(op.InvalidateCmd{At: releaseAt})
+			} else {
+				gp.view.releaseRows()
+			}
 		}
 	}
 	if len(hidden) > maxHiddenPanes {
-		slices.SortFunc(hidden, func(a, b sessionRef) int { return g.pane(a).lastSeen.Compare(g.pane(b).lastSeen) })
+		slices.SortFunc(hidden, func(a, b sessionRef) int { return g.pane(a).hiddenSince.Compare(g.pane(b).hiddenSince) })
 		for _, name := range hidden[:len(hidden)-maxHiddenPanes] {
 			g.dropPane(name)
 		}
@@ -508,7 +555,7 @@ func (g *guiApp) measureView(name sessionRef, tf *termFont) *termView {
 	if gp := g.pane(name); gp != nil {
 		v = gp.view
 	} else if v == nil {
-		v = newTermView(&g.th, g.fb)
+		v = newTermView(&g.th, g.fb, &g.contrast)
 		g.probe = v
 	}
 	v.setFont(tf)

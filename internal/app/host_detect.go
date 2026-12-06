@@ -139,13 +139,17 @@ func (h *hostSession) look(w *paneWatch, now time.Time) paneReading {
 		return r
 	}
 	idle := false
+	cpuBusy := w.cpu.Busy(now)
 	switch {
 	case fg != 0:
 		// The shell itself in front: at its prompt, whatever it redraws.
 		idle = isShellProgram(program) && fg == meta.PID
 	case isFallbackShellCommand(meta.Command):
-		busy, err := processHasLiveChildren(meta.PID)
-		idle = err == nil && !busy
+		busy, ok := w.cpu.children, w.cpu.at.Equal(now)
+		if !ok {
+			busy, ok = processChildrenLive(meta.PID, false)
+		}
+		idle = ok && !busy
 	}
 	var lastOutput time.Time
 	if t := h.lastOutputAt.Load(); t != 0 {
@@ -156,7 +160,7 @@ func (h *hostSession) look(w *paneWatch, now time.Time) paneReading {
 		LastOutputAt: lastOutput,
 		RecentBytes:  h.meter.recent(now),
 		IdlePrompt:   idle,
-		CPUBusy:      w.cpu.Busy(now),
+		CPUBusy:      cpuBusy,
 		Agent:        r.Agent != noAgent,
 		AgentStatus:  hook,
 	})

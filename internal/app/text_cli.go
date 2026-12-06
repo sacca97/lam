@@ -144,20 +144,32 @@ func tailCmd(args []string) error {
 	if name == "" {
 		return fmt.Errorf("usage: lam tail <session> [-f]")
 	}
-	prev, err := localClient.History(name)
+	if !follow {
+		text, err := localClient.History(name)
+		if err == nil {
+			fmt.Print(text)
+		}
+		return err
+	}
+	return followHistory(name)
+}
+
+func followHistory(name string) error {
+	prev, version, err := localClient.followHistory(name, "")
 	if err != nil {
 		return err
 	}
 	fmt.Print(prev)
-	if !follow {
-		return nil
-	}
 	for {
 		time.Sleep(time.Second)
-		cur, err := localClient.History(name)
+		cur, next, err := localClient.followHistory(name, version)
 		if err != nil {
 			return err
 		}
+		if next == version {
+			continue
+		}
+		version = next
 		if cur == prev {
 			continue
 		}

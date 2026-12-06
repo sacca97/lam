@@ -17,18 +17,55 @@ func sessionIdentity(s sessionInfo) string {
 	return s.Name + "\x00" + s.PanePID
 }
 
-func filteredSessions(sessions []sessionInfo, query string) []sessionInfo {
-	query = strings.ToLower(strings.TrimSpace(query))
+type sessionSearchFields struct{ name, label, cwd string }
+
+func searchFields(s sessionInfo) sessionSearchFields {
+	return sessionSearchFields{strings.ToLower(s.Name), strings.ToLower(s.Label), strings.ToLower(s.CWD)}
+}
+
+func (s sessionSearchFields) matches(query string) bool {
+	return strings.Contains(s.name, query) || strings.Contains(s.label, query) || strings.Contains(s.cwd, query)
+}
+
+func normalizeSessionQuery(query string) string { return strings.ToLower(strings.TrimSpace(query)) }
+
+// sessionFilter keeps search fields for the current immutable session list.
+type sessionFilter struct {
+	sessions []sessionInfo
+	fields   []sessionSearchFields
+	query    string
+	matches  []sessionInfo
+}
+
+func (f *sessionFilter) visible(sessions []sessionInfo, query string) []sessionInfo {
+	query = strings.TrimSpace(query)
 	if query == "" {
+		*f = sessionFilter{}
 		return sessions
 	}
-	var out []sessionInfo
-	for _, s := range sessions {
-		if strings.Contains(strings.ToLower(s.Name), query) || strings.Contains(strings.ToLower(s.Label), query) || strings.Contains(strings.ToLower(s.CWD), query) {
-			out = append(out, s)
+	if len(sessions) != len(f.sessions) || (len(sessions) > 0 && &sessions[0] != &f.sessions[0]) {
+		f.sessions = sessions
+		clear(f.fields)
+		f.fields = slices.Grow(f.fields[:0], len(sessions))
+		for _, s := range sessions {
+			f.fields = append(f.fields, searchFields(s))
+		}
+		f.query = ""
+	}
+	if f.query == query {
+		return f.matches
+	}
+	f.query = query
+	needle := strings.ToLower(query)
+	// Sidebar rows can hold pointers into the previous result until rebuilt.
+	var matches []sessionInfo
+	for i, s := range f.fields {
+		if s.matches(needle) {
+			matches = append(matches, sessions[i])
 		}
 	}
-	return out
+	f.matches = matches
+	return f.matches
 }
 
 // sessionProject names the folder a session belongs to.

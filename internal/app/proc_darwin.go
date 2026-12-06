@@ -28,6 +28,7 @@ import "C"
 import (
 	"bytes"
 	"encoding/binary"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -93,44 +94,86 @@ func processWorkingDirectory(pid int) string {
 	return existingDir(C.GoString((*C.char)(unsafe.Pointer(&buf[0]))))
 }
 
-// processTree is pid and its living descendants; ok is false when pid is gone.
-// One listing of every process answers for the whole tree.
-func processTree(pid int) (tree []int, ok bool) {
+type processSnapshot struct {
+	children map[int][]int
+	alive    map[int]bool
+}
+
+var processSnapshots struct {
+	sync.Mutex
+	current *processSnapshot
+	until   time.Time
+}
+
+func readProcessSnapshot() *processSnapshot {
 	const zombie = 5 // SZOMB
 	procs, err := unix.SysctlKinfoProcSlice("kern.proc.all")
 	if err != nil {
-		return nil, false
+		return nil
 	}
-	children := map[int][]int{}
+	s := &processSnapshot{children: make(map[int][]int), alive: make(map[int]bool, len(procs))}
 	for _, p := range procs {
 		if p.Proc.P_stat == zombie {
 			continue
 		}
-		children[int(p.Eproc.Ppid)] = append(children[int(p.Eproc.Ppid)], int(p.Proc.P_pid))
-		if int(p.Proc.P_pid) == pid {
-			ok = true
-		}
+		pid, parent := int(p.Proc.P_pid), int(p.Eproc.Ppid)
+		s.children[parent] = append(s.children[parent], pid)
+		s.alive[pid] = true
 	}
-	if !ok {
-		return nil, false
+	return s
+}
+
+// Periodic watches share a short-lived, immutable process listing. Explicit
+// liveness requests can still ask the kernel directly.
+func currentProcessSnapshot(fresh bool) *processSnapshot {
+	if fresh {
+		return readProcessSnapshot()
+	}
+	processSnapshots.Lock()
+	defer processSnapshots.Unlock()
+	if !time.Now().Before(processSnapshots.until) {
+		processSnapshots.current = readProcessSnapshot()
+		processSnapshots.until = time.Now().Add(250 * time.Millisecond)
+	}
+	return processSnapshots.current
+}
+
+func processChildrenLive(pid int, fresh bool) (children, ok bool) {
+	s := currentProcessSnapshot(fresh)
+	return s != nil && len(s.children[pid]) != 0, s != nil && s.alive[pid]
+}
+
+func processTree(pid int) (tree []int, ok bool) {
+	ok = walkLiveProcessTree(pid, func(p int) { tree = append(tree, p) })
+	return tree, ok
+}
+
+func walkLiveProcessTree(pid int, visit func(int)) bool {
+	s := currentProcessSnapshot(false)
+	if s == nil || !s.alive[pid] {
+		return false
 	}
 	var walk func(int, int)
 	walk = func(p, depth int) {
-		tree = append(tree, p)
+		visit(p)
 		if depth == 8 {
 			return
 		}
-		for _, child := range children[p] {
+		for _, child := range s.children[p] {
 			walk(child, depth+1)
 		}
 	}
 	walk(pid, 0)
-	return tree, true
+	return true
 }
 
-// processCPU is the CPU time pid used. macOS does not count the children it
-// reaped, so a burst of short commands shows less than on Linux.
-func processCPU(pid int) (time.Duration, bool) {
-	ns := C.lamCPU(C.int(pid))
-	return time.Duration(ns), ns >= 0
+// macOS does not count already-reaped children in the process's CPU time.
+func processTreeStats(pid int) (cpu time.Duration, children, ok bool) {
+	ok = walkLiveProcessTree(pid, func(p int) {
+		children = children || p != pid
+		if ns := C.lamCPU(C.int(p)); ns >= 0 {
+			cpu += time.Duration(ns)
+		}
+	})
+	return cpu, children, ok
 }

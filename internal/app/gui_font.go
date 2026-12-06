@@ -560,7 +560,33 @@ func (t *termFont) rasterize(text string, style uint8, span int) *glyphMask {
 	if !drawn {
 		return nil
 	}
+	ink := alphaBounds(dst)
+	if ink.Empty() {
+		return nil
+	}
+	// SubImage keeps the origin, including ink that overhangs its cell.
+	dst.Pix = dst.Pix[dst.PixOffset(ink.Min.X, ink.Min.Y):]
+	dst.Rect = ink
 	return &glyphMask{mask: dst, off: image.Pt(-pad, 0)}
+}
+
+func alphaBounds(mask *image.Alpha) image.Rectangle {
+	rect := mask.Rect
+	bounds := image.Rectangle{Min: rect.Max, Max: rect.Min}
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		i := mask.PixOffset(rect.Min.X, y)
+		for x, alpha := range mask.Pix[i : i+rect.Dx()] {
+			if alpha == 0 {
+				continue
+			}
+			x += rect.Min.X
+			bounds.Min.X = min(bounds.Min.X, x)
+			bounds.Min.Y = min(bounds.Min.Y, y)
+			bounds.Max.X = max(bounds.Max.X, x+1)
+			bounds.Max.Y = y + 1
+		}
+	}
+	return bounds
 }
 
 // fallbackFor is the fallback face that has r, at a size where it fits in w

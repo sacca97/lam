@@ -8,6 +8,7 @@ package app
 
 import (
 	"bufio"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -212,6 +213,22 @@ func (c *lamClient) History(name string) (string, error) {
 	return string(resp), err
 }
 
+func (c *lamClient) followHistory(name, version string) (text, next string, err error) {
+	payload, _ := json.Marshal(historyRequest{Name: name, Version: version})
+	resp, err := c.askAbout(reqFollowHistory, name, payload, 5*time.Second)
+	if err != nil {
+		return "", "", err
+	}
+	if len(resp) == 0 {
+		return "", version, nil
+	}
+	next, text, ok := strings.Cut(string(resp), "\n")
+	if !ok || next == "" {
+		return "", "", errors.New("invalid history response")
+	}
+	return text, next, nil
+}
+
 // Send types text into the session followed by Enter.
 func (c *lamClient) Send(name, text string) error {
 	req, _ := json.Marshal(sendRequest{Name: name, Text: text + "\r"})
@@ -305,11 +322,25 @@ func newAttachment(c *lamClient, name string, conn net.Conn, cols, rows int) *at
 // readFrame returns the next frame from the session. Its error means the
 // session ended, its machine cannot be reached or the attachment was closed.
 func (a *attachment) readFrame() (frameType, []byte, error) {
+	return a.readFrameInto(nil)
+}
+
+func (a *attachment) readFrameInto(buf *frameBuffer) (frameType, []byte, error) {
 	for {
-		typ, payload, err := readFrame(a.r)
+		var typ byte
+		var payload []byte
+		var err error
+		if buf == nil {
+			typ, payload, err = readRawFrame(a.r)
+		} else {
+			typ, payload, err = readRawFrameInto(a.r, &buf.header, buf.data)
+		}
 		if err == nil {
+			if buf != nil && cap(payload) <= maxReusableFramePayload {
+				buf.data = payload
+			}
 			a.tries = 0
-			return typ, payload, nil
+			return frameType(typ), payload, nil
 		}
 		a.tries++
 		if a.tries > 3 {
@@ -354,6 +385,36 @@ func (a *attachment) reattach() error {
 	}
 	a.ready.Broadcast()
 	return err
+}
+
+const inputChunkSize = 4096
+
+// writeInput sends one batch of input in frames small enough for the server.
+func (a *attachment) writeInput(data []byte) error {
+	return a.writeInputChunks(frameInput, data)
+}
+
+func (a *attachment) writePaste(data []byte) error {
+	if len(data) <= inputChunkSize {
+		return a.writeInput(data)
+	}
+	var size [4]byte
+	binary.BigEndian.PutUint32(size[:], uint32(len(data)))
+	if err := a.writeFrame(framePasteStart, size[:]); err != nil {
+		return err
+	}
+	return a.writeInputChunks(framePasteChunk, data)
+}
+
+func (a *attachment) writeInputChunks(typ frameType, data []byte) error {
+	for len(data) > 0 {
+		n := min(len(data), inputChunkSize)
+		if err := a.writeFrame(typ, data[:n]); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	return nil
 }
 
 // writeFrame sends a frame to the session. One the server did not take,

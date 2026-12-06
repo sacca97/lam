@@ -25,8 +25,8 @@ FRAME = struct.Struct("!BI")
 COLS, ROWS = 120, 40
 READY = b"perf-fixture-ready"
 BENCHMARKS = (
-    "TermFullRedraw|TermOneRow|TermIdle|TermScroll|TermScrollback|"
-    "TermFrameLatency|LayoutSidebar200|SidebarRows200"
+    "TermFullRedraw|TermOneRow|TermIdle|TermReopen|TermScroll|TermScrollback|"
+    "TermFrameLatency|LayoutSidebar200|SidebarRows200|PaletteMatches200|PaletteTyping200"
 )
 
 # The fixture has a fixed workload, disables terminal-driver echo, and

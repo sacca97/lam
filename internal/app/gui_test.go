@@ -3,10 +3,14 @@
 package app
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
+	"io"
 	"math"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +29,148 @@ import (
 	"gioui.org/unit"
 	gh "go.mitchellh.com/libghostty"
 )
+
+func TestGUILargeBracketedPaste(t *testing.T) {
+	client, peer := net.Pipe()
+	defer peer.Close()
+	if err := peer.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	stream := newAttachment(nil, "paste", client, 80, 24)
+	pane, err := startStreamPane("paste", stream, 80, 24, newDirtyFlag())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pane.close()
+
+	body := bytes.Repeat([]byte("x"), maxFramePayload+1)
+	view := termView{pane: pane, modes: termModes{bracketed: true}}
+	if err := view.pasteBytes(body); err != nil {
+		t.Fatal(err)
+	}
+	const nextInput = "after paste"
+	if err := pane.writeInput([]byte(nextInput)); err != nil {
+		t.Fatal(err)
+	}
+
+	const start, end = "\x1b[200~", "\x1b[201~"
+	want := io.MultiReader(strings.NewReader(start), bytes.NewReader(body), strings.NewReader(end))
+	remaining := len(start) + len(body) + len(end)
+	typ, payload, err := readFrame(peer)
+	if err != nil || typ != framePasteStart || len(payload) != 4 || int(binary.BigEndian.Uint32(payload)) != remaining {
+		t.Fatalf("paste start got type %v, payload %v, error %v", typ, payload, err)
+	}
+	var expected [inputChunkSize]byte
+	for remaining > 0 {
+		typ, payload, err := readFrame(peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if typ != framePasteChunk || len(payload) == 0 || len(payload) > len(expected) || len(payload) > remaining {
+			t.Fatalf("unexpected frame type %v and size %d with %d paste bytes remaining", typ, len(payload), remaining)
+		}
+		part := expected[:len(payload)]
+		if _, err := io.ReadFull(want, part); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(payload, part) {
+			t.Fatalf("paste differed with %d bytes remaining", remaining)
+		}
+		remaining -= len(payload)
+	}
+	typ, payload, err = readFrame(peer)
+	if err != nil || typ != frameInput || string(payload) != nextInput {
+		t.Fatalf("input after paste got type %v, payload %q, error %v", typ, payload, err)
+	}
+}
+
+func TestGUIRefreshDiscardsOlderResponses(t *testing.T) {
+	g := &guiApp{
+		statusSince: map[sessionRef]time.Time{}, lastStatus: map[sessionRef]string{},
+		finishes: newFinishWatcher(), mute: true,
+	}
+	live := []sessionInfo{{Name: "current", Host: "remote"}}
+	if !g.commitSessionRefresh(2, 0, sessionListing{remote: live, remoteOK: true}) {
+		t.Fatal("new response did not update the list")
+	}
+	old := []sessionInfo{{Name: "stopped", Host: "remote"}}
+	if g.commitSessionRefresh(1, 0, sessionListing{remote: old, remoteOK: true}) {
+		t.Fatal("old response changed the list")
+	}
+	g.commitSessionRefresh(3, 0, sessionListing{})
+	if len(g.sessions) != 1 || g.sessions[0].Name != "current" {
+		t.Fatalf("remote fallback used stale data: %v", g.sessions)
+	}
+}
+
+func TestGUIHiddenPaneReleasesRowsAndRedraws(t *testing.T) {
+	e := testPane(t, 200, 60)
+	g := newTestApp(t, e)
+	ref, gp := g.selected, g.focusedPane()
+	v := gp.view
+	defer v.detach()
+	var ops op.Ops
+	var router input.Router
+	gtx := layout.Context{
+		Ops: &ops, Source: router.Source(), Now: time.Now(),
+		Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+	}
+	frame := func() {
+		ops.Reset()
+		g.layoutPanes(gtx, image.Rect(0, 0, 1800, 1140))
+		router.Frame(&ops)
+	}
+	frame()
+	if len(v.lines) < 2 || !v.lines[1].valid {
+		t.Fatal("the pane did not draw its rows")
+	}
+	// Exercise the second row set retained by scroll reuse as well.
+	v.prepareRowReuse()
+	frame()
+	if len(v.prevLines) == 0 {
+		t.Fatal("the pane did not keep its previous rows")
+	}
+	g.selected = sessionRef{}
+	gtx.Now = gtx.Now.Add(10 * time.Minute) // a long idle period while visible
+	frame()
+	if g.pane(ref) != gp || len(v.prevLines) == 0 {
+		t.Fatal("the just-hidden pane lost its attachment or row cache")
+	}
+	if at, ok := router.WakeupTime(); !ok || !at.Equal(gtx.Now.Add(hiddenRowCacheKeep)) {
+		t.Fatalf("row eviction wakeup = %v, %v", at, ok)
+	}
+	gtx.Now = gtx.Now.Add(hiddenRowCacheKeep)
+	frame()
+	if g.pane(ref) != gp || v.lines != nil || v.prevLines != nil || !v.full {
+		t.Fatal("the hidden pane retained rows or lost its attachment")
+	}
+	e.em.Write([]byte("\x1b[Hupdated"))
+	g.selected = ref
+	frame()
+	if g.pane(ref) != gp || len(v.lines) < 2 || !v.lines[1].valid || v.lines[1].cells[0].text != "u" {
+		t.Fatal("the pane did not redraw from its existing terminal")
+	}
+}
+
+func TestGUIContrastCacheSharesEntriesAndEvictsOneAtATime(t *testing.T) {
+	g := newGUIState()
+	a := newTermView(&g.th, g.fb, &g.contrast)
+	b := newTermView(&g.th, g.fb, &g.contrast)
+	bg := color.NRGBA{A: 255}
+	for i := 0; i <= contrastCacheLimit; i++ {
+		fg := color.NRGBA{R: uint8(i), G: uint8(i >> 8), A: 255}
+		a.contrast.legible(fg, bg, 3)
+	}
+	hot := color.NRGBA{R: 1, A: 255}
+	want, ok := g.contrast.colors[contrastKey{hot, bg, 3}]
+	if len(g.contrast.colors) != contrastCacheLimit || !ok {
+		t.Fatal("adding a color at capacity evicted more than one entry")
+	}
+	next := g.contrast.next
+	if got := b.contrast.legible(hot, bg, 3); got != want || g.contrast.next != next {
+		t.Fatal("the other view missed a shared contrast result")
+	}
+}
 
 func testPane(t testing.TB, cols, rows int) *embedded {
 	t.Helper()
@@ -164,13 +310,81 @@ func TestScrollbackAndSelection(t *testing.T) {
 		t.Fatalf("selected %q, want %q", got, first)
 	}
 	v.update()
-	if v.lines[1].cells[0].bg != v.th.Selection {
-		t.Error("selected cells are not highlighted")
+	cells := v.lines[1].cells
+	if cells[0].bg != v.th.Selection || cells[len(first)-1].bg != v.th.Selection || cells[len(first)].bg == v.th.Selection {
+		t.Error("the row selection did not highlight the inclusive cell range")
 	}
 	v.typed()
 	v.update()
 	if v.scrollbar.Offset+v.scrollbar.Len != v.scrollbar.Total || v.sel.active {
 		t.Errorf("typing did not return to the bottom and clear the selection: %+v", v.scrollbar)
+	}
+}
+
+func TestTerminalWideAndCombiningCells(t *testing.T) {
+	e := testPane(t, 12, 3)
+	g := newTestApp(t, e)
+	v := g.focusedPane().view
+	f := newTermFont(14, g.fb)
+	defer f.close()
+	defer v.detach()
+	v.setFont(f)
+	e.em.Write([]byte("界語e\u0301x"))
+	v.update()
+	cells := v.lines[1].cells
+	if cells[0].text != "界" || cells[0].span != 2 || !cells[1].skip ||
+		cells[2].text != "語" || cells[2].span != 2 || !cells[3].skip ||
+		cells[4].text != "e\u0301" || cells[4].span != 1 || cells[5].text != "x" {
+		t.Fatalf("unexpected cells for wide and combining glyphs: %+v", cells[:6])
+	}
+}
+
+func TestTightGlyphMaskPreservesOverhang(t *testing.T) {
+	mask := image.NewAlpha(image.Rect(0, 0, 10, 8))
+	mask.SetAlpha(1, 2, color.Alpha{A: 120})
+	mask.SetAlpha(6, 5, color.Alpha{A: 255})
+	ink := alphaBounds(mask)
+	if ink != image.Rect(1, 2, 7, 6) {
+		t.Fatalf("ink bounds = %v", ink)
+	}
+	offset := image.Pt(-3, 0)
+	base, tight := image.NewRGBA(image.Rect(0, 0, 12, 8)), image.NewRGBA(image.Rect(0, 0, 12, 8))
+	bg, fg := color.NRGBA{B: 75, A: 255}, color.NRGBA{R: 125, G: 50, A: 255}
+	for _, origin := range []int{0, 3} {
+		fillRGBA(base, base.Rect, bg)
+		fillRGBA(tight, tight.Rect, bg)
+		stamp(base, &glyphMask{mask: mask, off: offset}, origin, fg)
+		stamp(tight, &glyphMask{mask: mask.SubImage(ink).(*image.Alpha), off: offset}, origin, fg)
+		if !bytes.Equal(base.Pix, tight.Pix) {
+			t.Fatalf("cropping moved or clipped ink at x=%d", origin)
+		}
+	}
+}
+
+func TestMergedRowBackgroundMatchesCellFills(t *testing.T) {
+	base, merged := image.NewRGBA(image.Rect(0, 0, 32, 3)), image.NewRGBA(image.Rect(0, 0, 32, 3))
+	bg := color.NRGBA{A: 255}
+	red, blue := color.NRGBA{R: 180, A: 255}, color.NRGBA{B: 180, A: 255}
+	cells := []termCell{
+		{bg: red, span: 2},
+		{bg: bg, skip: true},
+		{bg: red, span: 1},
+		{bg: bg, span: 1},
+		{bg: red, span: 1},
+		{bg: blue, span: 1},
+		{bg: blue, span: 1},
+		{bg: bg, span: 1},
+	}
+	fillRGBA(base, base.Rect, bg)
+	const cellW = 4
+	for x, c := range cells {
+		if c.bg != bg && !c.skip {
+			fillRGBA(base, image.Rect(x*cellW, 0, (x+int(c.span))*cellW, 3), c.bg)
+		}
+	}
+	fillRowBackground(merged, cells, cellW, bg)
+	if !bytes.Equal(base.Pix, merged.Pix) {
+		t.Fatal("merged backgrounds changed the rendered pixels")
 	}
 }
 
@@ -860,14 +1074,69 @@ func TestGUIThemesAreReadable(t *testing.T) {
 }
 
 func TestFuzzyScore(t *testing.T) {
-	if fuzzyScore("set", "Settings") < 0 || fuzzyScore("stg", "Settings") < 0 || fuzzyScore("xyz", "Settings") >= 0 {
+	if fuzzyScore("set", "settings") < 0 || fuzzyScore("stg", "settings") < 0 || fuzzyScore("xyz", "settings") >= 0 {
 		t.Fatal("matching")
 	}
-	if fuzzyScore("set", "Settings") >= fuzzyScore("stg", "Settings") {
+	if fuzzyScore("set", "settings") >= fuzzyScore("stg", "settings") {
 		t.Fatal("a substring should beat scattered letters")
 	}
 	if fuzzyScore("", "anything") != 0 {
 		t.Fatal("an empty query matches everything")
+	}
+}
+
+func TestPaletteCacheTracksQuerySessionsAndLayout(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	e := testPane(t, 40, 5)
+	g := newTestApp(t, e)
+	d := &paletteDialog{}
+	d.field.set("CODEX-API")
+	has := func(label string) bool {
+		for _, it := range d.matches(g) {
+			if it.label == label {
+				return true
+			}
+		}
+		return false
+	}
+	if !has("codex-api") || !has("Show codex-api beside") {
+		t.Fatal("uppercase query did not find the session and its split action")
+	}
+	first := &d.items[0]
+	d.field.set("shell-lam")
+	if !has("shell-lam") || &d.items[0] != first {
+		t.Fatal("query change did not reuse the item list")
+	}
+	d.field.set("codex-api")
+	g.layouts.place(g.selected, localRef("codex-api"), splitRight)
+	g.saveLayouts()
+	if has("Show codex-api beside") || !has("codex-api") {
+		t.Fatal("a split mutation did not refresh the available actions")
+	}
+	g.applySessions([]sessionInfo{{Name: "replacement"}}, nil)
+	if has("codex-api") {
+		t.Fatal("a replaced session list left stale results")
+	}
+}
+
+func TestSessionFilterRefreshesAndHidesSelectedSession(t *testing.T) {
+	g := &guiApp{
+		sessions: []sessionInfo{{Name: "old", Label: "Upper Label"}, {Name: "other", CWD: "/other"}},
+		selected: localRef("old"),
+		filter:   "  LABEL ",
+	}
+	if list := g.visible(); len(list) != 1 || list[0].Name != "old" {
+		t.Fatalf("filtered sessions = %v", list)
+	}
+	if _, ok := g.selectedInfo(); !ok {
+		t.Fatal("filter hid a matching selection")
+	}
+	g.sessions = []sessionInfo{{Name: "old", Label: "Different"}, {Name: "new", CWD: "/Label"}}
+	if list := g.visible(); len(list) != 1 || list[0].Name != "new" {
+		t.Fatalf("filtered replacement sessions = %v", list)
+	}
+	if _, ok := g.selectedInfo(); ok {
+		t.Fatal("a filtered-out selection was still available")
 	}
 }
 
@@ -937,7 +1206,7 @@ func TestGUISplitsPanes(t *testing.T) {
 	d.frame()
 	d.frame()
 	found := false
-	for _, it := range g.paletteAll() {
+	for _, it := range g.paletteAll(g.allSessions()) {
 		found = found || it.label == "Show gui-two beside"
 	}
 	if !found {
@@ -989,7 +1258,7 @@ func TestGUISplitsPanes(t *testing.T) {
 	if g.pane(localRef("gui-two")) == nil {
 		t.Fatal("a pane just hidden was let go")
 	}
-	g.pane(localRef("gui-two")).lastSeen = time.Now().Add(-hiddenPaneKeep - time.Second)
+	g.pane(localRef("gui-two")).hiddenSince = time.Now().Add(-hiddenPaneKeep - time.Second)
 	d.frame()
 	if g.pane(localRef("gui-two")) != nil {
 		t.Fatal("a pane hidden for long stayed attached")

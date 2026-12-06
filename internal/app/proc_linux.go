@@ -38,41 +38,63 @@ func processWorkingDirectory(pid int) string {
 
 // processTree is pid and its living descendants; ok is false when pid is gone.
 func processTree(pid int) (tree []int, ok bool) {
-	if _, alive := procStat(pid); !alive {
-		return nil, false
-	}
-	var walk func(int, int)
-	walk = func(p, depth int) {
-		tree = append(tree, p)
-		if depth == 8 {
-			return
-		}
-		for _, child := range procChildren(p) {
-			if _, alive := procStat(child); alive {
-				walk(child, depth+1)
-			}
-		}
-	}
-	walk(pid, 0)
-	return tree, true
+	ok = walkLiveProcessTree(pid, func(p int, _ []string) { tree = append(tree, p) })
+	return tree, ok
 }
 
-// processCPU is the CPU time pid used, with the children it already reaped,
-// so short-lived commands count too.
-func processCPU(pid int) (time.Duration, bool) {
-	f, ok := procStat(pid)
-	if !ok || len(f) < 15 {
-		return 0, false
+func walkLiveProcessTree(pid int, visit func(int, []string)) bool {
+	var walk func(int, int) bool
+	walk = func(p, depth int) bool {
+		fields, alive := procStat(p)
+		if !alive {
+			return false
+		}
+		visit(p, fields)
+		if depth == 8 {
+			return true
+		}
+		for _, child := range procChildren(p) {
+			walk(child, depth+1)
+		}
+		return true
+	}
+	return walk(pid, 0)
+}
+
+func processChildrenLive(pid int, _ bool) (children, ok bool) {
+	if _, alive := procStat(pid); !alive {
+		return false, false
+	}
+	for _, child := range procChildren(pid) {
+		if _, alive := procStat(child); alive {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+func processTreeStats(pid int) (cpu time.Duration, children, ok bool) {
+	ok = walkLiveProcessTree(pid, func(p int, fields []string) {
+		children = children || p != pid
+		cpu += processCPUFields(fields)
+	})
+	return cpu, children, ok
+}
+
+// Include CPU time of already-reaped children so short commands count too.
+func processCPUFields(f []string) time.Duration {
+	if len(f) < 15 {
+		return 0
 	}
 	var ticks int64
 	for _, i := range []int{11, 12, 13, 14} { // utime, stime, cutime, cstime
 		v, err := strconv.ParseInt(f[i], 10, 64)
 		if err != nil {
-			return 0, false
+			return 0
 		}
 		ticks += v
 	}
-	return time.Duration(ticks) * time.Second / 100, true // USER_HZ is 100
+	return time.Duration(ticks) * time.Second / 100 // USER_HZ is 100
 }
 
 // procStat is the fields of /proc/<pid>/stat after the command name (the

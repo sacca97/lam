@@ -150,3 +150,35 @@ func TestKeepAwakeIgnoresAScreenJudgedAgentsRedraws(t *testing.T) {
 		t.Fatal("output of a program not judged from its screen was ignored")
 	}
 }
+
+func TestServerSharesOneKeepAwakeHelperAcrossSessions(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	k, starts := newStubKeepAwake()
+	s := newLamServer()
+	s.awake = k
+	t.Cleanup(func() {
+		k.Release()
+		s.mu.Lock()
+		if s.idle != nil {
+			s.idle.Stop()
+		}
+		s.mu.Unlock()
+	})
+	for _, name := range []string{"awake-first", "awake-second"} {
+		if err := s.create(createRequest{Name: name, CWD: t.TempDir(), Command: "cat"}); err != nil {
+			t.Fatal(err)
+		}
+		h := s.find(name)
+		t.Cleanup(func() {
+			h.kill()
+			waitFor(t, "session cleanup", 5*time.Second, func() bool { return s.find(name) == nil })
+		})
+		if h.awake != k {
+			t.Fatal("the session did not use the server's inhibitor")
+		}
+		h.output([]byte(strings.Repeat("x", 4*activityOutputBytes)))
+	}
+	if !waitHeld(k, true) || starts.Load() != 1 {
+		t.Fatalf("held=%v, helper starts=%d", k.Held(), starts.Load())
+	}
+}

@@ -30,10 +30,13 @@ import (
 type frameType byte
 
 const (
-	frameInput    frameType = 1 // client -> server: raw bytes written to the pty
-	frameOutput   frameType = 2 // server -> client: raw pty output
-	frameResize   frameType = 3 // client -> server: uint16 cols, uint16 rows (big endian)
-	frameSnapshot frameType = 4 // server -> client: redraw of the screen, first frame on attach
+	frameInput         frameType = 1 // client -> server: raw bytes written to the pty
+	frameOutput        frameType = 2 // server -> client: raw pty output
+	frameResize        frameType = 3 // client -> server: uint16 cols, uint16 rows (big endian)
+	frameSnapshot      frameType = 4 // server -> client: redraw of the screen, first frame on attach
+	framePasteStart    frameType = 5 // client -> server: uint32 total bytes of the encoded paste
+	framePasteChunk    frameType = 6 // client -> server: part of an announced paste
+	frameInputRejected frameType = 7 // server -> client: some input was refused
 )
 
 // request is the first frame on a connection to the server socket: one
@@ -61,6 +64,7 @@ const (
 	reqRestorable        request = 43 // -> []manifestEntry
 	reqRestore           request = 44 // []string, the names -> restoreResult
 	reqDiscardRestorable request = 45 // []string, the names
+	reqFollowHistory     request = 46 // historyRequest -> version line and plain text when changed
 )
 
 // changesSessions reports whether the request changes a session or starts
@@ -69,10 +73,15 @@ func (r request) changesSessions() bool {
 	switch r {
 	case reqCreate, reqAttach, reqKill, reqRename, reqSend, reqClearUnread:
 		return true
-	case reqHello, reqHandoff, reqWatch, reqList, reqHistory, reqStatus,
+	case reqHello, reqHandoff, reqWatch, reqList, reqHistory, reqFollowHistory, reqStatus,
 		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable:
 	}
 	return false
+}
+
+type historyRequest struct {
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"`
 }
 
 // answer is the server's reply to a request.
@@ -147,6 +156,8 @@ func (e serverRefusal) Error() string { return string(e) }
 // maxFramePayload bounds what a peer may make us allocate.
 const maxFramePayload = 16 << 20
 
+const maxReusableFramePayload = 256 << 10
+
 // detachKeys are the bytes that detach `lam attach` (Ctrl+Space, Ctrl+\).
 const detachKeys = "\x00\x1c"
 
@@ -179,6 +190,10 @@ func readFrame(r io.Reader) (frameType, []byte, error) {
 
 func readRawFrame(r io.Reader) (typ byte, payload []byte, err error) {
 	var hdr [5]byte
+	return readRawFrameInto(r, &hdr, nil)
+}
+
+func readRawFrameInto(r io.Reader, hdr *[5]byte, buf []byte) (typ byte, payload []byte, err error) {
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return 0, nil, err
 	}
@@ -186,11 +201,21 @@ func readRawFrame(r io.Reader) (typ byte, payload []byte, err error) {
 	if n > maxFramePayload {
 		return 0, nil, fmt.Errorf("frame too large: %d bytes", n)
 	}
-	payload = make([]byte, n)
+	if buf == nil || int(n) > cap(buf) {
+		buf = make([]byte, n)
+	}
+	payload = buf[:n]
 	if _, err := io.ReadFull(r, payload); err != nil {
 		return 0, nil, err
 	}
 	return hdr[0], payload, nil
+}
+
+// frameBuffer lends its payload until the next read. Large snapshots are
+// returned without retaining their backing storage in the buffer.
+type frameBuffer struct {
+	header [5]byte
+	data   []byte
 }
 
 // readAnswer reads the server's answer to a request.
@@ -382,12 +407,17 @@ func runAttach(name string) error {
 }
 
 // copyOutput writes a session's output to out until the session ends.
-func copyOutput(stream *attachment, out io.Writer, ended chan<- error) {
+func copyOutput(stream *attachment, out, warnings io.Writer, ended chan<- error) {
+	var buf frameBuffer
 	for {
-		typ, payload, err := stream.readFrame()
+		typ, payload, err := stream.readFrameInto(&buf)
 		if err != nil {
 			ended <- nil // a closed session is a normal end to attach
 			return
+		}
+		if typ == frameInputRejected {
+			_, _ = fmt.Fprintf(warnings, "\r\nlam: %v\r\n", errInputRejected)
+			continue
 		}
 		if typ != frameSnapshot && typ != frameOutput {
 			continue
@@ -450,7 +480,7 @@ func runAttachConnection(name string, stream *attachment) error {
 	sendSize()
 
 	ended := make(chan error, 1)
-	go copyOutput(stream, stdout, ended)
+	go copyOutput(stream, stdout, os.Stderr, ended)
 	detached := make(chan struct{})
 	go copyInput(stdin, send, detached)
 

@@ -64,9 +64,10 @@ type guiApp struct {
 	copyQueue   []string // text programs copied with OSC 52, for the next frame
 	copyHooked  bool
 	th          guiTheme
-	win         *app.Window
+	win         *app.Window // set before the application starts its workers
 	dirty       *dirtyFlag
 	shaper      *text.Shaper
+	contrast    contrastCache
 	shapes      [2]map[shapeKey]shapedLine // this generation and the last: see shape
 	rowBuf      rowBuffers                 // reused by sidebarRows every frame
 	fb          *fallbackFonts
@@ -76,43 +77,50 @@ type guiApp struct {
 	autoConnect string                     // a host to connect to once the window is up (lam ssh HOST)
 	link        atomic.Pointer[remoteLink] // the host connected, nil when none
 	upd         guiUpdate                  // the newer release, if any, and the install
+	refreshMu   sync.Mutex                 // orders refresh commits and host switches
+	refreshSeq  uint64
+	appliedSeq  uint64
+	lastRemote  []sessionInfo // the connected host's last successful listing
 
 	// Shared with the list refresher and notification callbacks.
 	mu            sync.Mutex
 	sessions      []sessionInfo
-	lastRemote    []sessionInfo // the host's last listing that worked, shown while its link is down
-	listed        bool          // the list was read at least once
+	listed        bool // the list was read at least once
 	listErr       string
-	openReq       sessionRef
 	windowFocused bool
 	mute          bool
 	nativeWindow                           // the platform's window handle, to style its title bar
 	statusSince   map[sessionRef]time.Time // when each session's status last changed
 	lastStatus    map[sessionRef]string
+	seenStatus    map[sessionRef]bool
 
 	// Everything below belongs to the UI goroutine.
+	openReq     sessionRef
 	login       *sshLogin    // a pane where ssh asks to log in
 	gen         atomic.Int64 // counts backend switches
 	selected    sessionRef
 	filter      string
+	filterCache sessionFilter
 	title       string // the window title now set
 	toasts      []toast
 	filterEd    textField       // the search field's editor; filter is its text
 	foldedHosts map[string]bool // machines folded in the sidebar
 	focus       guiFocus
 
-	layouts    paneLayouts              // the split layouts, saved in the settings
-	dividers   map[*paneSplit]*divider  // the splits' dividers under the pointer
-	panes      map[sessionRef]paneState // the sessions started or attached for drawing
-	zoomed     bool                     // the selected pane fills the main area
-	probe      *termView                // measures the grid of a pane not attached yet
-	termFont   *termFont                // shared terminal font across panes
-	termFontPx float64
-	emptyTried bool // a shell was started for an empty machine
+	layouts        paneLayouts // the split layouts, saved in the settings
+	layoutRevision uint64
+	dividers       map[*paneSplit]*divider  // the splits' dividers under the pointer
+	panes          map[sessionRef]paneState // the sessions started or attached for drawing
+	zoomed         bool                     // the selected pane fills the main area
+	probe          *termView                // measures the grid of a pane not attached yet
+	termFont       *termFont                // shared terminal font across panes
+	termFontPx     float64
+	emptyTried     bool // a shell was started for an empty machine
 
 	overlay overlay // the menu or dialog open, nil when none
 
-	clicks     map[clickID]*widget.Clickable
+	clicks     map[clickID]cachedClick
+	clickFrame uint64
 	keyFilters []event.Filter
 	list       layout.List
 	uiMu       sync.Mutex
@@ -198,7 +206,7 @@ func newGUIState() *guiApp {
 		foldedHosts: map[string]bool{},
 		panes:       map[sessionRef]paneState{},
 		dividers:    map[*paneSplit]*divider{},
-		clicks:      map[clickID]*widget.Clickable{},
+		clicks:      map[clickID]cachedClick{},
 		statusSince: map[sessionRef]time.Time{},
 		lastStatus:  map[sessionRef]string{},
 	}
@@ -219,11 +227,7 @@ func newGUIState() *guiApp {
 		termFonts() // the terminal font too, before the answers are saved
 		saveFontCache()
 	}()
-	g.fb = newFallbackFonts(func() {
-		if g.win != nil {
-			g.win.Invalidate()
-		}
-	})
+	g.fb = newFallbackFonts(g.wake)
 	g.layouts = loadLayouts(g.settings.Layouts)
 	return g
 }
@@ -231,6 +235,7 @@ func newGUIState() *guiApp {
 // newGUIApp builds the application on this machine's sessions.
 func newGUIApp() *guiApp {
 	g := newGUIState()
+	g.win = new(app.Window)
 	if dir, err := startDirectory(); err == nil {
 		g.launchDir = dir
 	}
@@ -272,7 +277,11 @@ func (g *guiApp) applySessions(list []sessionInfo, err error) (changed bool) {
 	// Note when each session's status changes, for "working · 4m". A status
 	// seen for the first time has no known start.
 	now := time.Now()
-	seen := map[sessionRef]bool{}
+	if g.seenStatus == nil {
+		g.seenStatus = make(map[sessionRef]bool, len(list))
+	}
+	seen := g.seenStatus
+	clear(seen)
 	for _, s := range list {
 		seen[s.ref()] = true
 		status := s.Phase().String()
@@ -304,10 +313,34 @@ func (g *guiApp) refreshAsync() {
 // refreshSessions re-reads the session list and reports whether the window
 // needs a redraw because of it.
 func (g *guiApp) refreshSessions() (changed bool) {
+	g.refreshMu.Lock()
+	g.refreshSeq++
+	seq := g.refreshSeq
 	gen := g.gen.Load()
-	list, err := g.listAll()
-	if g.gen.Load() != gen {
-		return false // the window moved to another host meanwhile
+	link := g.link.Load()
+	g.refreshMu.Unlock()
+	return g.commitSessionRefresh(seq, gen, listSessionsOn(link))
+}
+
+type sessionListing struct {
+	local, remote []sessionInfo
+	remoteOK      bool
+	err           error
+}
+
+func (g *guiApp) commitSessionRefresh(seq uint64, gen int64, listing sessionListing) (changed bool) {
+	g.refreshMu.Lock()
+	defer g.refreshMu.Unlock()
+	if g.gen.Load() != gen || seq <= g.appliedSeq {
+		return false
+	}
+	g.appliedSeq = seq
+	list, err := listing.local, listing.err
+	if err == nil {
+		if listing.remoteOK {
+			g.lastRemote = listing.remote
+		}
+		list = append(list, g.lastRemote...)
 	}
 	changed = g.applySessions(list, err)
 	if err != nil {
@@ -349,11 +382,10 @@ func (g *guiApp) notifyChanges(list []sessionInfo, skip func(sessionInfo) bool) 
 // notifyOpen posts a notification that brings the window up on the session.
 func (g *guiApp) notifyOpen(name sessionRef, title, body string) {
 	notify(title, body, func() {
-		g.mu.Lock()
-		g.openReq = name
-		g.mu.Unlock()
-		g.win.Perform(system.ActionRaise)
-		g.win.Invalidate()
+		g.onUI(func() {
+			g.openReq = name
+			g.win.Perform(system.ActionRaise)
+		})
 	})
 }
 
@@ -408,7 +440,6 @@ func (g *guiApp) setTheme(name string) {
 }
 
 func (g *guiApp) run() error {
-	g.win = new(app.Window)
 	g.win.Option(app.Title("lam"), app.Size(1240, 780), app.MinSize(560, 340))
 	if guiOwnTitleBar || guiMac {
 		// On macOS this keeps the native buttons, moved into the sidebar's top
@@ -420,8 +451,10 @@ func (g *guiApp) run() error {
 			g.win.Invalidate()
 		}
 	}()
-	g.watch = newSessionWatch()
-	go g.pollSessions()
+	finished := make(chan struct{})
+	defer close(finished)
+	g.watch = newSessionWatchUntil(finished)
+	go g.pollSessions(finished)
 	g.startUpdateChecks()
 	// Killed rather than closed: close the window the normal way, so the
 	// temporary shell is still cleaned up.
@@ -429,15 +462,17 @@ func (g *guiApp) run() error {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(stop)
 	go func() {
-		for range stop {
-			g.win.Perform(system.ActionClose)
+		select {
+		case <-stop:
+			g.onUI(func() { g.win.Perform(system.ActionClose) })
+		case <-finished:
 		}
 	}()
 	var ops op.Ops
 	for {
 		ev := g.win.Event()
 		g.platformEvent(ev)
-		switch e := ev.(type) { //nolint:exhaustive // the window's other events need nothing from lam
+		switch e := ev.(type) { //nolint:exhaustive // other events can wake UI tasks without drawing
 		case app.DestroyEvent:
 			g.shutdown()
 			return e.Err
@@ -448,20 +483,27 @@ func (g *guiApp) run() error {
 			g.layout(gtx)
 			e.Frame(gtx.Ops)
 		}
+		// A minimized window can receive a wake without a frame.
+		g.runUITasks()
 	}
 }
 
 // pollSessions re-reads the session list when the server says it changed, or
 // every pollInterval.
-func (g *guiApp) pollSessions() {
+func (g *guiApp) pollSessions(done <-chan struct{}) {
+	timer := time.NewTimer(g.pollInterval())
+	defer timer.Stop()
 	for {
 		select {
+		case <-done:
+			return
 		case <-g.watch.events: // the server says something changed
-		case <-time.After(g.pollInterval()):
+		case <-timer.C:
 		}
 		if g.refreshSessions() {
 			g.win.Invalidate()
 		}
+		timer.Reset(g.pollInterval())
 	}
 }
 
@@ -499,12 +541,16 @@ func (g *guiApp) allSessions() []sessionInfo {
 	return g.sessions
 }
 
-func (g *guiApp) visible() []sessionInfo { return filteredSessions(g.allSessions(), g.filter) }
+func (g *guiApp) visible() []sessionInfo { return g.filterCache.visible(g.allSessions(), g.filter) }
 
 func (g *guiApp) selectedInfo() (sessionInfo, bool) {
-	for _, s := range g.visible() {
+	for _, s := range g.allSessions() {
 		if s.ref() == g.selected {
-			return s, true
+			query := normalizeSessionQuery(g.filter)
+			if query == "" || searchFields(s).matches(query) {
+				return s, true
+			}
+			break
 		}
 	}
 	return sessionInfo{}, false
@@ -697,7 +743,7 @@ func (g *guiApp) focusedView() *termView {
 	return nil
 }
 
-// onUI queues f to run on the UI goroutine at the start of the next frame.
+// onUI queues f for the window's event loop and wakes it.
 func (g *guiApp) onUI(f func()) {
 	g.uiMu.Lock()
 	g.uiTasks = append(g.uiTasks, f)
@@ -717,6 +763,7 @@ func (g *guiApp) runUITasks() {
 }
 
 func (g *guiApp) layout(gtx layout.Context) {
+	g.clickFrame++
 	g.runUITasks()
 	g.flushProgramCopies(gtx)
 	g.watchSSHLogin()
@@ -730,10 +777,8 @@ func (g *guiApp) layout(gtx layout.Context) {
 	// Cleared before the terminals are read: output that arrives while this
 	// frame is drawn sets it again and wakes the next one.
 	g.dirty.Store(false)
-	g.mu.Lock()
 	req := g.openReq
 	g.openReq = sessionRef{}
-	g.mu.Unlock()
 	if req.Name != "" {
 		g.filter = ""
 		g.selectSession(req)
@@ -804,6 +849,18 @@ func (g *guiApp) layout(gtx layout.Context) {
 	event.Op(gtx.Ops, &g.pressTag)
 	st.Pop()
 	pt.Pop()
+	g.pruneClickables()
+}
+
+func (g *guiApp) pruneClickables() {
+	if g.clickFrame%64 != 0 {
+		return
+	}
+	for id, c := range g.clicks {
+		if g.clickFrame-c.lastUsed > 2 {
+			delete(g.clicks, id)
+		}
+	}
 }
 
 func (g *guiApp) setHideSide(hide bool) {
@@ -1072,16 +1129,19 @@ type clickID struct {
 	i    int
 }
 
+type cachedClick struct {
+	widget   *widget.Clickable
+	lastUsed uint64
+}
+
 func (g *guiApp) clickable(id clickID) *widget.Clickable {
 	c := g.clicks[id]
-	if c == nil {
-		if len(g.clicks) > 2048 { // ids of gone rows pile up; clickables hold no state worth keeping
-			clear(g.clicks)
-		}
-		c = new(widget.Clickable)
-		g.clicks[id] = c
+	if c.widget == nil {
+		c.widget = new(widget.Clickable)
 	}
-	return c
+	c.lastUsed = g.clickFrame
+	g.clicks[id] = c
+	return c.widget
 }
 
 // rightClick is a clickable's tag for the right clicks on it, which open

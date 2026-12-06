@@ -254,6 +254,8 @@ func (c *Client) Close() {
 type Output interface {
 	// OnOutput gets raw terminal bytes (the first call redraws the screen).
 	OnOutput(data []byte)
+	// OnInputRejected reports a warning while the session stays open.
+	OnInputRejected(reason string)
 	// OnClosed is called once when the session or connection ends.
 	OnClosed(reason string)
 }
@@ -272,6 +274,10 @@ func (c *Client) Attach(name string, cols, rows int, out Output) (*Terminal, err
 	go func() {
 		for {
 			data, err := a.ReadOutput()
+			if errors.Is(err, app.ErrMobileInputRejected) {
+				out.OnInputRejected(err.Error())
+				continue
+			}
 			if err != nil {
 				out.OnClosed(err.Error())
 				return

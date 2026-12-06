@@ -40,11 +40,8 @@ func (g *guiApp) clientFor(host string) (*lamClient, error) {
 	return nil, fmt.Errorf("not connected to %s", host)
 }
 
-// listAll is this machine's sessions and the connected host's. A host that
-// cannot be read does not hide the local ones: its last listing stays, so
-// nothing is torn down while the link comes back.
-func (g *guiApp) listAll() ([]sessionInfo, error) {
-	l := g.link.Load()
+// listSessionsOn reads both machines before the refresh commits either list.
+func listSessionsOn(l *remoteLink) sessionListing {
 	type result struct {
 		list []sessionInfo
 		err  error
@@ -56,20 +53,12 @@ func (g *guiApp) listAll() ([]sessionInfo, error) {
 			done <- result{list, err}
 		}()
 	}
-	list, err := localClient.List()
+	local, err := localClient.List()
 	if err != nil || l == nil {
-		return list, err
+		return sessionListing{local: local, err: err}
 	}
 	res := <-done
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.link.Load() != l {
-		return list, nil // replaced while reading
-	}
-	if res.err == nil {
-		g.lastRemote = res.list
-	}
-	return append(list, g.lastRemote...), nil
+	return sessionListing{local: local, remote: res.list, remoteOK: res.err == nil}
 }
 
 // stopAll stops sessions, each on its machine, and describes each failure.
@@ -343,24 +332,25 @@ func (g *guiApp) switchLink(l *remoteLink) {
 		}
 		g.mu.Unlock()
 	}
+	g.refreshMu.Lock()
 	g.gen.Add(1) // a refresh of the old host in flight must not land
 	g.link.Store(l)
-	g.gen.Add(1)
+	g.finishes.reset()
+	g.lastRemote = nil
+	g.mu.Lock()
+	g.sessions = slices.DeleteFunc(slices.Clone(g.sessions), func(s sessionInfo) bool { return s.Host != "" })
+	g.mu.Unlock()
+	g.refreshMu.Unlock()
 	if old != nil {
 		old.Close()
 	}
-	g.finishes.reset()
-	g.mu.Lock()
-	g.lastRemote = nil
-	g.sessions = slices.DeleteFunc(slices.Clone(g.sessions), func(s sessionInfo) bool { return s.Host != "" })
-	g.mu.Unlock()
 	switch {
 	case l != nil:
 		g.say("Connected to %s", l.host)
 	case old != nil:
 		g.say("Disconnected from %s", old.host)
 	}
-	go g.refreshSessions()
+	g.refreshAsync()
 	g.wake()
 }
 

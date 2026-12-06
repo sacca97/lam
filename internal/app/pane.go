@@ -22,7 +22,8 @@ type embedded struct {
 	name           string
 	identity       string
 	stream         *attachment    // the session's stream from its server
-	out            chan hostFrame // frames for the writer goroutine
+	out            chan hostFrame // writes for the writer goroutine, with each paste as one item
+	pendingBytes   atomic.Int64   // queued and in-flight payloads
 	send           func([]byte)   // how the interface's own reports (mouse) reach the session
 	em             *termEmu
 	terminalMu     sync.RWMutex
@@ -31,6 +32,7 @@ type embedded struct {
 	cwdMu          sync.RWMutex
 	cwd            string
 	done           atomic.Bool
+	inputRejected  atomic.Bool
 	started        time.Time
 }
 
@@ -111,53 +113,82 @@ func startStreamPane(name string, stream *attachment, cols, rows int, dirty *dir
 	// Writes to a stalled link block, so the interface only queues frames; this
 	// goroutine ends when the stream is closed, which fails its write.
 	e.out = make(chan hostFrame, 1024)
-	go func() {
-		for {
-			select {
-			case f := <-e.out:
-				if stream.writeFrame(f.typ, f.payload) != nil {
-					return
-				}
-			case <-readerDone:
-				return
-			}
-		}
-	}()
+	go e.writeStream(readerDone)
 	go func() {
 		defer stop()
 		defer close(readerDone)
-		for {
-			typ, payload, err := stream.readFrame()
-			if err != nil {
-				e.done.Store(true)
-				dirty.Store(true)
-				return
-			}
-			if typ == frameSnapshot || typ == frameOutput {
-				e.terminalMu.Lock()
-				e.em.Write(payload)
-				e.terminalMu.Unlock()
-				dirty.Store(true)
-			}
-		}
+		e.readStream(dirty)
 	}()
 	return e, nil
 }
 
-// writeInput sends bytes to the session as if typed.
-func (e *embedded) writeInput(data []byte) error {
-	return e.queueFrame(frameInput, data)
+func (e *embedded) writeStream(readerDone <-chan struct{}) {
+	for {
+		select {
+		case f := <-e.out:
+			var err error
+			switch f.typ {
+			case frameInput:
+				err = e.stream.writeInput(f.payload)
+			case framePasteStart:
+				err = e.stream.writePaste(f.payload)
+			case frameResize, frameOutput, frameSnapshot, framePasteChunk, frameInputRejected:
+				err = e.stream.writeFrame(f.typ, f.payload)
+			}
+			e.pendingBytes.Add(-int64(len(f.payload)))
+			if err != nil {
+				return
+			}
+		case <-readerDone:
+			return
+		}
+	}
 }
 
-// queueFrame hands a frame to the writer goroutine without ever waiting on the
-// link. A full queue means the link is stalled: the frame is refused.
+func (e *embedded) readStream(dirty *dirtyFlag) {
+	var buf frameBuffer
+	for {
+		typ, payload, err := e.stream.readFrameInto(&buf)
+		if err != nil {
+			e.done.Store(true)
+			dirty.Store(true)
+			return
+		}
+		switch typ {
+		case frameInputRejected:
+			e.inputRejected.Store(true)
+			dirty.Store(true)
+		case frameSnapshot, frameOutput:
+			e.terminalMu.Lock()
+			e.em.Write(payload)
+			e.terminalMu.Unlock()
+			dirty.Store(true)
+		case frameInput, frameResize, framePasteStart, framePasteChunk: // client frames
+		}
+	}
+}
+
+// writeInput sends bytes to the session as if typed.
+func (e *embedded) writeInput(data []byte) error {
+	return e.queueFrame(frameInput, append([]byte(nil), data...))
+}
+
+// queueFrame hands ownership of payload to the writer without waiting on the
+// link. An input batch takes one slot even when it needs many wire frames.
 func (e *embedded) queueFrame(typ frameType, payload []byte) error {
-	select {
-	case e.out <- hostFrame{typ: typ, payload: append([]byte(nil), payload...)}:
-		return nil
-	default:
+	if e.done.Load() {
 		return errors.New("connection is not accepting input")
 	}
+	size := int64(len(payload))
+	if e.pendingBytes.Add(size) <= maxPendingInput {
+		select {
+		case e.out <- hostFrame{typ: typ, payload: payload}:
+			return nil
+		default:
+		}
+	}
+	e.pendingBytes.Add(-size)
+	return errors.New("pane input queue is full")
 }
 
 func (e *embedded) setWorkingDirectory(cwd string) {

@@ -102,6 +102,21 @@ func BenchmarkTermIdle(b *testing.B) {
 	}
 }
 
+// BenchmarkTermReopen measures the first frame after a hidden pane's row
+// images were released. The session, font and glyph cache stay warm.
+func BenchmarkTermReopen(b *testing.B) {
+	bt := newBenchTerm(b)
+	bt.fill(0)
+	bt.frame()
+	v := bt.g.focusedPane().view
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		v.releaseRows()
+		bt.frame()
+	}
+}
+
 // BenchmarkTermScroll scrolls the screen a line at a time, as a program
 // printing output does.
 func BenchmarkTermScroll(b *testing.B) {
@@ -133,7 +148,8 @@ func BenchmarkTermScrollback(b *testing.B) {
 	}
 }
 
-func benchSidebarApp(n int) *guiApp {
+func benchSidebarApp() *guiApp {
+	const n = 200
 	g := newGUIState()
 	g.settings = defaultSettings()
 	g.settings.GUIFontSize = defaultGUIFontSize
@@ -160,7 +176,7 @@ func benchSidebarApp(n int) *guiApp {
 }
 
 func BenchmarkLayoutSidebar200(b *testing.B) {
-	g := benchSidebarApp(200)
+	g := benchSidebarApp()
 	var ops op.Ops
 	gtx := layout.Context{
 		Ops: &ops, Now: time.Now(), Constraints: layout.Exact(image.Pt(300, 800)),
@@ -176,7 +192,7 @@ func BenchmarkLayoutSidebar200(b *testing.B) {
 }
 
 func BenchmarkSidebarRows200(b *testing.B) {
-	g := benchSidebarApp(200)
+	g := benchSidebarApp()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -207,13 +223,27 @@ func BenchmarkHoverLink(b *testing.B) {
 }
 
 func BenchmarkPaletteMatches200(b *testing.B) {
-	g := benchSidebarApp(200)
+	g := benchSidebarApp()
 	g.openPalette()
 	d := g.overlay.(*paletteDialog)
 	d.field.set("agent-1")
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
+		_ = d.matches(g)
+	}
+}
+
+func BenchmarkPaletteTyping200(b *testing.B) {
+	g := benchSidebarApp()
+	g.openPalette()
+	d := g.overlay.(*paletteDialog)
+	queries := [...]string{"a", "ag", "agent-1", "agent-10"}
+	_ = d.matches(g)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		d.field.set(queries[i%len(queries)])
 		_ = d.matches(g)
 	}
 }

@@ -99,6 +99,7 @@ func (s *lamServer) handOff(conn *net.UnixConn) {
 			break
 		}
 	}
+	s.awake.Release()
 	s.exit(0)
 }
 
@@ -342,7 +343,6 @@ func (s *lamServer) receive(conn *net.UnixConn) error {
 			h.setReason("command exited")
 			close(h.exited)
 		})
-		h.startLoops()
 		s.addLocked(h)
 	}
 	s.mu.Unlock()

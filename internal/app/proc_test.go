@@ -46,7 +46,7 @@ func TestProcessTreeCPUCountsChildren(t *testing.T) {
 	if !ok || len(tree) < 2 {
 		t.Fatalf("tree of %d = %v, %v; want the shell and its child", pid, tree, ok)
 	}
-	if cpu, ok := processTreeCPU(pid); !ok || cpu < 50*time.Millisecond {
+	if cpu, children, ok := processTreeStats(pid); !ok || !children || cpu < 50*time.Millisecond {
 		t.Fatalf("CPU of a busy tree = %v, %v", cpu, ok)
 	}
 	if _, ok := processTree(1 << 30); ok {

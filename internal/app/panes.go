@@ -112,6 +112,7 @@ func (ls *paneLayouts) drop(names ...sessionRef) bool {
 			out = append(out, kept)
 		}
 	}
+	clear((*ls)[len(out):])
 	*ls = out
 	return changed
 }

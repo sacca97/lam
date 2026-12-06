@@ -110,11 +110,12 @@ func (m *outputMeter) sumLocked(sec int64) int {
 // cpuSampler reports whether a process tree used CPU since it last looked. It
 // only looks at the processes when asked, and at most once per activityCPUInterval.
 type cpuSampler struct {
-	pid  int
-	at   time.Time
-	cpu  time.Duration
-	busy bool
-	run  int // consecutive samples over the threshold
+	pid      int
+	at       time.Time
+	cpu      time.Duration
+	busy     bool
+	run      int  // consecutive samples over the threshold
+	children bool // live children at the last successful sample
 }
 
 func (c *cpuSampler) Busy(now time.Time) bool {
@@ -129,7 +130,7 @@ func (c *cpuSampler) Busy(now time.Time) bool {
 		// burst or invent one. Start over and answer from the next sample.
 		c.at, c.busy, c.run = time.Time{}, false, 0
 	}
-	cpu, ok := processTreeCPU(c.pid)
+	cpu, children, ok := processTreeStats(c.pid)
 	if !ok {
 		c.busy = false
 		return false
@@ -143,19 +144,8 @@ func (c *cpuSampler) Busy(now time.Time) bool {
 		}
 		c.busy = c.run >= activityCPUStreak
 	}
-	c.at, c.cpu = now, cpu
+	c.at, c.cpu, c.children = now, cpu, children
 	return c.busy
-}
-
-// processTreeCPU adds up the CPU time of pid and its descendants.
-func processTreeCPU(pid int) (total time.Duration, ok bool) {
-	tree, ok := processTree(pid)
-	for _, p := range tree {
-		if t, good := processCPU(p); good {
-			total += t
-		}
-	}
-	return total, ok
 }
 
 // hookSaysWorking reads a report from Claude's hooks: anything but waiting
