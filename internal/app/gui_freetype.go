@@ -69,10 +69,9 @@ func ftInit() bool {
 
 // ftFace is one font file at one size, in one weight.
 type ftFace struct {
-	face           C.FT_Face
-	bold, oblique  bool // synthesized
-	ascent, height int
-	descent        int
+	face            C.FT_Face
+	bold, oblique   bool // synthesized
+	ascent, descent int
 }
 
 // openFTFace opens a font at px pixels. bold asks for a bold weight: a
@@ -98,12 +97,13 @@ func openFTFace(f *fontFile, px float64, bold, oblique bool) *ftFace {
 	m := face.size.metrics
 	ff.ascent = int((m.ascender + 63) >> 6)
 	ff.descent = int((-m.descender + 63) >> 6)
-	ff.height = int((m.height + 63) >> 6)
 	return ff
 }
 
+func (f *ftFace) metrics() (int, int) { return f.ascent, f.descent }
+
 func (f *ftFace) close() {
-	if f != nil && f.face != nil {
+	if f.face != nil {
 		C.FT_Done_Face(f.face)
 		f.face = nil
 	}
@@ -196,5 +196,3 @@ func boolC(b bool) C.int {
 	}
 	return 0
 }
-
-const haveFreeType = true

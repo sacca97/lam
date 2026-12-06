@@ -94,23 +94,14 @@ func desktopFont(mono bool) string {
 // Terminal.app (or installed from Apple), else Menlo, which every macOS has.
 func macMonoFiles() ([4]*fontFile, bool) {
 	var files [4]*fontFile
-	for _, dir := range []string{
-		"/System/Applications/Utilities/Terminal.app/Contents/Resources/Fonts",
-		"/Applications/Utilities/Terminal.app/Contents/Resources/Fonts",
-	} {
-		names := [4]string{"SFMono-Regular.otf", "SFMono-Bold.otf", "SFMono-RegularItalic.otf", "SFMono-BoldItalic.otf"}
-		for s, n := range names {
-			files[s] = loadFontFile(filepath.Join(dir, n), 0)
-		}
-		if files[styleRegular] != nil {
-			return files, true
-		}
-	}
 	home, _ := os.UserHomeDir()
-	for _, dir := range []string{"/Library/Fonts", filepath.Join(home, "Library", "Fonts")} {
-		names := [4]string{"SF-Mono-Regular.otf", "SF-Mono-Bold.otf", "SF-Mono-RegularItalic.otf", "SF-Mono-BoldItalic.otf"}
-		for s, n := range names {
-			files[s] = loadFontFile(filepath.Join(dir, n), 0)
+	for _, at := range [][2]string{
+		{"/System/Applications/Utilities/Terminal.app/Contents/Resources/Fonts", "SFMono-"},
+		{"/Applications/Utilities/Terminal.app/Contents/Resources/Fonts", "SFMono-"},
+		{"/Library/Fonts", "SF-Mono-"}, {filepath.Join(home, "Library", "Fonts"), "SF-Mono-"},
+	} {
+		for s, n := range [4]string{"Regular", "Bold", "RegularItalic", "BoldItalic"} {
+			files[s] = loadFontFile(filepath.Join(at[0], at[1]+n+".otf"), 0)
 		}
 		if files[styleRegular] != nil {
 			return files, true
@@ -319,25 +310,106 @@ type glyphMask struct {
 	off  image.Point
 }
 
+// glyphFace is a font file at one size: FreeType's where it is available,
+// hinted as the desktop hints its own text, else x/image's.
+type glyphFace interface {
+	has(r rune) bool
+	advance(r rune) (float64, bool) // in pixels
+	// draw renders r with its origin at (x, baseline) into dst, combining
+	// with what is there, and reports whether the font has it.
+	draw(dst *image.Alpha, r rune, x, baseline int) bool
+	metrics() (ascent, descent int)
+	close()
+}
+
+// openFace opens f at px pixels; bold and italic ask for them to be
+// synthesized (a variable font moves its weight axis instead).
+func openFace(f *fontFile, px float64, bold, italic bool) glyphFace {
+	if face := openFTFace(f, px, bold, italic); face != nil {
+		return face
+	}
+	face, err := opentype.NewFace(f.f, &opentype.FaceOptions{Size: px, DPI: 72, Hinting: font.HintingFull})
+	if err != nil {
+		return nil
+	}
+	return &xFace{f: f.f, face: face, bold: bold, italic: italic, thin: max(1, int(math.Round(px/14)))}
+}
+
+// xFace draws with x/image, which does not hint. Unhinted text on a dark
+// background looks thinner than the same font in other terminals, so its
+// coverage is lifted slightly.
+type xFace struct {
+	f            *sfnt.Font
+	face         font.Face
+	buf          sfnt.Buffer
+	bold, italic bool
+	thin         int
+}
+
+var xGamma = func() (t [256]uint8) {
+	for i := range t {
+		t[i] = uint8(math.Round(255 * math.Pow(float64(i)/255, 0.8)))
+	}
+	return t
+}()
+
+func (x *xFace) close() { x.face.Close() }
+
+func (x *xFace) has(r rune) bool {
+	i, err := x.f.GlyphIndex(&x.buf, r)
+	return err == nil && i != 0
+}
+
+func (x *xFace) advance(r rune) (float64, bool) {
+	a, ok := x.face.GlyphAdvance(r)
+	return float64(a) / 64, ok
+}
+
+func (x *xFace) metrics() (int, int) {
+	m := x.face.Metrics()
+	return m.Ascent.Ceil(), m.Descent.Ceil()
+}
+
+func (x *xFace) draw(dst *image.Alpha, r rune, at, baseline int) bool {
+	if !x.has(r) {
+		return false
+	}
+	dr, mask, mp, _, ok := x.face.Glyph(fixed.P(at, baseline), r)
+	if !ok {
+		return false
+	}
+	g := image.NewAlpha(dst.Rect)
+	draw.Draw(g, dr, mask, mp, draw.Src)
+	if x.bold { // smeared sideways by a line's width
+		for y := range g.Rect.Dy() {
+			row := g.Pix[y*g.Stride : y*g.Stride+g.Rect.Dx()]
+			for i := len(row) - 1; i >= x.thin; i-- {
+				row[i] = max(row[i], row[i-x.thin])
+			}
+		}
+	}
+	if x.italic {
+		g = slant(g, baseline)
+	}
+	for i, a := range g.Pix {
+		g.Pix[i] = xGamma[a]
+	}
+	draw.DrawMask(dst, dst.Rect, image.Opaque, image.Point{}, g, image.Point{}, draw.Over)
+	return true
+}
+
 // termFont is the terminal font at one pixel size, with its glyph cache.
 type termFont struct {
 	px                     float64
-	faces                  [4]font.Face
-	synthBold, synthItalic [4]bool
+	faces                  [4]glyphFace
 	cellW, cellH, baseline int
 	thin                   int // line thickness for underlines and box drawing
-
-	glyphs   map[glyphKey]*glyphMask
-	gamma    [256]uint8
-	fallback *fallbackFonts
-
-	// FreeType faces, when FreeType is available: hinted the way the
-	// desktop hints its own text. Nil entries use the x/image faces above.
-	ft         [4]*ftFace
-	ftFallback map[ftFaceKey]*ftFace
+	glyphs                 map[glyphKey]*glyphMask
+	fallback               *fallbackFonts
+	fallbackFaces          map[faceKey]glyphFace
 }
 
-type ftFaceKey struct {
+type faceKey struct {
 	f     *fontFile
 	px    float64
 	style uint8
@@ -356,127 +428,60 @@ func termFonts() [4]*fontFile {
 
 func newTermFont(px float64, fallback *fallbackFonts) *termFont {
 	files := termFonts()
-	t := &termFont{px: px, glyphs: map[glyphKey]*glyphMask{}, fallback: fallback}
+	t := &termFont{px: px, glyphs: map[glyphKey]*glyphMask{}, fallback: fallback, fallbackFaces: map[faceKey]glyphFace{}}
 	for s := range files {
-		f := files[s]
+		// A missing style is synthesized from the nearest one there is.
+		f, bold, italic := files[s], false, false
 		switch {
 		case f != nil:
 		case s == styleBoldItalic && files[styleBold] != nil:
-			f, t.synthItalic[s] = files[styleBold], true
+			f, italic = files[styleBold], true
 		case s == styleBoldItalic && files[styleItalic] != nil:
-			f, t.synthBold[s] = files[styleItalic], true
+			f, bold = files[styleItalic], true
 		default:
-			f = files[styleRegular]
-			t.synthBold[s] = s == styleBold || s == styleBoldItalic
-			t.synthItalic[s] = s == styleItalic || s == styleBoldItalic
+			f, bold, italic = files[styleRegular], s&styleBold != 0, s&styleItalic != 0
 		}
-		face, err := opentype.NewFace(f.f, &opentype.FaceOptions{Size: px, DPI: 72, Hinting: font.HintingFull})
-		if err != nil {
-			face, _ = opentype.NewFace(builtinFont(gomono.TTF).f, &opentype.FaceOptions{Size: px, DPI: 72, Hinting: font.HintingFull})
+		if t.faces[s] = openFace(f, px, bold, italic); t.faces[s] == nil {
+			t.faces[s] = openFace(builtinFont(gomono.TTF), px, bold, italic)
 		}
-		t.faces[s] = face
-		if haveFreeType {
-			t.ft[s] = openFTFace(f, px, t.synthBold[s], t.synthItalic[s])
-		}
-	}
-	for i := range t.gamma {
-		t.gamma[i] = uint8(i)
 	}
 	t.thin = max(1, int(math.Round(px/14)))
-	if r := t.ft[styleRegular]; r != nil {
-		t.ftFallback = map[ftFaceKey]*ftFace{}
-		adv, ok := r.advance('M')
-		if !ok {
-			adv = px * 0.6
-		}
-		t.cellW = max(1, int(math.Round(adv)))
-		t.cellH = max(r.ascent+r.descent, int(math.Ceil(px*1.2)))
-		t.baseline = r.ascent + (t.cellH-r.ascent-r.descent)/2
-		return t
-	}
-	m := t.faces[styleRegular].Metrics()
-	adv, ok := t.faces[styleRegular].GlyphAdvance('M')
+	adv, ok := t.faces[styleRegular].advance('M')
 	if !ok {
-		adv = fixed.I(int(px * 0.6))
+		adv = px * 0.6
 	}
-	t.cellW = max(1, adv.Round())
-	asc, desc := m.Ascent.Ceil(), m.Descent.Ceil()
+	asc, desc := t.faces[styleRegular].metrics()
+	t.cellW = max(1, int(math.Round(adv)))
 	t.cellH = max(asc+desc, int(math.Ceil(px*1.2)))
 	t.baseline = asc + (t.cellH-asc-desc)/2
-	// Unhinted text on a dark background looks thinner than the same font in
-	// other terminals: lift its coverage slightly.
-	for i := range t.gamma {
-		t.gamma[i] = uint8(math.Round(255 * math.Pow(float64(i)/255, 0.8)))
-	}
 	return t
 }
 
 func (t *termFont) close() {
 	for _, f := range t.faces {
-		if f != nil {
-			f.Close()
-		}
-	}
-	for _, f := range t.ft {
 		f.close()
 	}
-	for _, f := range t.ftFallback {
+	for _, f := range t.fallbackFaces {
 		f.close()
 	}
 }
 
-// rasterizeFT draws a grapheme with FreeType, from the terminal font or the
-// fallback font that has it.
-func (t *termFont) rasterizeFT(runes []rune, style uint8, w, h int) *glyphMask {
-	face := t.ft[style]
-	if !face.has(runes[0]) {
-		f := t.fallback.file(runes[0])
-		if f == nil {
-			return nil // looked up in the background; drawn once found
-		}
-		face = t.ftFallbackFace(f, t.px, style)
-		if face == nil {
-			return nil
-		}
-		// A glyph wider than its cells is drawn from a smaller size.
-		if adv, ok := face.advance(runes[0]); ok && adv > float64(w)+0.5 {
-			if small := t.ftFallbackFace(f, t.px*float64(w)/adv, style); small != nil {
-				face = small
-			}
-		}
-	}
-	pad := t.cellW / 2
-	dst := image.NewAlpha(image.Rect(0, 0, w+2*pad, h))
-	drawn := false
-	for i, r := range runes {
-		if i > 0 && (r == 0x200d || (r >= 0xfe00 && r <= 0xfe0f)) {
-			break // joiners and variation selectors: the base glyph stands in
-		}
-		if face.draw(dst, r, pad, t.baseline) {
-			drawn = true
-		}
-	}
-	if !drawn {
-		return nil
-	}
-	return &glyphMask{mask: dst, off: image.Pt(-pad, 0)}
-}
-
-func (t *termFont) ftFallbackFace(f *fontFile, px float64, style uint8) *ftFace {
-	k := ftFaceKey{f, math.Round(px*4) / 4, style}
-	if face, ok := t.ftFallback[k]; ok {
+// fallbackFace is a fallback font at px pixels, in a style.
+func (t *termFont) fallbackFace(f *fontFile, px float64, style uint8) glyphFace {
+	k := faceKey{f, math.Round(px*4) / 4, style}
+	if face, ok := t.fallbackFaces[k]; ok {
 		return face
 	}
-	if len(t.ftFallback) >= 64 {
-		for _, old := range t.ftFallback {
+	if len(t.fallbackFaces) >= 64 {
+		for _, old := range t.fallbackFaces {
 			old.close()
 		}
-		clear(t.ftFallback)
+		clear(t.fallbackFaces)
 	}
-	bold := style == styleBold || style == styleBoldItalic
-	italic := style == styleItalic || style == styleBoldItalic
-	face := openFTFace(f, k.px, bold, italic)
-	t.ftFallback[k] = face
+	face := openFace(f, k.px, style&styleBold != 0, style&styleItalic != 0)
+	if face != nil {
+		t.fallbackFaces[k] = face
+	}
 	return face
 }
 
@@ -495,6 +500,8 @@ func (t *termFont) glyph(text string, style uint8, span int) *glyphMask {
 	return g
 }
 
+// rasterize draws a grapheme from the terminal font, or from the fallback
+// font that has it.
 func (t *termFont) rasterize(text string, style uint8, span int) *glyphMask {
 	runes := []rune(text)
 	if len(runes) == 0 || (len(runes) == 1 && runes[0] == ' ') {
@@ -504,59 +511,34 @@ func (t *termFont) rasterize(text string, style uint8, span int) *glyphMask {
 	if m := boxGlyph(runes[0], w, h, t.thin); m != nil {
 		return &glyphMask{mask: m}
 	}
-	if t.ft[style] != nil {
-		return t.rasterizeFT(runes, style, w, h)
-	}
 	face := t.faces[style]
-	if _, ok := face.GlyphAdvance(runes[0]); !ok {
-		if alt := t.fallback.face(runes[0], t.px); alt != nil {
-			face = alt
+	if !face.has(runes[0]) {
+		f := t.fallback.file(runes[0])
+		if f == nil {
+			return nil // looked up in the background; drawn once found
+		}
+		if face = t.fallbackFace(f, t.px, style); face == nil {
+			return nil
+		}
+		// A glyph wider than its cells is drawn from a smaller size.
+		if adv, ok := face.advance(runes[0]); ok && adv > float64(w)+0.5 {
+			if small := t.fallbackFace(f, t.px*float64(w)/adv, style); small != nil {
+				face = small
+			}
 		}
 	}
 	// Room for glyphs that overhang their cell, such as italics.
 	pad := t.cellW / 2
 	dst := image.NewAlpha(image.Rect(0, 0, w+2*pad, h))
-	dot := fixed.P(pad, t.baseline)
-	if adv, ok := face.GlyphAdvance(runes[0]); ok && adv.Round() > w {
-		// A glyph wider than its cells (a symbol from a fallback font) is
-		// scaled down by drawing it from a smaller face.
-		if small := t.fallback.scaled(face, runes[0], t.px*float64(w)/float64(adv.Round())); small != nil {
-			face = small
-		}
-	}
 	drawn := false
 	for i, r := range runes {
 		if i > 0 && (r == 0x200d || (r >= 0xfe00 && r <= 0xfe0f)) {
 			break // joiners and variation selectors: the base glyph stands in
 		}
-		dr, mask, mp, _, ok := face.Glyph(dot, r)
-		if !ok {
-			continue
-		}
-		draw.DrawMask(dst, dr, image.Opaque, image.Point{}, mask, mp, draw.Over)
-		drawn = true
+		drawn = face.draw(dst, r, pad, t.baseline) || drawn
 	}
 	if !drawn {
 		return nil
-	}
-	if t.synthBold[style] {
-		bold := image.NewAlpha(dst.Rect)
-		copy(bold.Pix, dst.Pix)
-		shift := max(1, t.thin)
-		for y := 0; y < h; y++ {
-			row := dst.Pix[y*dst.Stride : y*dst.Stride+dst.Rect.Dx()]
-			out := bold.Pix[y*bold.Stride : y*bold.Stride+bold.Rect.Dx()]
-			for x := shift; x < len(row); x++ {
-				out[x] = max(out[x], row[x-shift])
-			}
-		}
-		dst = bold
-	}
-	if t.synthItalic[style] {
-		dst = slant(dst, t.baseline)
-	}
-	for i, a := range dst.Pix {
-		dst.Pix[i] = t.gamma[a]
 	}
 	return &glyphMask{mask: dst, off: image.Pt(-pad, 0)}
 }
@@ -583,37 +565,12 @@ type fallbackFonts struct {
 	mu      sync.Mutex
 	byRune  map[rune]*fontFile // nil: none found
 	pending map[rune]bool
-	faces   map[faceKey]font.Face
 	gen     atomic.Uint64
 	notify  func()
 }
 
-type faceKey struct {
-	f  *fontFile
-	px float64
-}
-
 func newFallbackFonts(notify func()) *fallbackFonts {
-	return &fallbackFonts{byRune: map[rune]*fontFile{}, pending: map[rune]bool{}, faces: map[faceKey]font.Face{}, notify: notify}
-}
-
-// face returns a face that has r at size px, or nil while it is being looked
-// up or when no installed font has it.
-func (fb *fallbackFonts) face(r rune, px float64) font.Face {
-	fb.mu.Lock()
-	defer fb.mu.Unlock()
-	f, known := fb.byRune[r]
-	if !known {
-		if !fb.pending[r] {
-			fb.pending[r] = true
-			go fb.lookup(r)
-		}
-		return nil
-	}
-	if f == nil {
-		return nil
-	}
-	return fb.faceLocked(f, px)
+	return &fallbackFonts{byRune: map[rune]*fontFile{}, pending: map[rune]bool{}, notify: notify}
 }
 
 // file is the font file that has r, or nil while it is looked up or when no
@@ -627,34 +584,6 @@ func (fb *fallbackFonts) file(r rune) *fontFile {
 		go fb.lookup(r)
 	}
 	return f
-}
-
-func (fb *fallbackFonts) faceLocked(f *fontFile, px float64) font.Face {
-	k := faceKey{f, math.Round(px*4) / 4}
-	if face, ok := fb.faces[k]; ok {
-		return face
-	}
-	face, err := opentype.NewFace(f.f, &opentype.FaceOptions{Size: k.px, DPI: 72, Hinting: font.HintingFull})
-	if err != nil {
-		return nil
-	}
-	if len(fb.faces) >= 32 { // faces of sizes the text no longer has
-		clear(fb.faces)
-	}
-	fb.faces[k] = face
-	return face
-}
-
-// scaled is face's font at another size, for a glyph too wide for its cells.
-func (fb *fallbackFonts) scaled(face font.Face, r rune, px float64) font.Face {
-	fb.mu.Lock()
-	defer fb.mu.Unlock()
-	for k, f := range fb.faces {
-		if f == face {
-			return fb.faceLocked(k.f, px)
-		}
-	}
-	return nil
 }
 
 func (fb *fallbackFonts) lookup(r rune) {
@@ -734,41 +663,21 @@ func fillRect(m *image.Alpha, x0, y0, x1, y1 int, a uint8) {
 }
 
 // boxArms lists, for U+2500–U+257F, the weight of the arm towards the top,
-// right, bottom and left: 0 none, 1 light, 2 heavy, 3 double. A negative
-// first value marks dashed lines; arcs and diagonals are handled separately.
-var boxArms = map[rune][4]int8{}
+// right, bottom and left: 0 none, 1 light, 2 heavy, 3 double, four digits a
+// character. Arcs and diagonals (0000) are drawn separately.
+const boxArms = "" +
+	"010102021010202001010202101020200101020210102020011002100120022000110012002100221100120021002200" +
+	"100110022001200211101210211011202120221012202220101110122011102120212012102220220111011202110212" +
+	"012101220221022211011102120112022101210222012202111111121211121221111121212121122211112212212212" +
+	"122221222221222201010202101020200303303003100130033000130031003313003100330010033001300313103130" +
+	"333010133031303303130131033313033101330313133131333300000000000000000000000000000001100001000010" +
+	"00022000020000200201102001022010"
 
-func init() {
-	table := []string{
-		"0101", "0202", "1010", "2020", "0101", "0202", "1010", "2020", "0101", "0202", "1010", "2020",
-		"0110", "0210", "0120", "0220", "0011", "0012", "0021", "0022", "1100", "1200", "2100", "2200",
-		"1001", "1002", "2001", "2002", "1110", "1210", "2110", "1120", "2120", "2210", "1220", "2220",
-		"1011", "1012", "2011", "1021", "2021", "2012", "1022", "2022", "0111", "0112", "0211", "0212",
-		"0121", "0122", "0221", "0222", "1101", "1102", "1201", "1202", "2101", "2102", "2201", "2202",
-		"1111", "1112", "1211", "1212", "2111", "1121", "2121", "2112", "2211", "1122", "1221", "2212",
-		"1222", "2122", "2221", "2222", "0101", "0202", "1010", "2020", "0303", "3030", "0310", "0130",
-		"0330", "0013", "0031", "0033", "1300", "3100", "3300", "1003", "3001", "3003", "1310", "3130",
-		"3330", "1013", "3031", "3033", "0313", "0131", "0333", "1303", "3101", "3303", "1313", "3131",
-		"3333",
+func boxArmsOf(r rune) (arms [4]int8) {
+	for j := range arms {
+		arms[j] = int8(boxArms[int(r-0x2500)*4+j] - '0')
 	}
-	for i, s := range table {
-		var arms [4]int8
-		for j := range arms {
-			arms[j] = int8(s[j] - '0')
-		}
-		boxArms[rune(0x2500+i)] = arms
-	}
-	tail := map[rune]string{
-		0x2574: "0001", 0x2575: "1000", 0x2576: "0100", 0x2577: "0010", 0x2578: "0002", 0x2579: "2000",
-		0x257a: "0200", 0x257b: "0020", 0x257c: "0201", 0x257d: "1020", 0x257e: "0102", 0x257f: "2010",
-	}
-	for r, s := range tail {
-		var arms [4]int8
-		for j := range arms {
-			arms[j] = int8(s[j] - '0')
-		}
-		boxArms[r] = arms
-	}
+	return arms
 }
 
 func isDashed(r rune) int {
@@ -798,10 +707,7 @@ func boxLines(r rune, w, h, thin int) *image.Alpha {
 		}
 		return m
 	}
-	arms, ok := boxArms[r]
-	if !ok {
-		return nil
-	}
+	arms := boxArmsOf(r)
 	heavy := max(thin*2, thin+1)
 	// extent is how wide an arm is across its direction; a double line is
 	// two thin strokes with a thin gap.
@@ -966,17 +872,9 @@ func blockElement(r rune, w, h int) *image.Alpha {
 		fillRect(m, 0, 0, w, eighthH(1), 255)
 	case r == 0x2595:
 		fillRect(m, w-eighthW(1), 0, w, h, 255)
-	default: // quadrants
-		quads := map[rune]string{
-			0x2596: "0010", 0x2597: "0001", 0x2598: "1000", 0x2599: "1011", 0x259a: "1001",
-			0x259b: "1110", 0x259c: "1101", 0x259d: "0100", 0x259e: "0110", 0x259f: "0111",
-		}
-		q := quads[r]
-		if q == "" {
-			return nil
-		}
-		boxes := [4][4]int{{0, 0, hw, hh}, {hw, 0, w, hh}, {0, hh, hw, h}, {hw, hh, w, h}}
-		for i, b := range boxes {
+	default: // quadrants ▖ to ▟: top left, top right, bottom left, bottom right
+		q := "0010000110001011100111101101010001100111"[(r-0x2596)*4:]
+		for i, b := range [4][4]int{{0, 0, hw, hh}, {hw, 0, w, hh}, {0, hh, hw, h}, {hw, hh, w, h}} {
 			if q[i] == '1' {
 				fillRect(m, b[0], b[1], b[2], b[3], 255)
 			}

@@ -26,7 +26,7 @@ type benchTerm struct {
 func newBenchTerm(b *testing.B, cols, rows int) *benchTerm {
 	e := testPane(b, cols, rows)
 	g := newTestApp(b, e)
-	g.focusedPane().view.setFontPx(14)
+	g.focusedPane().view.setFont(newTermFont(14, g.fb))
 	bt := &benchTerm{e: e, g: g, cols: cols, rows: rows}
 	bt.gtx = layout.Context{Ops: &bt.ops, Now: time.Now(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
 	cw, ch := g.focusedPane().view.font.cellW, g.focusedPane().view.font.cellH

@@ -37,10 +37,8 @@ type termView struct {
 	th *guiTheme
 	fb *fallbackFonts
 
-	font       *termFont
-	sharedFont bool
-	fontPx     float64
-	fbGen      uint64
+	font  *termFont
+	fbGen uint64
 
 	pane *embedded
 	rs   *gh.RenderState
@@ -67,7 +65,7 @@ type termView struct {
 	scrollAcc  float32
 	lastScroll time.Time
 	sel        termSelection
-	sbDrag     bool
+	gesture    termGesture // what the press in progress does; nil when none
 	hoverBar   bool
 	blinkStart time.Time
 	curOp      paint.ImageOp // the block cursor's image, kept while its key holds
@@ -75,12 +73,8 @@ type termView struct {
 	gbuf       []byte
 	onPress    func()            // a click in the pane: it takes the keyboard
 	onLink     func(string) bool // a Ctrl or Cmd click on a link: reports whether it opened
-	link       termLink          // the link under the pointer while Ctrl or Cmd is held
-	linkRow    int
-	linkOn     bool
-	linkKey    func() bool // whether Ctrl (or Cmd) is down now
-	pressed    pointer.Buttons
-	reported   bool // the press in progress went to the program, not to selection
+	link       *shownLink        // the link under the pointer, nil when none
+	linkKey    func() bool       // whether Ctrl (or Cmd) is down now
 	// Smooth scrolling: sub is how many pixels of the row above the viewport
 	// show at the top, and pending is scrolling still to animate, in pixels
 	// (positive towards the newest output).
@@ -88,7 +82,6 @@ type termView struct {
 	pending float32
 
 	legibleCache map[[3]color.NRGBA]color.NRGBA
-	styleReader  termStyleReader
 }
 
 type termModes struct {
@@ -99,7 +92,6 @@ type termModes struct {
 
 type termRenderKey struct {
 	font   *termFont
-	fontPx float64
 	fbGen  uint64
 	cols   int
 	cellW  int
@@ -130,16 +122,45 @@ type termCell struct {
 	strike  bool
 }
 
+// termGesture is what a press in the pane does until it is released.
+type termGesture interface{ isTermGesture() }
+
+type (
+	selecting   struct{}                         // drags out a selection
+	draggingBar struct{}                         // moves the scrollbar's thumb
+	toProgram   struct{ buttons pointer.Buttons } // goes to the program, which tracks the mouse
+)
+
+func (*selecting) isTermGesture()   {}
+func (*draggingBar) isTermGesture() {}
+func (*toProgram) isTermGesture()   {}
+
+// shownLink is the link under the pointer, in a row of the view.
+type shownLink struct {
+	termLink
+	row int
+}
+
+// selUnit is what a selection grows by: one click selects characters, two
+// words, three lines.
+type selUnit int
+
+const (
+	selChars selUnit = iota + 1
+	selWords
+	selLines
+)
+
 // termSelection is a selection being made with the pointer. Points are in
 // screen coordinates (scrollback included), so scrolling while dragging keeps
 // the anchor where it was.
 type termSelection struct {
-	active, dragging bool
-	anchor, head     screenPoint
-	unit             int // 1 characters, 2 words, 3 lines
-	lastClick        time.Time
-	lastCell         image.Point
-	clicks           int
+	active       bool
+	anchor, head screenPoint
+	unit         selUnit
+	lastClick    time.Time
+	lastCell     image.Point
+	clicks       int
 }
 
 type screenPoint struct {
@@ -225,9 +246,6 @@ func (v *termView) key(name key.Name, mods key.Modifiers) bool {
 	var ok bool
 	v.withTerminal(func(t *gh.Terminal) { out, ok = encodeKey(v.enc, v.kev, t, name, mods) })
 	if !ok {
-		out, ok = keyBytes(name, mods)
-	}
-	if !ok {
 		return false
 	}
 	v.typed()
@@ -244,31 +262,11 @@ func (v *termView) text(s string) {
 	_ = v.pane.writeInput([]byte(s))
 }
 
-// setFont switches the terminal font to a shared font owned by guiApp.
+// setFont switches to a terminal font, which guiApp owns.
 func (v *termView) setFont(f *termFont) {
-	if v.font == f {
-		return
+	if v.font != f {
+		v.font, v.full = f, true
 	}
-	if v.font != nil && !v.sharedFont {
-		v.font.close()
-	}
-	v.font, v.sharedFont = f, true
-	if f != nil {
-		v.fontPx = f.px
-	}
-	v.full = true
-}
-
-// setFontPx switches the terminal font size; px is in device pixels.
-func (v *termView) setFontPx(px float64) {
-	if v.font != nil && v.fontPx == px {
-		return
-	}
-	if v.font != nil && !v.sharedFont {
-		v.font.close()
-	}
-	v.font, v.sharedFont, v.fontPx = newTermFont(px, v.fb), false, px
-	v.full = true
 }
 
 // gridSize is how many cells fit in an area of the given pixel size.
@@ -389,7 +387,6 @@ func (v *termView) update() {
 func (v *termView) renderKey() termRenderKey {
 	return termRenderKey{
 		font:   v.font,
-		fontPx: v.fontPx,
 		fbGen:  v.fbGen,
 		cols:   v.cols,
 		cellW:  v.font.cellW,
@@ -529,7 +526,7 @@ func (v *termView) readRow(line *termLine) {
 			}
 			c.strike = st.Strikethrough
 			if st.Underline {
-				c.ul, c.ulColor = v.styleReader.readUnderline(v.rc, c.fg, &v.colors.Palette)
+				c.ul, c.ulColor = v.underlineStyle(c.fg)
 			}
 		}
 		if c.text != "" && c.fg != c.bg { // the same colour is hidden on purpose
@@ -549,6 +546,22 @@ func (v *termView) readRow(line *termLine) {
 		}
 		line.cells = append(line.cells, c)
 	}
+}
+
+// underlineStyle is the cell's underline and its colour, def when it has none.
+func (v *termView) underlineStyle(def color.NRGBA) (gh.SGRUnderline, color.NRGBA) {
+	st, err := v.rc.Style()
+	if err != nil {
+		return gh.UnderlineNone, def
+	}
+	switch c := st.UnderlineColor(); c.Tag {
+	case gh.StyleColorRGB:
+		def = rgbOf(c.RGB)
+	case gh.StyleColorPalette:
+		def = rgbOf(v.colors.Palette[c.Palette])
+	case gh.StyleColorNone:
+	}
+	return st.Underline(), def
 }
 
 // legible is fg, moved toward black or white until it reads on bg: a program
@@ -852,6 +865,12 @@ func (v *termView) scrollbarRect(gtx layout.Context, size image.Point) (track, t
 	return track, thumb, true
 }
 
+// scrollbarAt is the scrollbar's track and thumb, and whether p is on it.
+func (v *termView) scrollbarAt(gtx layout.Context, size image.Point, p f32.Point) (track, thumb image.Rectangle, on bool) {
+	track, thumb, ok := v.scrollbarRect(gtx, size)
+	return track, thumb, ok && p.X >= float32(track.Min.X-gtx.Dp(6))
+}
+
 func (v *termView) drawScrollbar(gtx layout.Context, size image.Point) {
 	_, thumb, ok := v.scrollbarRect(gtx, size)
 	if !ok {
@@ -859,7 +878,8 @@ func (v *termView) drawScrollbar(gtx layout.Context, size image.Point) {
 	}
 	atBottom := v.scrollbar.Offset+v.scrollbar.Len >= v.scrollbar.Total
 	recent := gtx.Now.Sub(v.lastScroll) < 900*time.Millisecond
-	if atBottom && !recent && !v.hoverBar && !v.sbDrag {
+	_, dragged := v.gesture.(*draggingBar)
+	if atBottom && !recent && !v.hoverBar && !dragged {
 		return
 	}
 	if recent {
@@ -867,7 +887,7 @@ func (v *termView) drawScrollbar(gtx layout.Context, size image.Point) {
 	}
 	col := v.th.TextDim
 	col.A = 110
-	if v.hoverBar || v.sbDrag {
+	if v.hoverBar || dragged {
 		col.A = 200
 	}
 	paint.FillShape(gtx.Ops, col, clip.UniformRRect(thumb, thumb.Dx()/2).Op(gtx.Ops))
@@ -937,11 +957,10 @@ func (v *termView) handlePointer(gtx layout.Context, size image.Point) {
 			v.pasteBytes(data)
 		case pointer.Event:
 			cell := v.cellAt(ev.Position)
-			track, thumb, hasBar := v.scrollbarRect(gtx, size)
-			onBar := hasBar && ev.Position.X >= float32(track.Min.X-gtx.Dp(6))
 			switch ev.Kind {
 			case pointer.Move, pointer.Leave:
 				v.hoverLink(gtx, ev, cell)
+				_, _, onBar := v.scrollbarAt(gtx, size, ev.Position)
 				hover := ev.Kind == pointer.Move && onBar
 				if hover != v.hoverBar {
 					v.hoverBar = hover
@@ -953,76 +972,78 @@ func (v *termView) handlePointer(gtx layout.Context, size image.Point) {
 			case pointer.Scroll:
 				v.scroll(ev, cell)
 			case pointer.Press:
-				v.pressed = ev.Buttons
-				if v.onPress != nil {
-					v.onPress()
-				}
-				if onBar && ev.Buttons.Contain(pointer.ButtonPrimary) {
-					v.sbDrag = true
-					v.dragScrollbar(ev.Position.Y, track, thumb)
-					continue
-				}
-				if v.onLink != nil && ev.Buttons.Contain(pointer.ButtonPrimary) && ev.Modifiers&(key.ModCtrl|key.ModCommand) != 0 {
-					if l, ok := v.linkAtCell(cell.X, cell.Y); ok && v.onLink(l.tok) {
-						continue
-					}
-				}
-				v.reported = v.modes.mouse && !ev.Modifiers.Contain(key.ModShift)
-				if v.reported {
-					v.pane.sendMouse(uv.MouseClickEvent{X: cell.X, Y: cell.Y, Button: uvButton(ev.Buttons), Mod: mouseMods(ev.Modifiers)})
-					continue
-				}
-				switch {
-				case ev.Buttons.Contain(pointer.ButtonPrimary):
-					v.beginSelection(gtx, cell, ev.Modifiers)
-				case ev.Buttons.Contain(pointer.ButtonSecondary):
-					// Right click copies a selection, or pastes without one.
-					if v.sel.active {
-						v.copySelection(gtx)
-						v.clearSelection()
-					} else {
-						gtx.Execute(clipboard.ReadCmd{Tag: &v.tag})
-					}
-				case ev.Buttons.Contain(pointer.ButtonTertiary):
-					gtx.Execute(clipboard.ReadCmd{Tag: &v.tag})
-				}
+				v.press(gtx, ev, size)
 			case pointer.Drag:
-				if v.sbDrag {
-					v.dragScrollbar(ev.Position.Y, track, thumb)
-					continue
-				}
-				// Press, drag and release belong together: Shift pressed or
-				// released half way does not move them to the other side.
-				if v.reported {
-					if v.modes.buttonMouse || v.modes.anyMouse {
-						v.pane.sendMouse(uv.MouseMotionEvent{X: cell.X, Y: cell.Y, Button: uvButton(ev.Buttons), Mod: mouseMods(ev.Modifiers)})
-					}
-					continue
-				}
-				if v.sel.dragging {
-					// Past the top or bottom edge the view scrolls along.
-					switch {
-					case ev.Position.Y < 0:
-						v.scrollLines(-1)
-					case ev.Position.Y > float32(size.Y):
-						v.scrollLines(1)
-					}
-					v.extendSelection(cell)
-					gtx.Execute(op.InvalidateCmd{})
-				}
+				v.drag(gtx, ev, size)
 			case pointer.Release, pointer.Cancel:
-				if v.sbDrag {
-					v.sbDrag = false
-					continue
+				if p, ok := v.gesture.(*toProgram); ok {
+					v.pane.sendMouse(uv.MouseReleaseEvent{X: cell.X, Y: cell.Y, Button: uvButton(p.buttons), Mod: mouseMods(ev.Modifiers)})
 				}
-				if v.reported {
-					v.reported = false
-					v.pane.sendMouse(uv.MouseReleaseEvent{X: cell.X, Y: cell.Y, Button: uvButton(v.pressed), Mod: mouseMods(ev.Modifiers)})
-					continue
-				}
-				v.sel.dragging = false
+				v.gesture = nil
+			case pointer.Enter:
 			}
 		}
+	}
+}
+
+// press starts what a press does: moving the scrollbar, opening a link,
+// reaching the program, or selecting (right click copies or pastes).
+func (v *termView) press(gtx layout.Context, ev pointer.Event, size image.Point) {
+	if v.onPress != nil {
+		v.onPress()
+	}
+	cell, primary := v.cellAt(ev.Position), ev.Buttons.Contain(pointer.ButtonPrimary)
+	if track, thumb, onBar := v.scrollbarAt(gtx, size, ev.Position); onBar && primary {
+		v.gesture = &draggingBar{}
+		v.dragScrollbar(ev.Position.Y, track, thumb)
+		return
+	}
+	if v.onLink != nil && primary && ev.Modifiers&(key.ModCtrl|key.ModCommand) != 0 {
+		if l, ok := v.linkAtCell(cell.X, cell.Y); ok && v.onLink(l.tok) {
+			return
+		}
+	}
+	if v.modes.mouse && !ev.Modifiers.Contain(key.ModShift) {
+		v.gesture = &toProgram{ev.Buttons}
+		v.pane.sendMouse(uv.MouseClickEvent{X: cell.X, Y: cell.Y, Button: uvButton(ev.Buttons), Mod: mouseMods(ev.Modifiers)})
+		return
+	}
+	switch {
+	case primary:
+		v.gesture = &selecting{}
+		v.beginSelection(gtx, cell, ev.Modifiers)
+	case ev.Buttons.Contain(pointer.ButtonSecondary) && v.sel.active:
+		v.copySelection(gtx)
+		v.clearSelection()
+	case ev.Buttons&(pointer.ButtonSecondary|pointer.ButtonTertiary) != 0: // without a selection
+		gtx.Execute(clipboard.ReadCmd{Tag: &v.tag})
+	}
+}
+
+// drag continues the press in progress. Press, drag and release belong
+// together: Shift pressed or released half way does not move them to the
+// other side.
+func (v *termView) drag(gtx layout.Context, ev pointer.Event, size image.Point) {
+	cell := v.cellAt(ev.Position)
+	switch g := v.gesture.(type) {
+	case *draggingBar:
+		track, thumb, _ := v.scrollbarAt(gtx, size, ev.Position)
+		v.dragScrollbar(ev.Position.Y, track, thumb)
+	case *toProgram:
+		if v.modes.buttonMouse || v.modes.anyMouse {
+			v.pane.sendMouse(uv.MouseMotionEvent{X: cell.X, Y: cell.Y, Button: uvButton(g.buttons), Mod: mouseMods(ev.Modifiers)})
+		}
+	case *selecting:
+		// Past the top or bottom edge the view scrolls along.
+		switch {
+		case ev.Position.Y < 0:
+			v.scrollLines(-1)
+		case ev.Position.Y > float32(size.Y):
+			v.scrollLines(1)
+		}
+		v.extendSelection(cell)
+		gtx.Execute(op.InvalidateCmd{})
+	case nil:
 	}
 }
 
@@ -1158,13 +1179,12 @@ func (v *termView) beginSelection(gtx layout.Context, cell image.Point, mods key
 	v.sel.lastClick, v.sel.lastCell = now, cell
 	p := v.toScreen(cell)
 	if mods.Contain(key.ModShift) && v.sel.active {
-		v.sel.dragging = true
 		v.extendSelection(cell)
 		return
 	}
 	v.clearSelection()
-	v.sel.anchor, v.sel.head, v.sel.unit, v.sel.dragging = p, p, v.sel.clicks, true
-	if v.sel.unit > 1 {
+	v.sel.anchor, v.sel.head, v.sel.unit = p, p, selUnit(v.sel.clicks)
+	if v.sel.unit != selChars {
 		v.sel.active = true
 		v.applySelection()
 	}
@@ -1175,7 +1195,7 @@ func (v *termView) extendSelection(cell image.Point) {
 	if p == v.sel.head && v.sel.active {
 		return
 	}
-	if !v.sel.active && v.sel.unit == 1 && p == v.sel.anchor {
+	if !v.sel.active && v.sel.unit == selChars && p == v.sel.anchor {
 		return // a click that moved a pixel is still a click
 	}
 	v.sel.head = p
@@ -1207,14 +1227,15 @@ func (v *termView) applySelection() {
 		}
 		sel := &gh.Selection{Start: *ra, End: *rb}
 		switch unit {
-		case 2:
+		case selChars:
+		case selWords:
 			if wa, err := t.SelectWord(gh.SelectWordOptions{Ref: ra}); err == nil && wa != nil {
 				sel.Start = wa.Start
 			}
 			if wb, err := t.SelectWord(gh.SelectWordOptions{Ref: rb}); err == nil && wb != nil {
 				sel.End = wb.End
 			}
-		case 3:
+		case selLines:
 			if la, err := t.SelectLine(gh.SelectLineOptions{Ref: ra}); err == nil && la != nil {
 				sel.Start = la.Start
 			}
@@ -1302,13 +1323,14 @@ func (v *termView) typed() {
 
 // hoverLink notes the link under the pointer.
 func (v *termView) hoverLink(gtx layout.Context, ev pointer.Event, cell image.Point) {
-	var l termLink
-	on := false
-	if ev.Kind == pointer.Move && !v.sel.dragging {
-		l, on = v.linkAtCell(cell.X, cell.Y)
+	var shown *shownLink
+	if _, selecting := v.gesture.(*selecting); ev.Kind == pointer.Move && !selecting {
+		if l, ok := v.linkAtCell(cell.X, cell.Y); ok {
+			shown = &shownLink{l, cell.Y}
+		}
 	}
-	if on != v.linkOn || on && (l != v.link || cell.Y != v.linkRow) {
-		v.link, v.linkRow, v.linkOn = l, cell.Y, on
+	if (shown == nil) != (v.link == nil) || shown != nil && *shown != *v.link {
+		v.link = shown
 		gtx.Execute(op.InvalidateCmd{})
 	}
 }
@@ -1316,10 +1338,11 @@ func (v *termView) hoverLink(gtx layout.Context, ev pointer.Event, cell image.Po
 // drawLink underlines the link under the pointer, and shows the hand while
 // Ctrl (or Cmd) is down, which is what a click needs to open it.
 func (v *termView) drawLink(gtx layout.Context, cw, ch, sub int) {
-	if !v.linkOn {
+	l := v.link
+	if l == nil {
 		return
 	}
-	r := image.Rect(v.link.lo*cw, v.linkRow*ch+sub, (v.link.hi+1)*cw, (v.linkRow+1)*ch+sub)
+	r := image.Rect(l.lo*cw, l.row*ch+sub, (l.hi+1)*cw, (l.row+1)*ch+sub)
 	paint.FillShape(gtx.Ops, v.th.Accent, clip.Rect(image.Rect(r.Min.X, r.Max.Y-max(1, gtx.Dp(1)), r.Max.X, r.Max.Y)).Op())
 	if v.linkKey != nil && v.linkKey() {
 		area := clip.Rect(r).Push(gtx.Ops)

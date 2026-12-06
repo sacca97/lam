@@ -26,41 +26,6 @@ import (
 	gh "go.mitchellh.com/libghostty"
 )
 
-func TestKeyBytes(t *testing.T) {
-	cases := []struct {
-		name key.Name
-		mods key.Modifiers
-		want string
-		ok   bool
-	}{
-		{key.NameReturn, 0, "\r", true},
-		{key.NameDeleteBackward, 0, "\x7f", true},
-		{key.NameTab, 0, "\t", true},
-		{key.NameTab, key.ModShift, "\x1b[Z", true},
-		{key.NameEscape, 0, "\x1b", true},
-		{key.NameUpArrow, 0, "\x1b[A", true},
-		{key.NameLeftArrow, key.ModCtrl, "\x1b[1;5D", true},
-		{key.NameDeleteForward, 0, "\x1b[3~", true},
-		{key.NamePageDown, 0, "\x1b[6~", true},
-		{"C", key.ModCtrl, "\x03", true},
-		{"D", key.ModCtrl, "\x04", true},
-		{"[", key.ModCtrl, "\x1b", true},
-		{key.NameSpace, key.ModCtrl, "\x00", true},
-		{"B", key.ModAlt, "\x1bb", true},
-		{"F1", 0, "\x1bOP", true},
-		{"F5", 0, "\x1b[15~", true},
-		{"A", 0, "", false}, // plain text arrives as an edit event
-		{"A", key.ModShift, "", false},
-		{key.NameSpace, 0, "", false},
-	}
-	for _, c := range cases {
-		got, ok := keyBytes(c.name, c.mods)
-		if ok != c.ok || string(got) != c.want {
-			t.Errorf("keyBytes(%q,%v) = %q,%v; want %q,%v", c.name, c.mods, got, ok, c.want, c.ok)
-		}
-	}
-}
-
 func testPane(t testing.TB, cols, rows int) *embedded {
 	t.Helper()
 	e, stop, err := newEmbedded("t", cols, rows, newDirtyFlag(), func([]byte) {})
@@ -149,6 +114,10 @@ func TestEncodeKey(t *testing.T) {
 		{"B", key.ModAlt, "\x1bb"},
 		{"F1", 0, "\x1bOP"},
 		{"F5", 0, "\x1b[15~"},
+		{"A", key.ModCtrl | key.ModShift, "\x01"},
+		{"I", key.ModCtrl, "\t"},
+		{"[", key.ModCtrl | key.ModAlt, "\x1b\x1b"},
+		{"é", key.ModAlt, "\x1bé"},
 	}
 	for _, c := range cases {
 		got, ok := encodeKey(enc, ev, term, c.name, c.mods)
@@ -168,7 +137,7 @@ func TestEncodeKey(t *testing.T) {
 func TestScrollbackAndSelection(t *testing.T) {
 	e := testPane(t, 40, 5)
 	g := newTestApp(t, e)
-	g.focusedPane().view.setFontPx(14)
+	g.focusedPane().view.setFont(newTermFont(14, g.fb))
 	for i := 0; i < 30; i++ {
 		e.em.Write([]byte(fmt.Sprintf("line-%02d alpha beta\r\n", i)))
 	}
@@ -190,7 +159,7 @@ func TestScrollbackAndSelection(t *testing.T) {
 	v.sel = termSelection{}
 	v.sel.anchor = v.toScreen(image.Pt(2, 0))
 	v.sel.head = v.sel.anchor
-	v.sel.unit, v.sel.active = 2, true
+	v.sel.unit, v.sel.active = selWords, true
 	v.applySelection()
 	if got := v.selectionText(); got != first {
 		t.Fatalf("selected %q, want %q", got, first)
@@ -213,7 +182,7 @@ func TestBoxGlyphsCoverTheirCell(t *testing.T) {
 		if m == nil {
 			t.Fatalf("%U not drawn", r)
 		}
-		arms, _ := boxArms[r]
+		arms := boxArmsOf(r)
 		edge := func(x, y int) bool { return m.AlphaAt(x, y).A > 0 }
 		rowHas := func(y int) bool {
 			for x := 0; x < 9; x++ {
@@ -430,7 +399,7 @@ func TestSmoothScrollMovesByPixels(t *testing.T) {
 	e := testPane(t, 40, 6)
 	g := newTestApp(t, e)
 	v := g.focusedPane().view
-	v.setFontPx(14)
+	v.setFont(newTermFont(14, g.fb))
 	for i := 0; i < 40; i++ {
 		e.em.Write([]byte(fmt.Sprintf("row %02d\r\n", i)))
 	}
@@ -829,7 +798,7 @@ func TestAgentPaneHighlightsLinks(t *testing.T) {
 			at += time.Millisecond
 			d.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(x, y), Time: at})
 			d.frame()
-			found = g.focusedPane().view.linkOn
+			found = g.focusedPane().view.link != nil
 		}
 	}
 	if !found {
