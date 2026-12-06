@@ -23,6 +23,9 @@ var (
 	sshBinaryPath string
 )
 
+// sshProgram is the ssh client lam runs.
+const sshProgram = "ssh"
+
 // sshBinary is the ssh your shell runs: the first one on the PATH your login
 // shell builds, as `which ssh` in a terminal finds it. A window opened from
 // the desktop has a shorter PATH than your terminal, and with two ssh
@@ -34,13 +37,13 @@ func sshBinary() (string, error) {
 			if dir == "" {
 				continue
 			}
-			p := filepath.Join(dir, "ssh")
+			p := filepath.Join(dir, sshProgram)
 			if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
 				sshBinaryPath = p
 				return
 			}
 		}
-		sshBinaryPath, _ = exec.LookPath("ssh")
+		sshBinaryPath, _ = exec.LookPath(sshProgram)
 	})
 	if sshBinaryPath == "" {
 		return "", fmt.Errorf("ssh not found: install OpenSSH")
@@ -107,11 +110,11 @@ func sshConfigQuote(path string) string {
 // sshDestination is host as ssh takes it: lam's host:port spelling becomes
 // -p port.
 func sshDestination(host string) (args []string, dest string) {
-	if u, h, port, err := parseSSHHost(host); err == nil && port != "" {
-		if u != "" {
-			h = u + "@" + h
+	if t, err := parseSSHHost(host); err == nil && t.port != "" {
+		if t.user != "" {
+			t.hostname = t.user + "@" + t.hostname
 		}
-		return []string{"-p", port}, h
+		return []string{"-p", t.port}, t.hostname
 	}
 	return nil, host
 }
@@ -126,7 +129,7 @@ func sshDestination(host string) (args []string, dest string) {
 func sshLoginCommand(host string) string {
 	ssh, err := sshBinary()
 	if err != nil {
-		ssh = "ssh"
+		ssh = sshProgram
 	}
 	managed, _ := managedSSHArgs() // without them, plain ssh with your config
 	args := append([]string{ssh}, managed...)

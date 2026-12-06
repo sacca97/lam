@@ -19,6 +19,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
+	"gioui.org/widget"
 )
 
 // The sidebar, as herdr's window has it: a top row with the window's buttons
@@ -93,16 +94,7 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 		}
 		if g.revealSel {
 			g.revealSel = false
-			g.mu.Lock()
-			sel := g.selected
-			g.mu.Unlock()
-			if i := slices.IndexFunc(rows, func(r guiRow) bool { s, ok := r.(*sessionRow); return ok && s.s.ref() == sel }); i >= 0 {
-				if p := g.list.Position; i < p.First {
-					g.list.ScrollTo(i)
-				} else if i >= p.First+p.Count-1 && p.Count > 1 {
-					g.list.ScrollTo(i - p.Count + 2)
-				}
-			}
+			g.revealSelected(rows)
 		}
 		g.list.Layout(lg, len(rows)+1, func(gtx layout.Context, i int) layout.Dimensions {
 			if i == len(rows) {
@@ -113,6 +105,22 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 	}()
 
 	g.layoutSideFooter(gtx, image.Rect(0, size.Y-footer, size.X, size.Y), pad)
+}
+
+// revealSelected scrolls the list so that the selected session's row shows.
+func (g *guiApp) revealSelected(rows []guiRow) {
+	g.mu.Lock()
+	sel := g.selected
+	g.mu.Unlock()
+	i := slices.IndexFunc(rows, func(r guiRow) bool { s, ok := r.(*sessionRow); return ok && s.s.ref() == sel })
+	if i < 0 {
+		return
+	}
+	if p := g.list.Position; i < p.First {
+		g.list.ScrollTo(i)
+	} else if i >= p.First+p.Count-1 && p.Count > 1 {
+		g.list.ScrollTo(i - p.Count + 2)
+	}
 }
 
 // layoutSideFooter is herdr's footer: over a divider, the machine being
@@ -249,7 +257,7 @@ func (g *guiApp) layoutSearch(gtx layout.Context, r image.Rectangle) {
 	drawIcon(gtx, icSearch, image.Pt(gtx.Dp(14), h/2), iconSizeSmall(gtx), g.th.TextFaint)
 	tx := gtx.Dp(28)
 	g.filterEd.sync(g.filter)
-	if g.fieldText(gtx, &g.filterEd, image.Rect(tx, 0, r.Dx()-gtx.Dp(28), h), h/2, g.th.SmallSize, g.th.Text, "Search", focused) {
+	if g.fieldText(gtx, &g.filterEd, image.Rect(tx, 0, r.Dx()-gtx.Dp(28), h), g.th.SmallSize, "Search", focused) {
 		g.focus = focusFilter
 	}
 	if g.filter != "" {
@@ -313,30 +321,8 @@ func (g *guiApp) layoutSessionRow(gtx layout.Context, s sessionInfo, pad int) la
 	w := gtx.Constraints.Max.X
 	h := gtx.Dp(sidebarRowH)
 	click := g.clickable(clickID{name: "row", ref: s.ref()})
-	for {
-		ev, ok := click.Update(gtx)
-		if !ok {
-			break
-		}
-		if ev.NumClicks > 0 {
-			g.selectSession(s.ref())
-			g.focus = focusMain
-			if ev.NumClicks == 2 {
-				g.openRename(s)
-			}
-		}
-	}
-	// Right click opens the session's menu where the pointer is.
 	tag := (*rightClick)(click)
-	for {
-		ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
-		if !ok {
-			break
-		}
-		if pe, ok := ev.(pointer.Event); ok && pe.Buttons.Contain(pointer.ButtonSecondary) {
-			g.openRowMenu(s)
-		}
-	}
+	g.sessionRowClicks(gtx, s, click)
 	selected := s.ref() == g.selected
 	hovered := click.Hovered()
 	m, ok := g.overlay.(*menu)
@@ -371,12 +357,7 @@ func (g *guiApp) layoutSessionRow(gtx layout.Context, s sessionInfo, pad int) la
 		right -= gtx.Dp(16)
 	}
 	if g.groupByState() {
-		// The label says the state; the folder tells the sessions apart.
-		if p := sessionProject(s); p != "" && !strings.Contains(displayName(s), p) {
-			_, pw, _ := g.shape(gtx, g.th.TinySize, font.Normal, p, max(1, (right-x)/2))
-			g.drawTextRightMid(gtx, image.Pt(right, cy), g.th.TinySize, g.th.TextFaint, p)
-			right -= pw + gtx.Dp(8)
-		}
+		right -= g.drawRowProject(gtx, s, image.Pt(right, cy), right-x)
 	}
 	nameCol := g.th.Text
 	if !selected && !hovered {
@@ -396,6 +377,47 @@ func (g *guiApp) layoutSessionRow(gtx layout.Context, s sessionInfo, pad int) la
 		g.tooltip(gtx, inner, head+g.fitPath(gtx, s.CWD, s.Host, w-hw-gtx.Dp(40)))
 	}
 	return dims
+}
+
+// sessionRowClicks selects a session clicked in the sidebar, renames one
+// clicked twice, and opens its menu where the pointer is on a right click.
+func (g *guiApp) sessionRowClicks(gtx layout.Context, s sessionInfo, click *widget.Clickable) {
+	for {
+		ev, ok := click.Update(gtx)
+		if !ok {
+			break
+		}
+		if ev.NumClicks == 0 {
+			continue
+		}
+		g.selectSession(s.ref())
+		g.focus = focusMain
+		if ev.NumClicks == 2 {
+			g.openRename(s)
+		}
+	}
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: (*rightClick)(click), Kinds: pointer.Press})
+		if !ok {
+			return
+		}
+		if pe, ok := ev.(pointer.Event); ok && pe.Buttons.Contain(pointer.ButtonSecondary) {
+			g.openRowMenu(s)
+		}
+	}
+}
+
+// drawRowProject draws, ending at pt, the project of a session listed by
+// state when its name does not say it already: the label says the state, the
+// folder tells the sessions apart. It returns the room it took.
+func (g *guiApp) drawRowProject(gtx layout.Context, s sessionInfo, pt image.Point, room int) int {
+	p := sessionProject(s)
+	if p == "" || strings.Contains(displayName(s), p) {
+		return 0
+	}
+	_, pw, _ := g.shape(gtx, g.th.TinySize, font.Normal, p, max(1, room/2))
+	g.drawTextRightMid(gtx, pt, g.th.TinySize, g.th.TextFaint, p)
+	return pw + gtx.Dp(8)
 }
 
 // openRowMenu selects a session and opens its menu where the pointer is.
@@ -449,8 +471,9 @@ func (g *guiApp) phaseColor(st sessionPhase) color.NRGBA {
 		return g.th.Palette16[6]
 	case stateWorking:
 		return g.th.Palette16[3]
+	case stateIdle:
 	}
-	return g.th.Palette16[2]
+	return g.th.Palette16[2] // idle
 }
 
 // stateDot is herdr's state mark: ● working, blocked or done, ○ idle.
@@ -504,20 +527,10 @@ func (g *guiApp) layoutMachineRow(gtx layout.Context, r *machineRow, pad int) la
 	h := gtx.Dp(32)
 	c := g.clickable(clickID{name: "machine", ref: sessionRef{Host: r.host}})
 	connected, label := r.kind != machineSaved, r.label()
-	var link linkState = &linkUp{}
-	if l := g.link.Load(); r.kind == machineConnected && l != nil && l.host == r.host {
-		link = l.State()
-	}
+	link := g.machineLink(r)
 	_, up := link.(*linkUp)
 	if c.Clicked(gtx) {
-		switch {
-		case !connected:
-			g.connectTo(r.host)
-		case !up:
-			g.link.Load().Reconnect()
-		default:
-			g.toggleHost(r.host)
-		}
+		g.clickMachine(r.host, connected, up)
 	}
 	inner := image.Rect(pad/2, gtx.Dp(1), w-pad/2, h-gtx.Dp(1))
 	dims := c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -545,23 +558,7 @@ func (g *guiApp) layoutMachineRow(gtx layout.Context, r *machineRow, pad int) la
 	drawIcon(gtx, chevron, image.Pt(right-gtx.Dp(8), cy), is, g.th.TextFaint)
 	right -= gtx.Dp(24)
 	// The dot: green while connected, hollow for a host to connect to.
-	dot := f32.Pt(float32(right-gtx.Dp(4)), float32(cy)+0.5)
-	if connected {
-		dotColor := g.th.Palette16[2]
-		switch link.(type) {
-		case *linkRetrying:
-			dotColor = g.th.Palette16[3]
-		case *linkStopped:
-			dotColor = g.th.Palette16[1]
-		case *linkUp:
-		}
-		fillCircle(gtx, dot, float32(gtx.Dp(3.5)), dotColor)
-		if !up {
-			gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(time.Second)}) // the countdown
-		}
-	} else {
-		strokeCircle(gtx, dot, float32(gtx.Dp(3)), float32(max(1, gtx.Dp(1.2))), g.th.TextFaint)
-	}
+	g.linkDot(gtx, f32.Pt(float32(right-gtx.Dp(4)), float32(cy)+0.5), link, connected)
 	right -= gtx.Dp(14)
 	// +: a new session on this machine (connecting first to a host).
 	br := image.Rect(right-gtx.Dp(22), cy-gtx.Dp(11), right, cy+gtx.Dp(11))
@@ -578,22 +575,70 @@ func (g *guiApp) layoutMachineRow(gtx layout.Context, r *machineRow, pad int) la
 		}
 	}
 	right = br.Min.X - gtx.Dp(6)
-	if c.Hovered() && !g.clickable(plus).Hovered() {
-		switch {
-		case r.kind == machineLocal:
-		case linkNote(link) != "":
-			g.tooltip(gtx, image.Rect(0, 0, w, h), linkNote(link))
-		case connected:
-			g.tooltip(gtx, image.Rect(0, 0, w, h), "Connected · disconnect or forget from the right-click menu")
-		default:
-			g.tooltip(gtx, image.Rect(0, 0, w, h), "Connect to "+label)
-		}
+	if tip := machineTip(r, link); tip != "" && c.Hovered() && !g.clickable(plus).Hovered() {
+		g.tooltip(gtx, image.Rect(0, 0, w, h), tip)
 	}
 	if r.kind != machineLocal {
 		g.machineMenu(gtx, (*rightClick)(c), r.host, connected, image.Pt(w, h))
 	}
 	g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Normal, g.th.TextDim, label, right-x)
 	return dims
+}
+
+// clickMachine connects to a host not connected, tries again one that gave
+// up, and folds or unfolds one connected.
+func (g *guiApp) clickMachine(host string, connected, up bool) {
+	switch {
+	case !connected:
+		g.connectTo(host)
+	case !up:
+		g.link.Load().Reconnect()
+	default:
+		g.toggleHost(host)
+	}
+}
+
+// machineLink is the state of the link to a machine: up unless it is the
+// host connected and its link is down.
+func (g *guiApp) machineLink(r *machineRow) linkState {
+	if l := g.link.Load(); r.kind == machineConnected && l != nil && l.host == r.host {
+		return l.State()
+	}
+	return &linkUp{}
+}
+
+// linkDot is a machine's dot: green while connected, yellow while the link
+// comes back, red once it gave up, hollow for a host to connect to.
+func (g *guiApp) linkDot(gtx layout.Context, at f32.Point, link linkState, connected bool) {
+	if !connected {
+		strokeCircle(gtx, at, float32(gtx.Dp(3)), float32(max(1, gtx.Dp(1.2))), g.th.TextFaint)
+		return
+	}
+	dotColor := g.th.Palette16[2]
+	switch link.(type) {
+	case *linkRetrying:
+		dotColor = g.th.Palette16[3]
+	case *linkStopped:
+		dotColor = g.th.Palette16[1]
+	case *linkUp:
+	}
+	fillCircle(gtx, at, float32(gtx.Dp(3.5)), dotColor)
+	if _, up := link.(*linkUp); !up {
+		gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(time.Second)}) // the countdown
+	}
+}
+
+// machineTip is what a machine row says when hovered: nothing for this one.
+func machineTip(r *machineRow, link linkState) string {
+	switch {
+	case r.kind == machineLocal:
+		return ""
+	case linkNote(link) != "":
+		return linkNote(link)
+	case r.kind != machineSaved:
+		return "Connected · disconnect or forget from the right-click menu"
+	}
+	return "Connect to " + r.label()
 }
 
 // machineMenu opens a host's menu on a right click: disconnect, or forget.

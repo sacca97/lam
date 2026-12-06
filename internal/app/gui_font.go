@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,37 +54,43 @@ func desktopFont(mono bool) string {
 	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
 		return ""
 	}
-	key := "font-name"
+	key, want := "font-name", "font="
 	if mono {
-		key = "monospace-font-name"
+		key, want = "monospace-font-name", "fixed="
 	}
-	if out, err := fontTool("gsettings", "get", "org.gnome.desktop.interface", key); err == nil {
-		// 'Noto Sans Mono 10': the size is the last word.
-		v := strings.Trim(strings.TrimSpace(string(out)), "'")
-		if i := strings.LastIndexByte(v, ' '); i > 0 {
-			if _, err := strconv.ParseFloat(v[i+1:], 64); err == nil {
-				return strings.TrimSpace(v[:i])
-			}
-		}
-		if v != "" {
-			return v
+	if f := gnomeFont(key); f != "" {
+		return f
+	}
+	return kdeFont(want)
+}
+
+// gnomeFont is a GNOME font setting without its size: 'Noto Sans Mono 10'
+// is Noto Sans Mono.
+func gnomeFont(key string) string {
+	out, err := fontTool("gsettings", "get", "org.gnome.desktop.interface", key)
+	if err != nil {
+		return ""
+	}
+	v := strings.Trim(strings.TrimSpace(string(out)), "'")
+	if i := strings.LastIndexByte(v, ' '); i > 0 {
+		if _, err := strconv.ParseFloat(v[i+1:], 64); err == nil {
+			return strings.TrimSpace(v[:i])
 		}
 	}
-	// KDE: ~/.config/kdeglobals, [General] fixed=Hack,10,... and font=...
+	return v
+}
+
+// kdeFont reads ~/.config/kdeglobals: [General] fixed=Hack,10,... and font=...
+func kdeFont(want string) string {
 	home, _ := os.UserHomeDir()
 	data, err := os.ReadFile(filepath.Join(home, ".config", "kdeglobals"))
 	if err != nil {
 		return ""
 	}
-	want := "font="
-	if mono {
-		want = "fixed="
-	}
 	for line := range strings.SplitSeq(string(data), "\n") {
 		if after, ok := strings.CutPrefix(line, want); ok {
-			parts := strings.Split(after, ",")
-			if len(parts) >= 2 {
-				return parts[0]
+			if family, _, ok := strings.Cut(after, ","); ok {
+				return family
 			}
 		}
 	}
@@ -144,18 +151,29 @@ func loadFontFile(path string, index int) *fontFile {
 	if f, ok := fontFiles[key]; ok {
 		return f
 	}
-	var ff *fontFile
-	if data, err := os.ReadFile(path); err == nil {
-		if c, err := opentype.ParseCollection(data); err == nil && index < c.NumFonts() {
-			if f, err := c.Font(index); err == nil {
-				ff = &fontFile{f: f, path: path, index: index}
-			}
-		} else if f, err := opentype.Parse(data); err == nil {
-			ff = &fontFile{f: f, path: path, index: index}
-		}
-	}
+	ff := parseFontFile(path, index)
 	fontFiles[key] = ff // nil remembers a file that does not parse
 	return ff
+}
+
+// parseFontFile reads a font file, or the font at index in a collection.
+func parseFontFile(path string, index int) *fontFile {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	if c, err := opentype.ParseCollection(data); err == nil && index < c.NumFonts() {
+		f, err := c.Font(index)
+		if err != nil {
+			return nil
+		}
+		return &fontFile{f: f, path: path, index: index}
+	}
+	f, err := opentype.Parse(data)
+	if err != nil {
+		return nil
+	}
+	return &fontFile{f: f, path: path, index: index}
 }
 
 func builtinFont(data []byte) *fontFile {
@@ -200,15 +218,24 @@ func fcMatch(pattern string) (path string, index int, family string) {
 	return parts[0], index, parts[2]
 }
 
+// fcFind is fontconfig's file for family, unless fontconfig gave another
+// family in its place; generic, such as "monospace", takes whatever it gives.
+func fcFind(family, generic string) (path string, index int) {
+	path, index, got := fcMatch(family)
+	if family != generic && !strings.HasPrefix(strings.ToLower(got), strings.ToLower(family)) {
+		return "", 0
+	}
+	return path, index
+}
+
 // monoFiles finds the regular, bold, italic and bold italic files of the
 // terminal font. A missing style is nil and is synthesized from regular.
 func monoFiles() [4]*fontFile {
-	var files [4]*fontFile
+	env := strings.TrimSpace(os.Getenv("LAM_GUI_FONT"))
 	// LAM_GUI_FONT may also be the path of a font file.
-	if p := strings.TrimSpace(os.Getenv("LAM_GUI_FONT")); p != "" {
-		if f := loadFontFile(p, 0); f != nil {
-			files[styleRegular] = f
-			return files
+	if env != "" {
+		if f := loadFontFile(env, 0); f != nil {
+			return [4]*fontFile{styleRegular: f}
 		}
 	}
 	if runtime.GOOS == "darwin" {
@@ -218,41 +245,39 @@ func monoFiles() [4]*fontFile {
 	}
 	// LAM_GUI_FONT first, then the desktop's monospace font, then
 	// fontconfig's monospace, then a list of good terminal fonts.
-	var families []string
-	if f := strings.TrimSpace(os.Getenv("LAM_GUI_FONT")); f != "" {
-		families = append(families, f)
-	}
-	if f := desktopFont(true); f != "" {
-		families = append(families, f)
-	}
-	families = append(append(families, "monospace"), monoFamilies...)
-	styles := [4]string{"", ":weight=bold", ":slant=italic", ":weight=bold:slant=italic"}
-	for _, family := range families {
-		path, index, got := fcMatch(family)
-		if path == "" || (family != "monospace" && !strings.HasPrefix(strings.ToLower(got), strings.ToLower(family))) {
-			continue
+	families := slices.DeleteFunc([]string{env, desktopFont(true), "monospace"}, func(f string) bool { return f == "" })
+	for _, family := range append(families, monoFamilies...) {
+		if files, ok := fcMonoFiles(family); ok {
+			return files
 		}
-		regular := loadFontFile(path, index)
-		if regular == nil {
-			continue
-		}
-		files[styleRegular] = regular
-		for s := styleBold; s <= styleBoldItalic; s++ {
-			if p, i, _ := fcMatch(family + styles[s]); p != "" && p != path {
-				files[s] = loadFontFile(p, i)
-			}
-		}
-		return files
 	}
 	if runtime.GOOS == "android" {
 		for _, p := range []string{"/system/fonts/RobotoMono-Regular.ttf", "/system/fonts/DroidSansMono.ttf", "/system/fonts/CutiveMono.ttf"} {
 			if f := loadFontFile(p, 0); f != nil {
-				files[styleRegular] = f
-				return files
+				return [4]*fontFile{styleRegular: f}
 			}
 		}
 	}
 	return [4]*fontFile{builtinFont(gomono.TTF), builtinFont(gomonobold.TTF), builtinFont(gomonoitalic.TTF), builtinFont(gomonobolditalic.TTF)}
+}
+
+// fcMonoFiles is a monospace family's files in each style, if it is installed.
+func fcMonoFiles(family string) ([4]*fontFile, bool) {
+	var files [4]*fontFile
+	path, index := fcFind(family, "monospace")
+	if path == "" {
+		return files, false
+	}
+	if files[styleRegular] = loadFontFile(path, index); files[styleRegular] == nil {
+		return files, false
+	}
+	styles := [4]string{"", ":weight=bold", ":slant=italic", ":weight=bold:slant=italic"}
+	for s := styleBold; s <= styleBoldItalic; s++ {
+		if p, i, _ := fcMatch(family + styles[s]); p != "" && p != path {
+			files[s] = loadFontFile(p, i)
+		}
+	}
+	return files, true
 }
 
 // uiFontFiles are the interface font's weights: the desktop's sans serif.
@@ -270,23 +295,7 @@ func uiFontFiles() [][]byte {
 		families = append([]string{f}, families...)
 	}
 	for _, family := range families {
-		path, _, got := fcMatch(family)
-		if path == "" || (family != "sans-serif" && !strings.HasPrefix(strings.ToLower(got), strings.ToLower(family))) {
-			continue
-		}
-		var files [][]byte
-		seen := map[string]bool{}
-		for _, w := range []string{"", ":weight=medium", ":weight=semibold", ":weight=bold"} {
-			p, _, _ := fcMatch(family + w)
-			if p == "" || seen[p] {
-				continue
-			}
-			seen[p] = true
-			if data, err := os.ReadFile(p); err == nil {
-				files = append(files, data)
-			}
-		}
-		if len(files) > 0 {
+		if files := fcWeights(family); len(files) > 0 {
 			return files
 		}
 	}
@@ -296,6 +305,26 @@ func uiFontFiles() [][]byte {
 		}
 	}
 	return nil
+}
+
+// fcWeights reads the files of a sans serif family's weights, if it is installed.
+func fcWeights(family string) [][]byte {
+	if path, _ := fcFind(family, "sans-serif"); path == "" {
+		return nil
+	}
+	var files [][]byte
+	seen := map[string]bool{}
+	for _, w := range []string{"", ":weight=medium", ":weight=semibold", ":weight=bold"} {
+		p, _, _ := fcMatch(family + w)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		if data, err := os.ReadFile(p); err == nil {
+			files = append(files, data)
+		}
+	}
+	return files
 }
 
 // glyphKey identifies a cached glyph mask.
@@ -366,7 +395,7 @@ func (x *xFace) advance(r rune) (float64, bool) {
 	return float64(a) / 64, ok
 }
 
-func (x *xFace) metrics() (int, int) {
+func (x *xFace) metrics() (ascent, descent int) {
 	m := x.face.Metrics()
 	return m.Ascent.Ceil(), m.Descent.Ceil()
 }
@@ -514,18 +543,8 @@ func (t *termFont) rasterize(text string, style uint8, span int) *glyphMask {
 	}
 	face := t.faces[style]
 	if !face.has(runes[0]) {
-		f := t.fallback.file(runes[0])
-		if f == nil {
-			return nil // looked up in the background; drawn once found
-		}
-		if face = t.fallbackFace(f, t.px, style); face == nil {
+		if face = t.fallbackFor(runes[0], w, style); face == nil {
 			return nil
-		}
-		// A glyph wider than its cells is drawn from a smaller size.
-		if adv, ok := face.advance(runes[0]); ok && adv > float64(w)+0.5 {
-			if small := t.fallbackFace(f, t.px*float64(w)/adv, style); small != nil {
-				face = small
-			}
 		}
 	}
 	// Room for glyphs that overhang their cell, such as italics.
@@ -542,6 +561,27 @@ func (t *termFont) rasterize(text string, style uint8, span int) *glyphMask {
 		return nil
 	}
 	return &glyphMask{mask: dst, off: image.Pt(-pad, 0)}
+}
+
+// fallbackFor is the fallback face that has r, at a size where it fits in w
+// pixels, or nil if no installed font has it. It is also nil while the font
+// is looked up in the background; the glyph is drawn once it is found.
+func (t *termFont) fallbackFor(r rune, w int, style uint8) glyphFace {
+	f := t.fallback.file(r)
+	if f == nil {
+		return nil
+	}
+	face := t.fallbackFace(f, t.px, style)
+	if face == nil {
+		return nil
+	}
+	// A glyph wider than its cells is drawn from a smaller size.
+	if adv, ok := face.advance(r); ok && adv > float64(w)+0.5 {
+		if small := t.fallbackFace(f, t.px*float64(w)/adv, style); small != nil {
+			return small
+		}
+	}
+	return face
 }
 
 // slant shears a mask to fake an italic, pivoting on the baseline.
@@ -652,14 +692,23 @@ func boxGlyph(r rune, w, h, thin int) *image.Alpha {
 	return nil
 }
 
-func fillRect(m *image.Alpha, x0, y0, x1, y1 int, a uint8) {
+// fillRect covers a rectangle of the mask fully.
+func fillRect(m *image.Alpha, x0, y0, x1, y1 int) {
 	b := m.Rect
 	x0, y0, x1, y1 = max(x0, b.Min.X), max(y0, b.Min.Y), min(x1, b.Max.X), min(y1, b.Max.Y)
 	for y := y0; y < y1; y++ {
 		row := m.Pix[y*m.Stride:]
 		for x := x0; x < x1; x++ {
-			row[x] = max(row[x], a)
+			row[x] = 255
 		}
+	}
+}
+
+// plot raises a pixel's coverage to a, which is clamped to 1.
+func plot(m *image.Alpha, x, y int, a float64) {
+	if a > 0 {
+		i := y*m.Stride + x
+		m.Pix[i] = max(m.Pix[i], uint8(255*math.Min(1, a)))
 	}
 }
 
@@ -709,83 +758,99 @@ func boxLines(r rune, w, h, thin int) *image.Alpha {
 		return m
 	}
 	arms := boxArmsOf(r)
-	heavy := max(thin*2, thin+1)
-	// extent is how wide an arm is across its direction; a double line is
-	// two thin strokes with a thin gap.
-	extent := func(a int8) int {
-		switch a {
-		case 0:
-			return 0
-		case 2:
-			return heavy
-		case 3:
-			return 3 * thin
-		}
-		return thin
+	drawArms(m, arms, thin)
+	if n := isDashed(r); n > 0 {
+		cutDashes(m, n, arms[0] > 0)
 	}
+	return m
+}
+
+// heavyLine is the width of a heavy line.
+func heavyLine(thin int) int { return max(thin*2, thin+1) }
+
+// armWidth is how wide an arm is across its direction; a double line is
+// two thin strokes with a thin gap.
+func armWidth(a int8, thin int) int {
+	switch a {
+	case 0:
+		return 0
+	case 2:
+		return heavyLine(thin)
+	case 3:
+		return 3 * thin
+	}
+	return thin
+}
+
+// armStrokes is where an arm's strokes start across it, centred on c, and
+// how wide they are.
+func armStrokes(a int8, c, thin int) (starts []int, lw int) {
+	switch a {
+	case 3:
+		return []int{c - 3*thin/2, c - 3*thin/2 + 2*thin}, thin
+	case 2:
+		heavy := heavyLine(thin)
+		return []int{c - heavy/2}, heavy
+	}
+	return []int{c - thin/2}, thin
+}
+
+// drawArms strokes the arms towards the top, right, bottom and left from the
+// cell's centre. Each reaches the far side of the arms across it (or the
+// centre).
+func drawArms(m *image.Alpha, arms [4]int8, thin int) {
+	w, h := m.Rect.Dx(), m.Rect.Dy()
 	mx, my := w/2, h/2
-	vw := max(extent(arms[0]), extent(arms[2])) // widest vertical arm
-	hw := max(extent(arms[1]), extent(arms[3])) // widest horizontal arm
-	// strokes returns where an arm's strokes start across it, centred on c.
-	strokes := func(a int8, c int) (starts []int, lw int) {
-		switch a {
-		case 3:
-			return []int{c - 3*thin/2, c - 3*thin/2 + 2*thin}, thin
-		case 2:
-			return []int{c - heavy/2}, heavy
-		}
-		return []int{c - thin/2}, thin
-	}
+	vw := max(armWidth(arms[0], thin), armWidth(arms[2], thin)) // widest vertical arm
+	hw := max(armWidth(arms[1], thin), armWidth(arms[3], thin)) // widest horizontal arm
 	for i, a := range arms {
 		if a == 0 {
 			continue
 		}
-		switch i {
-		case 0, 2: // up, down
-			starts, lw := strokes(a, mx)
-			// Reach the far side of the horizontal arms (or the centre).
-			reach := max(hw, extent(a))
+		if i%2 == 0 { // up, down
+			starts, lw := armStrokes(a, mx, thin)
+			reach := max(hw, armWidth(a, thin))
+			y0, y1 := 0, my-reach/2+reach
+			if i == 2 {
+				y0, y1 = my-reach/2, h
+			}
 			for _, x0 := range starts {
-				if i == 0 {
-					fillRect(m, x0, 0, x0+lw, my-reach/2+reach, 255)
-				} else {
-					fillRect(m, x0, my-reach/2, x0+lw, h, 255)
-				}
+				fillRect(m, x0, y0, x0+lw, y1)
 			}
-		case 1, 3: // right, left
-			starts, lw := strokes(a, my)
-			reach := max(vw, extent(a))
-			for _, y0 := range starts {
-				if i == 1 {
-					fillRect(m, mx-reach/2, y0, w, y0+lw, 255)
-				} else {
-					fillRect(m, 0, y0, mx-reach/2+reach, y0+lw, 255)
-				}
-			}
+			continue
+		}
+		starts, lw := armStrokes(a, my, thin) // right, left
+		reach := max(vw, armWidth(a, thin))
+		x0, x1 := 0, mx-reach/2+reach
+		if i == 1 {
+			x0, x1 = mx-reach/2, w
+		}
+		for _, y0 := range starts {
+			fillRect(m, x0, y0, x1, y0+lw)
 		}
 	}
-	if n := isDashed(r); n > 0 {
-		// Cut gaps into the line: n dashes per cell.
-		vertical := arms[0] > 0
-		size := w
+}
+
+// cutDashes cuts gaps into a line: n dashes per cell.
+func cutDashes(m *image.Alpha, n int, vertical bool) {
+	w, h := m.Rect.Dx(), m.Rect.Dy()
+	size := w
+	if vertical {
+		size = h
+	}
+	for k := range n {
+		g0 := (k*size)/n + (size/n)*2/3
+		g1 := min(((k+1)*size)/n, size)
 		if vertical {
-			size = h
-		}
-		for k := range n {
-			g0 := (k*size)/n + (size/n)*2/3
-			g1 := min(((k+1)*size)/n, size)
-			if vertical {
-				for y := g0; y < g1; y++ {
-					clear(m.Pix[y*m.Stride : y*m.Stride+w])
-				}
-			} else {
-				for y := range h {
-					clear(m.Pix[y*m.Stride+g0 : y*m.Stride+g1])
-				}
+			for y := g0; y < g1; y++ {
+				clear(m.Pix[y*m.Stride : y*m.Stride+w])
 			}
+			continue
+		}
+		for y := range h {
+			clear(m.Pix[y*m.Stride+g0 : y*m.Stride+g1])
 		}
 	}
-	return m
 }
 
 // arc draws the rounded corners ╭ ╮ ╯ ╰ with antialiasing.
@@ -808,28 +873,18 @@ func arc(m *image.Alpha, r rune, w, h, thin int) {
 	for y := range h {
 		for x := range w {
 			px, py := float64(x), float64(y)
-			var d float64
 			inX := (px-ox)*dx <= 0
 			inY := (py-oy)*dy <= 0
+			d := math.Inf(1)
 			switch {
 			case inX && inY:
 				d = math.Abs(math.Hypot(px-ox, py-oy) - rad)
-			case !inY && inX: // straight part towards the vertical edge
+			case inX && (py-cy)*dy >= 0: // straight part towards the vertical edge
 				d = math.Abs(px - cx)
-				if (py-cy)*dy < 0 {
-					continue
-				}
-			case !inX && inY:
+			case inY && (px-cx)*dx >= 0:
 				d = math.Abs(py - cy)
-				if (px-cx)*dx < 0 {
-					continue
-				}
-			default:
-				continue
 			}
-			if a := half + 0.5 - d; a > 0 {
-				m.Pix[y*m.Stride+x] = max(m.Pix[y*m.Stride+x], uint8(255*math.Min(1, a)))
-			}
+			plot(m, x, y, half+0.5-d)
 		}
 	}
 }
@@ -846,9 +901,7 @@ func diagonal(m *image.Alpha, w, h, thin int, down bool) {
 			} else { // ╱ from bottom left to top right
 				d = math.Abs(float64(h)*px+float64(w)*py-float64(w*h)) / length
 			}
-			if a := half + 0.5 - d; a > 0 {
-				m.Pix[y*m.Stride+x] = max(m.Pix[y*m.Stride+x], uint8(255*math.Min(1, a)))
-			}
+			plot(m, x, y, half+0.5-d)
 		}
 	}
 }
@@ -860,24 +913,26 @@ func blockElement(r rune, w, h int) *image.Alpha {
 	hw, hh := w/2, h/2
 	switch {
 	case r == 0x2580:
-		fillRect(m, 0, 0, w, hh, 255)
+		fillRect(m, 0, 0, w, hh)
 	case r >= 0x2581 && r <= 0x2588:
-		fillRect(m, 0, h-eighthH(int(r-0x2580)), w, h, 255)
+		fillRect(m, 0, h-eighthH(int(r-0x2580)), w, h)
 	case r >= 0x2589 && r <= 0x258f:
-		fillRect(m, 0, 0, eighthW(int(0x2590-r)), h, 255)
+		fillRect(m, 0, 0, eighthW(int(0x2590-r)), h)
 	case r == 0x2590:
-		fillRect(m, hw, 0, w, h, 255)
+		fillRect(m, hw, 0, w, h)
 	case r >= 0x2591 && r <= 0x2593:
-		fillRect(m, 0, 0, w, h, uint8(64*(r-0x2590)))
+		for i := range m.Pix { // shades ░ ▒ ▓
+			m.Pix[i] = uint8(64 * (r - 0x2590))
+		}
 	case r == 0x2594:
-		fillRect(m, 0, 0, w, eighthH(1), 255)
+		fillRect(m, 0, 0, w, eighthH(1))
 	case r == 0x2595:
-		fillRect(m, w-eighthW(1), 0, w, h, 255)
+		fillRect(m, w-eighthW(1), 0, w, h)
 	default: // quadrants ▖ to ▟: top left, top right, bottom left, bottom right
 		q := "0010000110001011100111101101010001100111"[(r-0x2596)*4:]
 		for i, b := range [4][4]int{{0, 0, hw, hh}, {hw, 0, w, hh}, {0, hh, hw, h}, {hw, hh, w, h}} {
 			if q[i] == '1' {
-				fillRect(m, b[0], b[1], b[2], b[3], 255)
+				fillRect(m, b[0], b[1], b[2], b[3])
 			}
 		}
 	}
@@ -896,7 +951,7 @@ func braille(r rune, w, h int) *image.Alpha {
 		}
 		x := int(math.Round(float64(w)*(0.3+0.4*float64(p[0])))) - dot/2
 		y := int(math.Round(float64(h)*(0.14+0.24*float64(p[1])))) - dot/2
-		fillRect(m, x, y, x+dot, y+dot, 255)
+		fillRect(m, x, y, x+dot, y+dot)
 	}
 	return m
 }

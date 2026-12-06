@@ -187,6 +187,8 @@ const (
 
 // button draws a button with words with its right (alignRight) or left edge
 // at pt.X, centred on pt.Y, and returns its width and whether it was clicked.
+//
+//nolint:revive // argument-limit: id, label, place, alignment and kind each differ between its callers
 func (g *guiApp) button(gtx layout.Context, id clickID, label string, pt image.Point, alignRight bool, kind buttonKind) (int, bool) {
 	gl, tw, _ := g.shape(gtx, g.th.SmallSize, font.Medium, label, 1<<20)
 	padX, h, radius := gtx.Dp(14), gtx.Dp(32), gtx.Dp(g.th.ItemRadius)
@@ -244,6 +246,8 @@ func (g *guiApp) button(gtx layout.Context, id clickID, label string, pt image.P
 
 // iconButton draws a square icon button, transparent until hovered (red
 // when danger), with a tooltip, and reports whether it was clicked.
+//
+//nolint:revive // argument-limit: id, area, tooltip, danger and icon each differ between its callers
 func (g *guiApp) iconButton(gtx layout.Context, id clickID, r image.Rectangle, tip string, danger bool, icon func(layout.Context, image.Point, color.NRGBA)) bool {
 	c := g.clickable(id)
 	clicked := c.Clicked(gtx)

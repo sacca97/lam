@@ -39,7 +39,7 @@ func TestInstallReleaseVerifiesAndReplaces(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/bin":
-			w.Write(binary)
+			_, _ = w.Write(binary)
 		case "/page":
 			fmt.Fprint(w, "<html>not found</html>")
 		}
@@ -49,7 +49,7 @@ func TestInstallReleaseVerifiesAndReplaces(t *testing.T) {
 		return release{Tag: "v2.0.0", Assets: []releaseAsset{{Name: installAssetName(), URL: srv.URL + path, Digest: digest}}}
 	}
 	target := filepath.Join(t.TempDir(), "lam")
-	os.WriteFile(target, []byte("old-binary"), 0o755)
+	writeTestFile(t, target, "old-binary")
 	old := updateTarget
 	updateTarget = func() (string, error) { return target, nil }
 	defer func() { updateTarget = old }()
@@ -86,14 +86,16 @@ func makeTarGz(t *testing.T, entries []tar.Header, bodies map[string]string) []b
 	tw := tar.NewWriter(zw)
 	for _, h := range entries {
 		h.Size = int64(len(bodies[h.Name]))
-		if h.Typeflag == tar.TypeDir {
+		if h.Typeflag != tar.TypeReg { // only a file has a body
 			h.Size = 0
 		}
 		if err := tw.WriteHeader(&h); err != nil {
 			t.Fatal(err)
 		}
 		if h.Size > 0 {
-			tw.Write([]byte(bodies[h.Name]))
+			if _, err := tw.Write([]byte(bodies[h.Name])); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	tw.Close()
@@ -112,8 +114,7 @@ func appTarball(t *testing.T, body string) []byte {
 func TestReplaceAppBundleSwapsTheApp(t *testing.T) {
 	dir := t.TempDir()
 	bundle := filepath.Join(dir, "lam.app")
-	os.MkdirAll(filepath.Join(bundle, "Contents", "MacOS"), 0o755)
-	os.WriteFile(filepath.Join(bundle, "Contents", "MacOS", "lam"), []byte("old"), 0o755)
+	writeTestFile(t, filepath.Join(bundle, "Contents", "MacOS", "lam"), "old")
 	if err := replaceAppBundle(bundle, appTarball(t, "\xcf\xfa\xed\xfenew")); err != nil {
 		t.Fatal(err)
 	}
@@ -132,8 +133,7 @@ func TestReplaceAppBundleSwapsTheApp(t *testing.T) {
 func TestReplaceAppBundleKeepsTheOldAppOnABadDownload(t *testing.T) {
 	dir := t.TempDir()
 	bundle := filepath.Join(dir, "lam.app")
-	os.MkdirAll(filepath.Join(bundle, "Contents", "MacOS"), 0o755)
-	os.WriteFile(filepath.Join(bundle, "Contents", "MacOS", "lam"), []byte("old"), 0o755)
+	writeTestFile(t, filepath.Join(bundle, "Contents", "MacOS", "lam"), "old")
 	empty := makeTarGz(t, []tar.Header{{Name: "lam.app/", Typeflag: tar.TypeDir, Mode: 0o755}}, nil)
 	if err := replaceAppBundle(bundle, empty); err == nil {
 		t.Fatal("an app without an executable was installed")
@@ -174,6 +174,17 @@ func TestExtractTarGzIgnoresPaxGlobalHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "lam.app", "Contents", "MacOS", "lam")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeTestFile writes an executable file and the directories above it.
+func writeTestFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
 }

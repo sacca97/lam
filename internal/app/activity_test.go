@@ -60,12 +60,12 @@ func TestCPUSamplerSeesBusyAndIdleProcesses(t *testing.T) {
 	if err := spin.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { spin.Process.Kill(); spin.Wait() }()
+	defer func() { _ = spin.Process.Kill(); _ = spin.Wait() }()
 	sleeper := exec.Command("sleep", "30")
 	if err := sleeper.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { sleeper.Process.Kill(); sleeper.Wait() }()
+	defer func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() }()
 
 	busy := &cpuSampler{pid: spin.Process.Pid}
 	idle := &cpuSampler{pid: sleeper.Process.Pid}
@@ -95,7 +95,7 @@ func TestCPUSamplerDoesNotAverageOverALongGap(t *testing.T) {
 	if err := spin.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { spin.Process.Kill(); spin.Wait() }()
+	defer func() { _ = spin.Process.Kill(); _ = spin.Wait() }()
 	s := &cpuSampler{pid: spin.Process.Pid}
 	now := time.Now()
 	s.Busy(now)

@@ -21,7 +21,7 @@ type ghosttyKey struct {
 
 // ghosttyKeys maps Gio key names to libghostty keys.
 var ghosttyKeys = func() map[key.Name]ghosttyKey {
-	m := map[key.Name]ghosttyKey{
+	m := map[key.Name]ghosttyKey{ //nolint:exhaustive // Gio's key names include modifiers and F-keys; those are added below or have no terminal encoding
 		"-": {gh.KeyMinus, '-'}, "=": {gh.KeyEqual, '='}, "[": {gh.KeyBracketLeft, '['}, "]": {gh.KeyBracketRight, ']'},
 		"\\": {gh.KeyBackslash, '\\'}, ";": {gh.KeySemicolon, ';'}, "'": {gh.KeyQuote, '\''}, ",": {gh.KeyComma, ','},
 		".": {gh.KeyPeriod, '.'}, "/": {gh.KeySlash, '/'}, "`": {gh.KeyBackquote, '`'}, key.NameSpace: {gh.KeySpace, ' '},
@@ -48,10 +48,8 @@ var ghosttyKeys = func() map[key.Name]ghosttyKey {
 // keys, the kitty keyboard protocol, modifyOtherKeys). Plain printable text
 // is not handled here: it arrives as key.EditEvent.
 func encodeKey(enc *gh.KeyEncoder, ev *gh.KeyEvent, t *gh.Terminal, name key.Name, mods key.Modifiers) ([]byte, bool) {
-	gk, ok := ghosttyKeys[name]
-	if r, n := utf8.DecodeRuneInString(string(name)); !ok && n == len(name) && r >= ' ' && mods&(key.ModCtrl|key.ModAlt) != 0 {
-		gk = ghosttyKey{gh.KeyUnidentified, r} // a character of another layout
-	} else if !ok {
+	gk, ok := ghosttyKeyOf(name, mods)
+	if !ok {
 		return nil, false
 	}
 	enc.SetOptFromTerminal(t)
@@ -74,19 +72,39 @@ func encodeKey(enc *gh.KeyEncoder, ev *gh.KeyEvent, t *gh.Terminal, name key.Nam
 	if err != nil || len(out) == 0 {
 		return nil, false
 	}
-	// Without the kitty protocol, a Ctrl combination the encoder can only
-	// express as CSI u (Ctrl+[, Ctrl+I, Ctrl+Shift+letter) has a classic
-	// control character, after an Esc for Alt.
-	var cp, mod int
-	if flags, _ := t.KittyKeyboardFlags(); flags == 0 && out[len(out)-1] == 'u' {
-		if _, err := fmt.Sscanf(string(out), "\x1b[%d;%du", &cp, &mod); err == nil && (mod-1)&4 != 0 && cp >= '@' && cp < 0x7f {
-			out = []byte{byte(cp) & 0x1f}
-			if (mod-1)&2 != 0 {
-				out = append([]byte{0x1b}, out...)
-			}
-		}
+	if flags, _ := t.KittyKeyboardFlags(); flags == 0 {
+		out = classicCtrl(out)
 	}
 	return out, true
+}
+
+// ghosttyKeyOf is the libghostty key for a key name; with Ctrl or Alt, a
+// character of another layout is one too.
+func ghosttyKeyOf(name key.Name, mods key.Modifiers) (ghosttyKey, bool) {
+	if gk, ok := ghosttyKeys[name]; ok {
+		return gk, true
+	}
+	if r, n := utf8.DecodeRuneInString(string(name)); n == len(name) && r >= ' ' && mods&(key.ModCtrl|key.ModAlt) != 0 {
+		return ghosttyKey{gh.KeyUnidentified, r}, true
+	}
+	return ghosttyKey{}, false
+}
+
+// classicCtrl is for when the kitty protocol is off: a Ctrl combination the
+// encoder can only express as CSI u (Ctrl+[, Ctrl+I, Ctrl+Shift+letter) has
+// a classic control character, after an Esc for Alt.
+func classicCtrl(out []byte) []byte {
+	var cp, mod int
+	if out[len(out)-1] != 'u' {
+		return out
+	}
+	if _, err := fmt.Sscanf(string(out), "\x1b[%d;%du", &cp, &mod); err != nil || (mod-1)&4 == 0 || cp < '@' || cp >= 0x7f {
+		return out
+	}
+	if (mod-1)&2 != 0 {
+		return []byte{0x1b, byte(cp) & 0x1f}
+	}
+	return []byte{byte(cp) & 0x1f}
 }
 
 func ghosttyMods(mods key.Modifiers) (m gh.Mods) {

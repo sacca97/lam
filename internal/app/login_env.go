@@ -20,7 +20,7 @@ func launchedAsApp() bool {
 	if runtime.GOOS != "darwin" || os.Getppid() != 1 {
 		return false
 	}
-	if len(os.Args) > 1 && os.Args[1] != "ssh" {
+	if len(os.Args) > 1 && os.Args[1] != sshSubcommand {
 		return false
 	}
 	exe, err := os.Executable()

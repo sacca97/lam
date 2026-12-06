@@ -8,7 +8,7 @@ import (
 // copies the field, so a huge paste would otherwise freeze the interface.
 const maxFieldBytes = 4096
 
-func insertWizardText(input []byte, cursor int, value string) ([]byte, int) {
+func insertWizardText(input []byte, cursor int, value string) (text []byte, caret int) {
 	cursor = max(0, min(cursor, len(input)))
 	if len(input)+len(value) > maxFieldBytes {
 		return input, cursor
@@ -20,17 +20,16 @@ func insertWizardText(input []byte, cursor int, value string) ([]byte, int) {
 	return updated, cursor + len(value)
 }
 
-func backspaceWizardText(input []byte, cursor int) ([]byte, int) {
+func backspaceWizardText(input []byte, cursor int) (text []byte, caret int) {
 	cursor = max(0, min(cursor, len(input)))
 	if cursor == 0 {
 		return input, cursor
 	}
 	prefix := popUTF8(input[:cursor])
-	updated := append(prefix, input[cursor:]...)
-	return updated, len(prefix)
+	return append(prefix, input[cursor:]...), len(prefix)
 }
 
-func deleteWizardText(input []byte, cursor int) ([]byte, int) {
+func deleteWizardText(input []byte, cursor int) (text []byte, caret int) {
 	cursor = max(0, min(cursor, len(input)))
 	if cursor >= len(input) {
 		return input, cursor
@@ -38,7 +37,7 @@ func deleteWizardText(input []byte, cursor int) ([]byte, int) {
 	return append(input[:cursor], input[nextUTF8(input, cursor):]...), cursor
 }
 
-func deleteWizardWord(input []byte, cursor int) ([]byte, int) {
+func deleteWizardWord(input []byte, cursor int) (text []byte, caret int) {
 	cursor = max(0, min(cursor, len(input)))
 	end := cursor
 	for cursor > 0 && input[cursor-1] == ' ' {
@@ -47,8 +46,7 @@ func deleteWizardWord(input []byte, cursor int) ([]byte, int) {
 	for cursor > 0 && input[cursor-1] != ' ' {
 		cursor = len(popUTF8(input[:cursor]))
 	}
-	updated := append(input[:cursor], input[end:]...)
-	return updated, cursor
+	return append(input[:cursor], input[end:]...), cursor
 }
 
 func commonCompletion(input string, matches []string) string {

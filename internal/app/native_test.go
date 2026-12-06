@@ -107,7 +107,9 @@ func attachSnapshot(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	typ, payload, err := readFrame(conn)
 	if err != nil {
 		t.Fatal(err)

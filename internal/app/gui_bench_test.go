@@ -23,14 +23,17 @@ type benchTerm struct {
 	rows int
 }
 
-func newBenchTerm(b *testing.B, cols, rows int) *benchTerm {
-	e := testPane(b, cols, rows)
+// The benchmarks' terminal grid.
+const benchCols, benchRows = 200, 60
+
+func newBenchTerm(b *testing.B) *benchTerm {
+	e := testPane(b, benchCols, benchRows)
 	g := newTestApp(b, e)
 	g.focusedPane().view.setFont(newTermFont(14, g.fb))
-	bt := &benchTerm{e: e, g: g, cols: cols, rows: rows}
+	bt := &benchTerm{e: e, g: g, cols: benchCols, rows: benchRows}
 	bt.gtx = layout.Context{Ops: &bt.ops, Now: time.Now(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
 	cw, ch := g.focusedPane().view.font.cellW, g.focusedPane().view.font.cellH
-	bt.gtx.Constraints = layout.Exact(image.Pt(cols*cw, rows*ch))
+	bt.gtx.Constraints = layout.Exact(image.Pt(benchCols*cw, benchRows*ch))
 	return bt
 }
 
@@ -65,7 +68,7 @@ func (bt *benchTerm) fill(seed int) {
 }
 
 func BenchmarkTermFullRedraw(b *testing.B) {
-	bt := newBenchTerm(b, 200, 60)
+	bt := newBenchTerm(b)
 	bt.fill(0)
 	bt.frame()
 	b.ReportAllocs()
@@ -77,7 +80,7 @@ func BenchmarkTermFullRedraw(b *testing.B) {
 }
 
 func BenchmarkTermOneRow(b *testing.B) {
-	bt := newBenchTerm(b, 200, 60)
+	bt := newBenchTerm(b)
 	bt.fill(0)
 	bt.frame()
 	b.ReportAllocs()
@@ -89,7 +92,7 @@ func BenchmarkTermOneRow(b *testing.B) {
 }
 
 func BenchmarkTermIdle(b *testing.B) {
-	bt := newBenchTerm(b, 200, 60)
+	bt := newBenchTerm(b)
 	bt.fill(0)
 	bt.frame()
 	b.ReportAllocs()
@@ -102,7 +105,7 @@ func BenchmarkTermIdle(b *testing.B) {
 // BenchmarkTermScroll scrolls the screen a line at a time, as a program
 // printing output does.
 func BenchmarkTermScroll(b *testing.B) {
-	bt := newBenchTerm(b, 200, 60)
+	bt := newBenchTerm(b)
 	bt.fill(0)
 	bt.frame()
 	b.ReportAllocs()
@@ -116,7 +119,7 @@ func BenchmarkTermScroll(b *testing.B) {
 // BenchmarkTermScrollback scrolls back and forth through history, so every
 // row changes each frame.
 func BenchmarkTermScrollback(b *testing.B) {
-	bt := newBenchTerm(b, 200, 60)
+	bt := newBenchTerm(b)
 	for i := range 200 {
 		bt.fill(i)
 	}
@@ -182,7 +185,7 @@ func BenchmarkSidebarRows200(b *testing.B) {
 }
 
 func BenchmarkHoverLink(b *testing.B) {
-	bt := newBenchTerm(b, 200, 60)
+	bt := newBenchTerm(b)
 	var sb strings.Builder
 	sb.WriteString("\x1b[H")
 	for y := 0; y < bt.rows; y++ {

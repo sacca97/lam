@@ -57,7 +57,7 @@ func TestServerHostsEverySession(t *testing.T) {
 		if err := b.Create(name, t.TempDir(), "sleep 60"); err != nil {
 			t.Fatal(err)
 		}
-		defer killAndWait(t, b, name)
+		t.Cleanup(func() { killAndWait(t, b, name) })
 	}
 	pid := serverPID(t)
 	sessions, _ := b.List()

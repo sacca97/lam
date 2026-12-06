@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -150,13 +151,14 @@ type sshTarget struct {
 func (t sshTarget) addr() string { return net.JoinHostPort(t.hostname, t.port) }
 
 // parseSSHHost splits user@host, host:port, user@host:port and [v6]:port.
-func parseSSHHost(spec string) (user, host, port string, err error) {
+func parseSSHHost(spec string) (sshTarget, error) {
 	if err := validateSSHHost(spec); err != nil {
-		return "", "", "", err
+		return sshTarget{}, err
 	}
-	host = spec
+	var login, port string
+	host := spec
 	if i := strings.LastIndex(host, "@"); i >= 0 {
-		user, host = host[:i], host[i+1:]
+		login, host = host[:i], host[i+1:]
 	}
 	if strings.HasPrefix(host, "[") {
 		h, p, splitErr := net.SplitHostPort(host)
@@ -171,9 +173,9 @@ func parseSSHHost(spec string) (user, host, port string, err error) {
 		host, port = h, p
 	}
 	if host == "" {
-		return "", "", "", fmt.Errorf("invalid SSH host %q", spec)
+		return sshTarget{}, fmt.Errorf("invalid SSH host %q", spec)
 	}
-	return user, host, port, nil
+	return sshTarget{user: login, hostname: host, port: port}, nil
 }
 
 func expandHome(path string) string {
@@ -186,48 +188,24 @@ func expandHome(path string) string {
 // resolveSSHTarget applies ~/.ssh/config to spec. What the spec states
 // (user@, :port) wins over the file, as with ssh.
 func resolveSSHTarget(spec string, paths SSHPaths) (sshTarget, error) {
-	u, host, port, err := parseSSHHost(spec)
+	t, err := parseSSHHost(spec)
 	if err != nil {
 		return sshTarget{}, err
 	}
-	t := sshTarget{user: u, hostname: host, port: port}
-	if path := paths.config(); path != "" {
-		if f, err := os.Open(path); err == nil {
-			cfg, decodeErr := ssh_config.Decode(f)
-			f.Close()
-			if decodeErr == nil {
-				if v, _ := cfg.Get(host, "HostName"); v != "" {
-					t.hostname = v
-				}
-				if t.user == "" {
-					t.user, _ = cfg.Get(host, "User")
-				}
-				if t.port == "" {
-					t.port, _ = cfg.Get(host, "Port")
-				}
-				for _, opt := range []string{"ProxyJump", "ProxyCommand"} {
-					if v, _ := cfg.Get(host, opt); v != "" && !strings.EqualFold(v, "none") {
-						return sshTarget{}, fmt.Errorf("%s in ~/.ssh/config for %s is not supported by lam's own SSH client: use `lam ssh %s` in a terminal", opt, host, host)
-					}
-				}
-				ids, _ := cfg.GetAll(host, "IdentityFile")
-				for _, id := range ids {
-					t.identities = append(t.identities, expandHome(id))
-				}
-			}
+	host := t.hostname
+	if cfg := readSSHConfig(paths.config()); cfg != nil {
+		if err := t.applyConfig(cfg, host); err != nil {
+			return sshTarget{}, err
 		}
 	}
 	if t.port == "" {
 		t.port = "22"
 	}
 	if t.user == "" {
-		if cur, err := user.Current(); err == nil && cur.Username != "" {
-			t.user = cur.Username
-		} else if env := os.Getenv("USER"); env != "" {
-			t.user = env
-		} else {
-			return sshTarget{}, fmt.Errorf("no user for %q: write user@%s", spec, host)
-		}
+		t.user = localUser()
+	}
+	if t.user == "" {
+		return sshTarget{}, fmt.Errorf("no user for %q: write user@%s", spec, host)
 	}
 	seen := map[string]bool{}
 	var all []string
@@ -239,6 +217,55 @@ func resolveSSHTarget(spec string, paths SSHPaths) (sshTarget, error) {
 	}
 	t.identities = all
 	return t, nil
+}
+
+// readSSHConfig reads the ssh config file at path, or gives nil when there is
+// none to read.
+func readSSHConfig(path string) *ssh_config.Config {
+	if path == "" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	cfg, err := ssh_config.Decode(f)
+	if err != nil {
+		return nil
+	}
+	return cfg
+}
+
+// applyConfig takes what cfg says about host where t does not say it.
+func (t *sshTarget) applyConfig(cfg *ssh_config.Config, host string) error {
+	if v, _ := cfg.Get(host, "HostName"); v != "" {
+		t.hostname = v
+	}
+	if t.user == "" {
+		t.user, _ = cfg.Get(host, "User")
+	}
+	if t.port == "" {
+		t.port, _ = cfg.Get(host, "Port")
+	}
+	for _, opt := range []string{"ProxyJump", "ProxyCommand"} {
+		if v, _ := cfg.Get(host, opt); v != "" && !strings.EqualFold(v, "none") {
+			return fmt.Errorf("%s in ~/.ssh/config for %s is not supported by lam's own SSH client: use `lam ssh %s` in a terminal", opt, host, host)
+		}
+	}
+	ids, _ := cfg.GetAll(host, "IdentityFile")
+	for _, id := range ids {
+		t.identities = append(t.identities, expandHome(id))
+	}
+	return nil
+}
+
+// localUser is the name of the user lam runs as, or "" when it has none.
+func localUser() string {
+	if cur, err := user.Current(); err == nil && cur.Username != "" {
+		return cur.Username
+	}
+	return os.Getenv("USER")
 }
 
 var sshKnownHostsMu sync.Mutex
@@ -263,60 +290,70 @@ func hostKeyChecker(path string, confirm func(string, ssh.PublicKey) (bool, erro
 		if err == nil {
 			return nil
 		}
-		var keyErr *knownhosts.KeyError
-		if !errors.As(err, &keyErr) {
+		keyErr, ok := errors.AsType[*knownhosts.KeyError](err)
+		if !ok {
 			return err // revoked, malformed...
 		}
 		if len(keyErr.Want) > 0 {
-			// The host is known by a key of another type: ask for that type
-			// instead (see dialSSHCommand) rather than calling it a change.
-			var algs []string
-			same := false
-			for _, w := range keyErr.Want {
-				same = same || w.Key.Type() == key.Type()
-				algs = append(algs, hostKeyAlgorithms(w.Key.Type())...)
-			}
-			if !same {
-				return &hostKeyTypeError{algs: algs}
-			}
-			return fmt.Errorf("REMOTE HOST IDENTIFICATION HAS CHANGED for %s: the key (%s) does not match %s line %d; refusing to connect",
-				hostname, ssh.FingerprintSHA256(key), keyErr.Want[0].Filename, keyErr.Want[0].Line)
+			return knownKeyMismatch(hostname, key, keyErr.Want)
 		}
 		if confirm == nil {
 			return fmt.Errorf("host %s is not in known_hosts (%s %s) and cannot be confirmed here", hostname, key.Type(), ssh.FingerprintSHA256(key))
 		}
-		ok, confirmErr := confirm(hostname, key)
+		accepted, confirmErr := confirm(hostname, key)
 		if confirmErr != nil {
 			return confirmErr
 		}
-		if !ok {
+		if !accepted {
 			return fmt.Errorf("host key for %s was not accepted", hostname)
 		}
-		sshKnownHostsMu.Lock()
-		defer sshKnownHostsMu.Unlock()
-		out, err := os.OpenFile(path, os.O_APPEND|os.O_RDWR|os.O_CREATE, 0o600)
-		if err != nil {
-			return err
-		}
-		defer out.Close()
-		line := knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key)
-		if info, serr := out.Stat(); serr == nil && info.Size() > 0 {
-			var last [1]byte
-			if _, rerr := out.ReadAt(last[:], info.Size()-1); rerr == nil && last[0] != '\n' {
-				line = "\n" + line // the file did not end with a newline
-			}
-		}
-		_, err = fmt.Fprintln(out, line)
-		return err
+		return appendKnownHost(path, hostname, key)
 	}
 	return callback, nil
+}
+
+// knownKeyMismatch is the error for a host known_hosts has other keys for.
+// When the host is known by a key of another type, lam asks for that type
+// instead (see dialSSHCommand) rather than calling it a change.
+func knownKeyMismatch(hostname string, key ssh.PublicKey, want []knownhosts.KnownKey) error {
+	var algs []string
+	same := false
+	for _, w := range want {
+		same = same || w.Key.Type() == key.Type()
+		algs = append(algs, hostKeyAlgorithms(w.Key.Type())...)
+	}
+	if !same {
+		return &hostKeyTypeError{algs: algs}
+	}
+	return fmt.Errorf("REMOTE HOST IDENTIFICATION HAS CHANGED for %s: the key (%s) does not match %s line %d; refusing to connect",
+		hostname, ssh.FingerprintSHA256(key), want[0].Filename, want[0].Line)
+}
+
+// appendKnownHost adds hostname's key to the known_hosts file at path.
+func appendKnownHost(path, hostname string, key ssh.PublicKey) error {
+	sshKnownHostsMu.Lock()
+	defer sshKnownHostsMu.Unlock()
+	out, err := os.OpenFile(path, os.O_APPEND|os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	line := knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key)
+	if info, serr := out.Stat(); serr == nil && info.Size() > 0 {
+		var last [1]byte
+		if _, rerr := out.ReadAt(last[:], info.Size()-1); rerr == nil && last[0] != '\n' {
+			line = "\n" + line // the file did not end with a newline
+		}
+	}
+	_, err = fmt.Fprintln(out, line)
+	return err
 }
 
 // hostKeyTypeError means the server offered a host key type known_hosts has
 // nothing for, while it has another type for the host.
 type hostKeyTypeError struct{ algs []string }
 
-func (e *hostKeyTypeError) Error() string {
+func (*hostKeyTypeError) Error() string {
 	return "host key type differs from the one in known_hosts"
 }
 
@@ -331,17 +368,9 @@ func hostKeyAlgorithms(keyType string) []string {
 func authMethods(t sshTarget, opts SSHOptions, skipped *[]string) ([]ssh.AuthMethod, func(), error) {
 	var methods []ssh.AuthMethod
 	closeAgent := func() {}
-	if !opts.DisableAgent {
-		sock := opts.AgentSocket
-		if sock == "" {
-			sock = os.Getenv("SSH_AUTH_SOCK")
-		}
-		if sock != "" {
-			if conn, err := net.DialTimeout("unix", sock, 2*time.Second); err == nil {
-				closeAgent = func() { _ = conn.Close() }
-				methods = append(methods, ssh.PublicKeysCallback(agent.NewClient(conn).Signers))
-			}
-		}
+	if conn := dialAgent(opts); conn != nil {
+		closeAgent = func() { _ = conn.Close() }
+		methods = append(methods, ssh.PublicKeysCallback(agent.NewClient(conn).Signers))
 	}
 	// Key files are opened only when authentication reaches them, so a key
 	// with a passphrase is asked about only if the agent could not log in.
@@ -353,71 +382,99 @@ func authMethods(t sshTarget, opts SSHOptions, skipped *[]string) ([]ssh.AuthMet
 	}
 	if len(readable) > 0 {
 		methods = append(methods, ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
-			var signers []ssh.Signer
-			for _, path := range readable {
-				data, err := os.ReadFile(path)
-				if err != nil {
-					continue
-				}
-				signer, err := ssh.ParsePrivateKey(data)
-				if _, ok := errors.AsType[*ssh.PassphraseMissingError](err); ok {
-					if opts.Passphrase == nil {
-						*skipped = append(*skipped, path)
-						continue // an encrypted key and nobody to ask
-					}
-					pass, perr := opts.Passphrase(path)
-					if perr != nil {
-						return nil, perr
-					}
-					signer, err = ssh.ParsePrivateKeyWithPassphrase(data, pass)
-					if err != nil {
-						// A wrong passphrase must not end the login: the
-						// agent, another key or the password may still work.
-						*skipped = append(*skipped, path+" (wrong passphrase)")
-						continue
-					}
-				} else if err != nil {
-					*skipped = append(*skipped, path+" ("+err.Error()+")")
-					continue // not a key we can read
-				}
-				signers = append(signers, signer)
-			}
-			return signers, nil
+			return keySigners(readable, opts.Passphrase, skipped)
 		}))
 	}
 	if opts.Password != nil {
-		// Password and keyboard-interactive share one question.
-		var once sync.Once
-		var pass string
-		var passErr error
-		ask := func() (string, error) {
-			once.Do(func() { pass, passErr = opts.Password(t.user, t.hostname) })
-			return pass, passErr
-		}
-		methods = append(methods,
-			ssh.PasswordCallback(ask),
-			ssh.KeyboardInteractive(func(_, _ string, questions []string, echos []bool) ([]string, error) {
-				answers := make([]string, len(questions))
-				for i := range questions {
-					if i < len(echos) && echos[i] {
-						continue // not a password prompt
-					}
-					if !strings.Contains(strings.ToLower(questions[i]), "password") {
-						return nil, fmt.Errorf("the server asks %q, which lam cannot answer (a one-time code?)", strings.TrimSpace(questions[i]))
-					}
-					p, err := ask()
-					if err != nil {
-						return nil, err
-					}
-					answers[i] = p
-				}
-				return answers, nil
-			}))
+		methods = append(methods, passwordMethods(t, opts.Password)...)
 	}
 	if len(methods) == 0 {
 		return nil, closeAgent, errors.New("no SSH credentials: no ssh-agent and no private key in ~/.ssh")
 	}
 	return methods, closeAgent, nil
+}
+
+// dialAgent connects to the ssh-agent, or gives nil when there is none to use.
+func dialAgent(opts SSHOptions) net.Conn {
+	if opts.DisableAgent {
+		return nil
+	}
+	sock := cmp.Or(opts.AgentSocket, os.Getenv("SSH_AUTH_SOCK"))
+	if sock == "" {
+		return nil
+	}
+	conn, err := net.DialTimeout("unix", sock, 2*time.Second)
+	if err != nil {
+		return nil
+	}
+	return conn
+}
+
+// keySigners reads the key files at paths, asking passphrase for encrypted
+// ones. A key it cannot use is noted in skipped.
+func keySigners(paths []string, passphrase func(string) ([]byte, error), skipped *[]string) ([]ssh.Signer, error) {
+	var signers []ssh.Signer
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		signer, err := ssh.ParsePrivateKey(data)
+		_, encrypted := errors.AsType[*ssh.PassphraseMissingError](err)
+		switch {
+		case encrypted && passphrase == nil:
+			*skipped = append(*skipped, path)
+			continue // an encrypted key and nobody to ask
+		case encrypted:
+			pass, perr := passphrase(path)
+			if perr != nil {
+				return nil, perr
+			}
+			if signer, err = ssh.ParsePrivateKeyWithPassphrase(data, pass); err != nil {
+				// A wrong passphrase must not end the login: the
+				// agent, another key or the password may still work.
+				*skipped = append(*skipped, path+" (wrong passphrase)")
+				continue
+			}
+		case err != nil:
+			*skipped = append(*skipped, path+" ("+err.Error()+")")
+			continue // not a key we can read
+		}
+		signers = append(signers, signer)
+	}
+	return signers, nil
+}
+
+// passwordMethods log in with the password, by password or
+// keyboard-interactive authentication, which share one question.
+func passwordMethods(t sshTarget, password func(login, host string) (string, error)) []ssh.AuthMethod {
+	var once sync.Once
+	var pass string
+	var passErr error
+	ask := func() (string, error) {
+		once.Do(func() { pass, passErr = password(t.user, t.hostname) })
+		return pass, passErr
+	}
+	return []ssh.AuthMethod{
+		ssh.PasswordCallback(ask),
+		ssh.KeyboardInteractive(func(_, _ string, questions []string, echos []bool) ([]string, error) {
+			answers := make([]string, len(questions))
+			for i := range questions {
+				if i < len(echos) && echos[i] {
+					continue // not a password prompt
+				}
+				if !strings.Contains(strings.ToLower(questions[i]), "password") {
+					return nil, fmt.Errorf("the server asks %q, which lam cannot answer (a one-time code?)", strings.TrimSpace(questions[i]))
+				}
+				p, err := ask()
+				if err != nil {
+					return nil, err
+				}
+				answers[i] = p
+			}
+			return answers, nil
+		}),
+	}
 }
 
 // dialSSH connects to host (user@host, host:port, user@host:port or an

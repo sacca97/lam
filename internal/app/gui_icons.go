@@ -125,7 +125,7 @@ var (
 // iconPath is an icon's drawing; the path data is checked by the tests.
 func iconPath(id iconID) []iconSeg {
 	iconOnce.Do(func() {
-		iconSegs = map[iconID][]iconSeg{}
+		iconSegs = make(map[iconID][]iconSeg, len(iconSource))
 		for id, src := range iconSource {
 			for _, d := range src {
 				segs, _ := parseSVGPath(d)
@@ -224,16 +224,12 @@ func parseSVGPath(d string) ([]iconSeg, error) {
 			cmd, i = c, i+1
 		}
 		n, ok := svgArgs[cmd|0x20]
-		if !ok || i+n > len(toks) || n == 0 && cmd|0x20 != 'z' {
+		if !ok || i+n > len(toks) {
 			return segs, fmt.Errorf("bad path data at token %d of %q", i, d)
 		}
-		a := make([]float32, n)
-		for k := range a {
-			f, err := strconv.ParseFloat(toks[i+k], 32)
-			if err != nil {
-				return segs, fmt.Errorf("bad number %q in %q", toks[i+k], d)
-			}
-			a[k] = float32(f)
+		a, err := svgNumbers(toks[i:i+n], d)
+		if err != nil {
+			return segs, err
 		}
 		i += n
 		var base f32.Point // what relative coordinates are from
@@ -261,7 +257,7 @@ func parseSVGPath(d string) ([]iconSeg, error) {
 			cur = to
 		case 'a':
 			to := base.Add(f32.Pt(a[5], a[6]))
-			segs = append(segs, arcToCubics(cur, to, a[0], a[1], a[2], a[3] != 0, a[4] != 0)...)
+			segs = append(segs, arcToCubics(cur, to, svgArc{a[0], a[1], a[2], a[3] != 0, a[4] != 0})...)
 			cur = to
 		case 'z':
 			segs = append(segs, iconSeg{op: 'Z'})
@@ -271,10 +267,31 @@ func parseSVGPath(d string) ([]iconSeg, error) {
 	return segs, nil
 }
 
+// svgNumbers parses a command's numbers.
+func svgNumbers(toks []string, d string) ([]float32, error) {
+	a := make([]float32, len(toks))
+	for k, t := range toks {
+		f, err := strconv.ParseFloat(t, 32)
+		if err != nil {
+			return nil, fmt.Errorf("bad number %q in %q", t, d)
+		}
+		a[k] = float32(f)
+	}
+	return a, nil
+}
+
+// svgArc is an SVG arc's shape: its radii, its rotation in degrees, and
+// which of the four arcs between two points it is.
+type svgArc struct {
+	rx, ry, rotDeg float32
+	large, sweep   bool
+}
+
 // arcToCubics turns an SVG elliptical arc into cubic curves, after the SVG
 // implementation notes (F.6.5): endpoint to centre form, then a cubic for
 // each quarter turn or less.
-func arcToCubics(p0, p1 f32.Point, rx, ry, rotDeg float32, large, sweep bool) []iconSeg {
+func arcToCubics(p0, p1 f32.Point, arc svgArc) []iconSeg {
+	rx, ry, large, sweep := arc.rx, arc.ry, arc.large, arc.sweep
 	if p0 == p1 {
 		return nil
 	}
@@ -283,7 +300,7 @@ func arcToCubics(p0, p1 f32.Point, rx, ry, rotDeg float32, large, sweep bool) []
 	}
 	x0, y0, x1, y1 := float64(p0.X), float64(p0.Y), float64(p1.X), float64(p1.Y)
 	a, b := math.Abs(float64(rx)), math.Abs(float64(ry))
-	phi := float64(rotDeg) * math.Pi / 180
+	phi := float64(arc.rotDeg) * math.Pi / 180
 	cos, sin := math.Cos(phi), math.Sin(phi)
 	dx, dy := (x0-x1)/2, (y0-y1)/2
 	xp, yp := cos*dx+sin*dy, -sin*dx+cos*dy

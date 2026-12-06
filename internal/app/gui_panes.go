@@ -116,21 +116,7 @@ func (g *guiApp) splitPane(dir splitDir) {
 	others := g.allSessions()
 	gen := g.gen.Load()
 	go func() {
-		cwd := s.CWD
-		c, err := g.clientFor(s.Host)
-		name := ""
-		if err == nil {
-			if st, err := c.Status(s.Name); err == nil && st.CWD != "" {
-				cwd = st.CWD
-			}
-			var same []sessionInfo
-			for _, o := range others {
-				if o.Host == s.Host {
-					same = append(same, o)
-				}
-			}
-			name, err = newShellSession(c, same, cwd)
-		}
+		name, err := g.startShellBeside(s, others)
 		g.onUI(func() {
 			if err != nil {
 				g.say("Split: %v", err)
@@ -142,10 +128,29 @@ func (g *guiApp) splitPane(dir splitDir) {
 			ref := sessionRef{Host: s.Host, Name: name}
 			g.panes[ref] = &paneStarting{time.Now()}
 			g.placeBeside(ref, dir)
-			g.setFocus(focusMain)
+			g.keyboardToPane()
 			g.refreshAsync()
 		})
 	}()
+}
+
+// startShellBeside starts a shell on s's machine in the folder s is in now.
+func (g *guiApp) startShellBeside(s sessionInfo, others []sessionInfo) (string, error) {
+	c, err := g.clientFor(s.Host)
+	if err != nil {
+		return "", err
+	}
+	cwd := s.CWD
+	if st, err := c.Status(s.Name); err == nil && st.CWD != "" {
+		cwd = st.CWD
+	}
+	var same []sessionInfo
+	for _, o := range others {
+		if o.Host == s.Host {
+			same = append(same, o)
+		}
+	}
+	return newShellSession(c, same, cwd)
 }
 
 // moveFocus gives the keyboard to the pane next to the focused one.
@@ -167,24 +172,12 @@ func (g *guiApp) moveFocus(dx, dy int) {
 
 // focusPane gives the keyboard to the pane of a session in the layout shown.
 func (g *guiApp) focusPane(name sessionRef) {
+	old := g.focusedView()
 	if name != g.selected {
-		old := g.focusedView()
 		g.selectSession(name)
-		g.focus = focusMain
-		g.mu.Lock()
-		focused := g.windowFocused
-		g.mu.Unlock()
-		if nw := g.focusedView(); focused && nw != old {
-			if old != nil {
-				old.windowFocus(false)
-			}
-			if nw != nil {
-				nw.windowFocus(true)
-			}
-		}
-		return
 	}
-	g.setFocus(focusMain)
+	g.focus = focusMain
+	g.tellFocus(old)
 }
 
 // closePane ends the session in a pane. A shell at its prompt goes at once;
@@ -412,7 +405,7 @@ func (g *guiApp) layoutNode(gtx layout.Context, n paneNode, r image.Rectangle) {
 		}
 		paint.FillShape(gtx.Ops, g.th.TextFaint, clip.UniformRRect(grip, w/2).Op(gtx.Ops))
 	}
-	g.edgeHandle(gtx, div, d, cursor)
+	edgeHandle(gtx, div, d, cursor)
 }
 
 // dragDivider moves a split's divider with the pointer.
@@ -456,14 +449,8 @@ const paneGap = 2
 // the session's state, name and what it is doing, and its buttons; the card
 // with the keyboard has an accent outline.
 func (g *guiApp) layoutLeaf(gtx layout.Context, name sessionRef, r image.Rectangle, multi bool) {
-	var s sessionInfo
-	found := false
-	for _, o := range g.allSessions() {
-		if o.ref() == name {
-			s, found = o, true
-			break
-		}
-	}
+	all := g.allSessions()
+	i := slices.IndexFunc(all, func(o sessionInfo) bool { return o.ref() == name })
 	pad, full := gtx.Dp(g.th.TermPad), r
 	focused := name == g.selected
 	if multi {
@@ -487,7 +474,7 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name sessionRef, r image.Rectang
 		r = image.Rect(r.Min.X-pad/2+gtx.Dp(6), r.Min.Y+gtx.Dp(4), r.Max.X, r.Max.Y)
 	}
 	inner := image.Rect(r.Min.X+pad, r.Min.Y+pad/2, r.Max.X-pad/2, r.Max.Y-pad/2)
-	if !found {
+	if i < 0 {
 		if g.starting(name) {
 			g.drawText(gtx, image.Pt(inner.Min.X, inner.Min.Y), g.th.SmallSize, font.Normal, g.th.TextFaint, "Starting…", inner.Dx())
 		}
@@ -499,18 +486,9 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name sessionRef, r image.Rectang
 		}
 		return
 	}
-	px := float64(gtx.Metric.PxPerSp * g.fontSize())
-	tf := g.sharedTermFont(px)
-	probe := g.pane(name)
-	if probe == nil {
-		if g.probe == nil {
-			g.probe = newTermView(&g.th, g.fb)
-		}
-		probe = &guiPane{view: g.probe}
-	}
-	probe.view.setFont(tf)
-	cols, rows := probe.view.gridSize(inner.Size())
-	gp := g.paneFor(s, cols, rows)
+	tf := g.sharedTermFont(float64(gtx.Metric.PxPerSp * g.fontSize()))
+	cols, rows := g.measureView(name, tf).gridSize(inner.Size())
+	gp := g.paneFor(all[i], cols, rows)
 	if gp == nil {
 		return
 	}
@@ -521,6 +499,20 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name sessionRef, r image.Rectang
 		gp.p.resize(cols, rows)
 	}
 	g.drawView(gtx, gp.view, inner, focused && g.focus == focusMain)
+}
+
+// measureView is the view that measures a session's grid in font tf: its
+// own, or a probe while it has none yet.
+func (g *guiApp) measureView(name sessionRef, tf *termFont) *termView {
+	v := g.probe
+	if gp := g.pane(name); gp != nil {
+		v = gp.view
+	} else if v == nil {
+		v = newTermView(&g.th, g.fb)
+		g.probe = v
+	}
+	v.setFont(tf)
+	return v
 }
 
 // prunePanes drops what is kept for sessions that ended: their failures,

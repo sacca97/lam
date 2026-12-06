@@ -5,7 +5,6 @@ package app
 import (
 	"fmt"
 	"image"
-	"image/color"
 	"sort"
 	"strings"
 	"time"
@@ -209,9 +208,15 @@ func (g *guiApp) layoutCard(gtx layout.Context, f *dialogFrame, c card) {
 		g.drawText(gtx, image.Pt(pad, h-gtx.Dp(58)-lineH), g.th.SmallSize, font.Normal, col, c.note, inner)
 	}
 
-	by := h - pad - gtx.Dp(13)
-	x := w - pad
-	var act func()
+	if act := g.cardButtons(gtx, c, image.Pt(w-pad, h-pad-gtx.Dp(13))); act != nil {
+		act()
+	}
+}
+
+// cardButtons draws a card's buttons leftwards from at and returns what the
+// one clicked does.
+func (g *guiApp) cardButtons(gtx layout.Context, c card, at image.Point) (act func()) {
+	x := at.X
 	for _, b := range []struct {
 		name, label string
 		kind        buttonKind
@@ -224,15 +229,13 @@ func (g *guiApp) layoutCard(gtx layout.Context, f *dialogFrame, c card) {
 		if b.label == "" {
 			continue
 		}
-		bw, hit := g.button(gtx, clickID{name: b.name}, b.label, image.Pt(x, by), true, b.kind)
+		bw, hit := g.button(gtx, clickID{name: b.name}, b.label, image.Pt(x, at.Y), true, b.kind)
 		x -= bw + gtx.Dp(8)
 		if hit && act == nil {
 			act = b.run
 		}
 	}
-	if act != nil {
-		act()
-	}
+	return act
 }
 
 // newSessionDialog asks for the folder a shell starts in, on one machine.
@@ -868,8 +871,7 @@ func (g *guiApp) drawField(gtx layout.Context, r image.Rectangle, f *textField, 
 		border = g.th.Border
 	}
 	paint.FillShape(gtx.Ops, border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
-	cy := r.Min.Y + r.Dy()/2
-	g.fieldText(gtx, f, image.Rect(r.Min.X+gtx.Dp(10), r.Min.Y, r.Max.X-gtx.Dp(10), r.Max.Y), cy, g.th.UISize, g.th.Text, placeholder, !busy)
+	g.fieldText(gtx, f, image.Rect(r.Min.X+gtx.Dp(10), r.Min.Y, r.Max.X-gtx.Dp(10), r.Max.Y), g.th.UISize, placeholder, !busy)
 }
 
 // textField is a one-line editor using the TUI's editing helpers.
@@ -949,7 +951,7 @@ func (f *textField) key(ev key.Event) bool {
 		f.cursor = 0
 	case ev.Name == key.NameEnd, ctrl && ev.Name == "E":
 		f.cursor = len(f.buf)
-	case ev.Name == key.NameDeleteBackward && (ctrl || ev.Modifiers.Contain(key.ModAlt)), ctrl && ev.Name == "W":
+	case ev.Name == key.NameDeleteBackward && ev.Modifiers&(key.ModCtrl|key.ModAlt) != 0, ctrl && ev.Name == "W":
 		f.buf, f.cursor = deleteWizardWord(f.buf, f.cursor)
 	case ev.Name == key.NameDeleteBackward:
 		f.buf, f.cursor = backspaceWizardText(f.buf, f.cursor)
@@ -963,12 +965,14 @@ func (f *textField) key(ev key.Event) bool {
 	return true
 }
 
-// fieldText draws a field's text inside area, scrolled so that the caret stays
-// in view, and moves the caret to where a press lands. It is what the
+// fieldText draws a field's text centred in area, scrolled so that the caret
+// stays in view, and moves the caret to where a press lands. It is what the
 // dialogs' fields and the sidebar's search share. It reports whether a press
 // landed on it.
-func (g *guiApp) fieldText(gtx layout.Context, f *textField, area image.Rectangle, cy int, size unit.Sp, col color.NRGBA, placeholder string, caret bool) (pressed bool) {
-	maxW := area.Dx()
+//
+//nolint:revive // argument-limit: the field, its box, text size, placeholder and caret are what each caller differs in
+func (g *guiApp) fieldText(gtx layout.Context, f *textField, area image.Rectangle, size unit.Sp, placeholder string, caret bool) (pressed bool) {
+	maxW, cy := area.Dx(), area.Min.Y+area.Dy()/2
 	shown := f.shown()
 	_, cw, _ := g.shape(gtx, size, font.Normal, f.shownBefore(), 1<<20)
 	_, tw, _ := g.shape(gtx, size, font.Normal, shown, 1<<20)
@@ -999,7 +1003,7 @@ func (g *guiApp) fieldText(gtx layout.Context, f *textField, area image.Rectangl
 	if len(f.buf) == 0 && placeholder != "" {
 		g.drawTextMid(gtx, image.Pt(area.Min.X, cy), size, font.Normal, g.th.TextFaint, placeholder, 1<<20)
 	} else {
-		g.drawTextMid(gtx, image.Pt(area.Min.X-f.scroll, cy), size, font.Normal, col, shown, 1<<20)
+		g.drawTextMid(gtx, image.Pt(area.Min.X-f.scroll, cy), size, font.Normal, g.th.Text, shown, 1<<20)
 	}
 	if caret {
 		cx := area.Min.X + cw - f.scroll

@@ -36,7 +36,7 @@ func testPane(t testing.TB, cols, rows int) *embedded {
 	return e
 }
 
-func newTestApp(t testing.TB, e *embedded) *guiApp {
+func newTestApp(_ testing.TB, e *embedded) *guiApp {
 	g := newGUIState()
 	g.settings = defaultSettings()
 	g.settings.GUIFontSize = defaultGUIFontSize
@@ -60,8 +60,8 @@ func newTestApp(t testing.TB, e *embedded) *guiApp {
 	return g
 }
 
-// renderGUI lays out one frame of the whole window and returns it as an image.
-func renderGUI(t *testing.T, g *guiApp, w, h int, scale float32) *image.RGBA {
+// renderGUI lays out and draws one frame of the whole window.
+func renderGUI(t *testing.T, g *guiApp, w, h int, scale float32) {
 	win, err := headless.NewWindow(w, h)
 	if err != nil {
 		t.Skipf("no headless GPU: %v", err)
@@ -80,7 +80,6 @@ func renderGUI(t *testing.T, g *guiApp, w, h int, scale float32) *image.RGBA {
 	if err := win.Screenshot(img); err != nil {
 		t.Fatal(err)
 	}
-	return img
 }
 
 func TestEncodeKey(t *testing.T) {
@@ -591,7 +590,8 @@ func TestFontCacheReusesAnswersUntilAChange(t *testing.T) {
 	}
 	t.Cleanup(restart)
 	restart()
-	if ask() != "answer" || ask() != "answer" || ran() != 1 {
+	first, second := ask(), ask()
+	if first != "answer" || second != "answer" || ran() != 1 {
 		t.Fatalf("asked %d times in one run", ran())
 	}
 	restart()
@@ -600,7 +600,8 @@ func TestFontCacheReusesAnswersUntilAChange(t *testing.T) {
 	}
 	t.Setenv("LAM_GUI_FONT", "Other Mono") // part of what the answers depend on
 	restart()
-	if ask(); ran() != 2 {
+	ask()
+	if ran() != 2 {
 		t.Fatalf("a change did not ask again (%d)", ran())
 	}
 }
@@ -703,9 +704,9 @@ func TestGUIUpdateIsOffered(t *testing.T) {
 	if _, ok := g.overlay.(*updateDialog); !ok {
 		t.Fatal("the update dialog did not open")
 	}
-	title, ok, _, body := g.updateDialogText()
-	if title != "Update lam" || ok != "Update" || !strings.Contains(body[0], "v9.9.9") {
-		t.Fatalf("dialog = %q %q %q", title, ok, body)
+	c := g.updateCard()
+	if c.title != "Update lam" || c.ok != "Update" || !strings.Contains(c.body[0], "v9.9.9") {
+		t.Fatalf("dialog = %q %q %q", c.title, c.ok, c.body)
 	}
 }
 
@@ -911,7 +912,7 @@ func TestPaletteGoesToASession(t *testing.T) {
 // localRef names a session of this machine.
 func localRef(name string) sessionRef { return sessionRef{Name: name} }
 
-func (d *guiDriver) gtx() layout.Context { return layout.Context{} }
+func (*guiDriver) gtx() layout.Context { return layout.Context{} }
 
 // Every pane is a session: another one can be put beside the one in front,
 // a split starts a shell next to it, and closing a pane closes the gap.
@@ -923,7 +924,7 @@ func TestGUISplitsPanes(t *testing.T) {
 		if err := b.Create(n, t.TempDir(), "cat"); err != nil {
 			t.Fatal(err)
 		}
-		defer killAndWait(t, b, n)
+		t.Cleanup(func() { killAndWait(t, b, n) })
 	}
 	g := newGUIState()
 	g.settings = defaultSettings()

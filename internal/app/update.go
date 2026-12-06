@@ -261,22 +261,7 @@ func extractTarGz(data []byte, dest string) error {
 				return err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				return err
-			}
-			f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, os.FileMode(h.Mode)&0o777)
-			if err != nil {
-				return err
-			}
-			n, err := io.Copy(f, io.LimitReader(tr, maxReleaseDownload+1))
-			if err == nil && n > maxReleaseDownload {
-				err = fmt.Errorf("%q is larger than %d bytes", h.Name, maxReleaseDownload)
-			}
-			if err != nil {
-				f.Close()
-				return err
-			}
-			if err := f.Close(); err != nil {
+			if err := writeTarFile(tr, h, path); err != nil {
 				return err
 			}
 		case tar.TypeXGlobalHeader:
@@ -286,6 +271,26 @@ func extractTarGz(data []byte, dest string) error {
 			return fmt.Errorf("the download holds %q, which is not a plain file", h.Name)
 		}
 	}
+}
+
+// writeTarFile writes the archive's current file, which h describes, to path.
+func writeTarFile(tr *tar.Reader, h *tar.Header, path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, os.FileMode(h.Mode)&0o777)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(f, io.LimitReader(tr, maxReleaseDownload+1))
+	if err == nil && n > maxReleaseDownload {
+		err = fmt.Errorf("%q is larger than %d bytes", h.Name, maxReleaseDownload)
+	}
+	if err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // updateCmd is `lam update [--check] [vX.Y.Z]`.
@@ -307,25 +312,7 @@ func updateCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	order, comparable := compareRelease(version, r.Tag)
-	switch {
-	case comparable && order == 0:
-		fmt.Printf("lam %s is up to date.\n", version)
-		return nil
-	case comparable && order > 0 && tag == "":
-		fmt.Printf("lam %s is newer than the latest release (%s).\n", version, r.Tag)
-		return nil
-	case check && !comparable:
-		fmt.Printf("lam %s is a development build; the latest release is %s.\n", version, r.Tag)
-		return nil
-	case check:
-		fmt.Printf("lam %s is installed; %s is available. Run `lam update`.\n", version, r.Tag)
-		return nil
-	}
-	if !comparable && !check && !askYesNo(fmt.Sprintf("This is a development build (%s). Replace it with %s?", version, r.Tag)) {
-		return nil
-	}
-	if comparable && order > 0 && !askYesNo(fmt.Sprintf("lam %s is newer than %s. Install the older release?", version, r.Tag)) {
+	if !wantsRelease(r, check, tag != "") {
 		return nil
 	}
 	fmt.Printf("Updating lam %s -> %s ...\n", version, r.Tag)
@@ -338,6 +325,32 @@ func updateCmd(args []string) error {
 	}
 	fmt.Println("Sessions keep running, now under the new version; restart open lam windows to use it there too.")
 	return nil
+}
+
+// wantsRelease tells where the running lam stands against r and whether to
+// install r: never with check, and only after asking to replace a development
+// build or to go back to an older release named by its tag.
+func wantsRelease(r release, check, pinned bool) bool {
+	order, known := compareRelease(version, r.Tag)
+	switch {
+	case known && order == 0:
+		fmt.Printf("lam %s is up to date.\n", version)
+		return false
+	case known && order > 0 && !pinned:
+		fmt.Printf("lam %s is newer than the latest release (%s).\n", version, r.Tag)
+		return false
+	case check && !known:
+		fmt.Printf("lam %s is a development build; the latest release is %s.\n", version, r.Tag)
+		return false
+	case check:
+		fmt.Printf("lam %s is installed; %s is available. Run `lam update`.\n", version, r.Tag)
+		return false
+	case !known:
+		return askYesNo(fmt.Sprintf("This is a development build (%s). Replace it with %s?", version, r.Tag))
+	case order > 0:
+		return askYesNo(fmt.Sprintf("lam %s is newer than %s. Install the older release?", version, r.Tag))
+	}
+	return true
 }
 
 // afterUpdate has the new lam take the session server over (nothing in the

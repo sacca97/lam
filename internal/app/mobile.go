@@ -99,7 +99,7 @@ func (l *MobileLink) CreateSession(launcher, dir string) (string, error) {
 		return "", err
 	}
 	command := fallbackShellCommand
-	if launcher != "terminal" {
+	if launcher != launcherTerminal {
 		if !slices.Contains(supportedLaunchers, launcher) {
 			return "", fmt.Errorf("unknown agent %q", launcher)
 		}

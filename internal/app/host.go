@@ -686,7 +686,7 @@ func (h *hostSession) resizeLocked(cols, rows int) {
 	if h.termClosed {
 		return
 	}
-	h.term.Resize(uint16(cols), uint16(rows), 8, 16)
+	_ = h.term.Resize(uint16(cols), uint16(rows), 8, 16)
 	h.termGen.Add(1)
 	setPTYSize(h.ptmx, cols, rows)
 }
@@ -698,13 +698,13 @@ func (h *hostSession) resizeLocked(cols, rows int) {
 func (h *hostSession) kill() {
 	h.killOnce.Do(func() {
 		pgid := h.meta.PID
-		syscall.Kill(-pgid, syscall.SIGHUP)
-		syscall.Kill(-pgid, syscall.SIGTERM)
+		_ = syscall.Kill(-pgid, syscall.SIGHUP) // the group may be gone already
+		_ = syscall.Kill(-pgid, syscall.SIGTERM)
 		go func() {
 			select {
 			case <-h.exited:
 			case <-time.After(2 * time.Second):
-				syscall.Kill(-pgid, syscall.SIGKILL)
+				_ = syscall.Kill(-pgid, syscall.SIGKILL)
 			}
 		}()
 	})

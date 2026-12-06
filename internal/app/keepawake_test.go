@@ -98,7 +98,7 @@ func TestKeepAwakeReleaseEndsTheHelpersChildToo(t *testing.T) {
 			return
 		}
 	}
-	syscall.Kill(child, syscall.SIGKILL)
+	_ = syscall.Kill(child, syscall.SIGKILL)
 	t.Fatal("the helper's child outlived Release")
 }
 

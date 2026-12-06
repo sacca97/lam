@@ -11,8 +11,11 @@ import (
 // version is set at build time via -ldflags.
 var version = "dev"
 
-// Run executes the LAM command line interface.
-func Run() {
+// Run executes the LAM command line interface and returns its exit code.
+// sshSubcommand is `lam ssh HOST`, which opens the host in a window.
+const sshSubcommand = "ssh"
+
+func Run() int {
 	enterLoginEnvironment()
 	// An older lam's daemon service goes whenever lam runs: it would keep
 	// lam listed among the login and background items.
@@ -20,127 +23,128 @@ func Run() {
 	// Started as lam-gui (the GUI build's name, as a desktop launcher runs it):
 	// open the window. With arguments it is an ordinary lam, so session hosts
 	// it spawns from its own executable keep working.
-	if (strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "lam-gui" && (len(os.Args) == 1 || os.Args[1] == "ssh")) || launchedAsApp() {
+	if (strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "lam-gui" && (len(os.Args) == 1 || os.Args[1] == sshSubcommand)) || launchedAsApp() {
 		guiCmd(os.Args[1:]) // lam-gui, or lam-gui ssh HOST
-		return
+		return 0
 	}
-	// Subcommands
 	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "daemon", "uninstall-service":
-			// Left from older lams: both take the old daemon service away.
-			oldDaemonCmd()
-			return
-		case "update":
-			if err := updateCmd(os.Args[2:]); err != nil {
-				fmt.Fprintf(os.Stderr, "lam update: %v\n", err)
-				os.Exit(1)
-			}
-			return
-		case "server":
-			// Internal: the process that owns every session (see server.go).
-			takeover := len(os.Args) == 3 && os.Args[2] == "--takeover"
-			if len(os.Args) > 3 || len(os.Args) == 3 && !takeover {
-				fmt.Fprintln(os.Stderr, "usage: lam server [--takeover]")
-				os.Exit(2)
-			}
-			if err := runServer(takeover); err != nil && !errors.Is(err, errServerCurrent) {
-				fmt.Fprintf(os.Stderr, "  Error: %v\n", err)
-				os.Exit(1)
-			}
-			return
-		case "attach":
-			if len(os.Args) != 2 && len(os.Args) != 3 {
-				fmt.Fprintln(os.Stderr, "usage: lam attach [SESSION]")
-				os.Exit(2)
-			}
-			if err := attachCmd(os.Args[2:]); err != nil {
-				fmt.Fprintf(os.Stderr, "  Error: %v\n", err)
-				os.Exit(1)
-			}
-			return
-		case "ls", "ps", "list", "tail", "send":
-			verbs := map[string]func([]string) error{"ls": lsCmd, "ps": psCmd, "list": psCmd, "tail": tailCmd, "send": sendCmd}
-			if err := verbs[os.Args[1]](os.Args[2:]); err != nil {
-				fmt.Fprintf(os.Stderr, "lam %s: %v\n", os.Args[1], err)
-				os.Exit(1)
-			}
-			return
-		case "restore":
-			if err := restoreCmd(os.Args[2:]); err != nil {
-				fmt.Fprintf(os.Stderr, "lam restore: %v\n", err)
-				os.Exit(1)
-			}
-			return
-		case "gui":
-			guiCmd(os.Args[2:])
-			return
-		case "start":
-			startSessionCmd(os.Args[2:])
-			return
-		case "new":
-			newSessionCmd(os.Args[2:])
-			return
-		case "ssh":
-			if len(os.Args) != 3 || strings.HasPrefix(os.Args[2], "-") {
-				fmt.Fprintln(os.Stderr, "usage: lam ssh <host>")
-				os.Exit(2)
-			}
-			host := os.Args[2]
-			if !launchGUI("gui", "ssh", host) {
-				fmt.Fprintln(os.Stderr, noWindowHere)
-				os.Exit(1)
-			}
-			fmt.Fprintf(os.Stderr, "opened %s in a window\n", host)
-			return
-		case "remote":
-			// What `lam ssh` runs on the host: its server, and where it listens.
-			if len(os.Args) != 2 {
-				fmt.Fprintln(os.Stderr, "usage: lam remote (run by `lam ssh` on the remote host)")
-				os.Exit(2)
-			}
-			if err := remoteCmd(os.Stdout); err != nil {
-				fmt.Fprintf(os.Stderr, "remote: %v\n", err)
-				os.Exit(1)
-			}
-			return
+		if code, ok := runSubcommand(os.Args[1], os.Args[2:]); ok {
+			return code
 		}
 	}
+	return openWindow(os.Args[1:])
+}
 
-	// Flags
+// runSubcommand runs the subcommand cmd; ok is false when cmd is not one.
+func runSubcommand(cmd string, args []string) (code int, ok bool) {
+	switch cmd {
+	case "daemon", "uninstall-service":
+		// Left from older lams: both take the old daemon service away.
+		oldDaemonCmd()
+	case "update":
+		return report(updateCmd(args), "lam update: "), true
+	case "server":
+		return serverCmd(args), true
+	case "attach":
+		if len(args) > 1 {
+			return exitWith(2, "usage: lam attach [SESSION]"), true
+		}
+		return report(attachCmd(args), "  Error: "), true
+	case "ls", "ps", "list", "tail", "send":
+		verbs := map[string]func([]string) error{"ls": lsCmd, "ps": psCmd, "list": psCmd, "tail": tailCmd, "send": sendCmd}
+		return report(verbs[cmd](args), "lam "+cmd+": "), true
+	case "restore":
+		return report(restoreCmd(args), "lam restore: "), true
+	case "gui":
+		guiCmd(args)
+	case "start", "new":
+		return startSessionCmd(args), true
+	case sshSubcommand:
+		return sshWindowCmd(args), true
+	case "remote":
+		// What `lam ssh` runs on the host: its server, and where it listens.
+		if len(args) != 0 {
+			return exitWith(2, "usage: lam remote (run by `lam ssh` on the remote host)"), true
+		}
+		return report(remoteCmd(os.Stdout), "remote: "), true
+	default:
+		return 0, false
+	}
+	return 0, true
+}
+
+// serverCmd is `lam server [--takeover]`, the internal process that owns
+// every session (see server.go).
+func serverCmd(args []string) int {
+	takeover := len(args) == 1 && args[0] == "--takeover"
+	if len(args) > 1 || len(args) == 1 && !takeover {
+		return exitWith(2, "usage: lam server [--takeover]")
+	}
+	err := runServer(takeover)
+	if errors.Is(err, errServerCurrent) {
+		err = nil
+	}
+	return report(err, "  Error: ")
+}
+
+// sshWindowCmd is `lam ssh HOST`: a window on the host's sessions.
+func sshWindowCmd(args []string) int {
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return exitWith(2, "usage: lam ssh <host>")
+	}
+	if !launchGUI("gui", sshSubcommand, args[0]) {
+		return exitWith(1, noWindowHere)
+	}
+	fmt.Fprintf(os.Stderr, "opened %s in a window\n", args[0])
+	return 0
+}
+
+// openWindow takes lam's flags and opens the window detached, so the
+// terminal is free again. New sessions start in the folder given, which the
+// window inherits as its own.
+func openWindow(args []string) int {
 	startDir := ""
-	for _, arg := range os.Args[1:] {
+	for _, arg := range args {
 		switch {
 		case arg == "--version" || arg == "-v":
 			fmt.Println("lam", version)
-			return
+			return 0
 		case arg == "--help" || arg == "-h":
 			printHelp()
-			return
+			return 0
 		case !strings.HasPrefix(arg, "-") && startDir == "":
 			dir, err := resolveDir(arg)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "  Error: %v\n", err)
-				os.Exit(1)
+				return report(err, "  Error: ")
 			}
 			startDir = dir
 		default:
-			fmt.Fprintf(os.Stderr, "unknown option %q (lam --help)\n", arg)
-			os.Exit(2)
+			return exitWith(2, fmt.Sprintf("unknown option %q (lam --help)", arg))
 		}
 	}
-	// The window opens detached and the terminal is free again. New sessions
-	// start in the folder given, which it inherits as its own.
 	if startDir != "" {
 		if err := os.Chdir(startDir); err != nil {
-			fmt.Fprintf(os.Stderr, "  Error: %v\n", err)
-			os.Exit(1)
+			return report(err, "  Error: ")
 		}
 	}
 	if !launchGUI("gui") {
-		fmt.Fprintln(os.Stderr, noWindowHere)
-		os.Exit(1)
+		return exitWith(1, noWindowHere)
 	}
+	return 0
+}
+
+// report prints err after prefix and returns exit code 1; without an error it returns 0.
+func report(err error, prefix string) int {
+	if err == nil {
+		return 0
+	}
+	return exitWith(1, prefix+err.Error())
+}
+
+// exitWith prints msg on stderr and returns code.
+func exitWith(code int, msg string) int {
+	fmt.Fprintln(os.Stderr, msg)
+	return code
 }
 
 // noWindowHere is what lam says where it cannot open its window: in an SSH

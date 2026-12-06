@@ -278,71 +278,15 @@ func selfBinary() (string, error) {
 // live session when there are several. With "." it attaches to the session
 // started in the current directory.
 func attachCmd(args []string) error {
-	if len(args) > 1 {
+	switch {
+	case len(args) > 1:
 		return fmt.Errorf("usage: lam attach [SESSION]")
-	}
-	if len(args) == 0 {
-		sessions, err := listSessionsWithError()
-		if err != nil {
-			return err
-		}
-		if len(sessions) == 0 {
-			return fmt.Errorf("no sessions to attach to (start one with 'lam start')")
-		}
-		if len(sessions) == 1 {
-			return runAttachAndRemember(sessions[0].Name)
-		}
-		if last := lastSelectedSession(); last != "" {
-			for _, s := range sessions {
-				if s.Name == last {
-					return runAttachAndRemember(last)
-				}
-			}
-		}
-		names := make([]string, 0, len(sessions))
-		for _, s := range sessions {
-			names = append(names, s.Name)
-		}
-		return fmt.Errorf("several sessions; say which one: lam attach %s", strings.Join(names, "|"))
+	case len(args) == 0:
+		return attachDefault()
+	case args[0] == ".":
+		return attachHere()
 	}
 	target := args[0]
-	if target == "." {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return err
-		}
-		sessions, err := listSessionsWithError()
-		if err != nil {
-			return err
-		}
-		var here []sessionInfo
-		for _, s := range sessions {
-			live := s.CWD
-			if pid, err := strconv.Atoi(s.PanePID); err == nil && pid > 0 {
-				if dir := processWorkingDirectory(pid); dir != "" {
-					live = dir
-				}
-			}
-			if live == "" {
-				live = s.CWD
-			}
-			if sameSessionDir(live, cwd) || sameSessionDir(s.CWD, cwd) {
-				here = append(here, s)
-			}
-		}
-		switch len(here) {
-		case 0:
-			return fmt.Errorf("no session started in %s", cwd)
-		case 1:
-			return runAttachAndRemember(here[0].Name)
-		default:
-			names := make([]string, 0, len(here))
-			for _, s := range here {
-				names = append(names, s.Name)
-			}
-			return fmt.Errorf("several sessions started in %s; say which one: lam attach %s", cwd, strings.Join(names, "|"))
-		}
-	}
 	// A name as the window shows it (api, claude-api-2) names the session too.
 	if sessions, err := listSessionsWithError(); err == nil && !slices.ContainsFunc(sessions, func(s sessionInfo) bool { return s.Name == target }) {
 		labelSessions(sessions)
@@ -353,6 +297,69 @@ func attachCmd(args []string) error {
 		}
 	}
 	return runAttachAndRemember(target)
+}
+
+// attachDefault attaches to the only session, or to the last-selected one.
+func attachDefault() error {
+	sessions, err := listSessionsWithError()
+	if err != nil {
+		return err
+	}
+	switch len(sessions) {
+	case 0:
+		return fmt.Errorf("no sessions to attach to (start one with 'lam start')")
+	case 1:
+		return runAttachAndRemember(sessions[0].Name)
+	}
+	if last := lastSelectedSession(); last != "" && slices.ContainsFunc(sessions, func(s sessionInfo) bool { return s.Name == last }) {
+		return runAttachAndRemember(last)
+	}
+	return fmt.Errorf("several sessions; say which one: lam attach %s", sessionNames(sessions))
+}
+
+// attachHere attaches to the session started in the current directory.
+func attachHere() error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	sessions, err := listSessionsWithError()
+	if err != nil {
+		return err
+	}
+	var here []sessionInfo
+	for _, s := range sessions {
+		if sameSessionDir(liveDir(s), cwd) || sameSessionDir(s.CWD, cwd) {
+			here = append(here, s)
+		}
+	}
+	switch len(here) {
+	case 0:
+		return fmt.Errorf("no session started in %s", cwd)
+	case 1:
+		return runAttachAndRemember(here[0].Name)
+	default:
+		return fmt.Errorf("several sessions started in %s; say which one: lam attach %s", cwd, sessionNames(here))
+	}
+}
+
+// liveDir is the directory a session's program is in now, or else the one it started in.
+func liveDir(s sessionInfo) string {
+	if pid, err := strconv.Atoi(s.PanePID); err == nil && pid > 0 {
+		if dir := processWorkingDirectory(pid); dir != "" {
+			return dir
+		}
+	}
+	return s.CWD
+}
+
+// sessionNames lists the sessions' names as lam attach's choices.
+func sessionNames(sessions []sessionInfo) string {
+	names := make([]string, 0, len(sessions))
+	for _, s := range sessions {
+		names = append(names, s.Name)
+	}
+	return strings.Join(names, "|")
 }
 
 func runAttachAndRemember(name string) error {
@@ -374,6 +381,47 @@ func runAttach(name string) error {
 	return runAttachConnection(name, newAttachment(localClient, name, conn, cols, rows))
 }
 
+// copyOutput writes a session's output to out until the session ends.
+func copyOutput(stream *attachment, out io.Writer, ended chan<- error) {
+	for {
+		typ, payload, err := stream.readFrame()
+		if err != nil {
+			ended <- nil // a closed session is a normal end to attach
+			return
+		}
+		if typ != frameSnapshot && typ != frameOutput {
+			continue
+		}
+		if err := writeAll(out, payload); err != nil {
+			ended <- fmt.Errorf("write session output: %w", err)
+			return
+		}
+	}
+}
+
+// copyInput sends what is typed to the session until a detach key, which
+// closes detached.
+func copyInput(in io.Reader, send func(frameType, []byte) error, detached chan<- struct{}) {
+	buf := make([]byte, 4096)
+	for {
+		n, err := in.Read(buf)
+		typed := buf[:n]
+		if i := bytes.IndexAny(typed, detachKeys); i >= 0 {
+			if i > 0 {
+				_ = send(frameInput, typed[:i])
+			}
+			close(detached)
+			return
+		}
+		if n > 0 && send(frameInput, typed) != nil {
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
 // runAttachConnection runs `lam attach` on a session's stream, which attaches
 // again by itself when a newer lam takes the server over.
 func runAttachConnection(name string, stream *attachment) error {
@@ -388,7 +436,7 @@ func runAttachConnection(name string, stream *attachment) error {
 		if err != nil {
 			return err
 		}
-		defer term.Restore(fd, old)
+		defer func() { _ = term.Restore(fd, old) }()
 	}
 
 	send := stream.writeFrame
@@ -397,49 +445,14 @@ func runAttachConnection(name string, stream *attachment) error {
 		if err != nil || cols <= 0 || rows <= 0 {
 			cols, rows = 80, 24
 		}
-		send(frameResize, resizePayload(cols, rows))
+		_ = send(frameResize, resizePayload(cols, rows))
 	}
 	sendSize()
 
 	ended := make(chan error, 1)
-	go func() {
-		for {
-			typ, payload, err := stream.readFrame()
-			if err != nil {
-				ended <- nil // a closed session is a normal end to attach
-				return
-			}
-			if typ == frameSnapshot || typ == frameOutput {
-				if err := writeAll(stdout, payload); err != nil {
-					ended <- fmt.Errorf("write session output: %w", err)
-					return
-				}
-			}
-		}
-	}()
-
+	go copyOutput(stream, stdout, ended)
 	detached := make(chan struct{})
-	go func() {
-		buf := make([]byte, 4096)
-		for {
-			n, err := stdin.Read(buf)
-			if n > 0 {
-				if i := bytes.IndexAny(buf[:n], detachKeys); i >= 0 {
-					if i > 0 {
-						send(frameInput, buf[:i])
-					}
-					close(detached)
-					return
-				}
-				if send(frameInput, buf[:n]) != nil {
-					return
-				}
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
+	go copyInput(stdin, send, detached)
 
 	winch := make(chan os.Signal, 1)
 	signal.Notify(winch, syscall.SIGWINCH)

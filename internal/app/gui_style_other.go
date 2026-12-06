@@ -8,6 +8,10 @@ import "gioui.org/io/event"
 
 const macButtonsW = 0
 
-func (g *guiApp) platformEvent(event.Event) {}
-func (g *guiApp) styleWindow()              {}
-func (g *guiApp) placeWindowButtons()       {}
+// nativeWindow holds nothing and does nothing: there is no native title bar
+// to style. guiApp embeds it.
+type nativeWindow struct{}
+
+func (nativeWindow) platformEvent(event.Event) {}
+func (nativeWindow) styleWindow()              {}
+func (nativeWindow) placeWindowButtons()       {}

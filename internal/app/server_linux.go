@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"os"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -36,36 +37,9 @@ func pollablePTY(f *os.File) (*os.File, error) {
 // a session reaps it; one that took the session over is not its parent, so it
 // watches through a pidfd.
 func watchExit(pid int, done func()) {
-	if fd, err := unix.PidfdOpen(pid, unix.PIDFD_NONBLOCK); err == nil {
-		f := os.NewFile(uintptr(fd), "pidfd")
-		if raw, err := f.SyscallConn(); err == nil {
-			go func() {
-				defer f.Close()
-				exited := func(fd uintptr) bool {
-					n, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 0)
-					if n < 0 {
-						return err != unix.EINTR
-					}
-					return n > 0
-				}
-				if raw.Read(exited) == nil {
-					done()
-					return
-				}
-				// Not pollable here: look now and then.
-				for {
-					stop := false
-					_ = raw.Control(func(fd uintptr) { stop = exited(fd) })
-					if stop {
-						done()
-						return
-					}
-					time.Sleep(250 * time.Millisecond)
-				}
-			}()
-			return
-		}
-		f.Close()
+	if f, raw := openPidfd(pid); f != nil {
+		go watchPidfd(f, raw, done)
+		return
 	}
 	go func() {
 		for processAlive(pid) {
@@ -73,6 +47,50 @@ func watchExit(pid int, done func()) {
 		}
 		done()
 	}()
+}
+
+// openPidfd opens a pidfd for process pid, or gives nil where there is none.
+func openPidfd(pid int) (*os.File, syscall.RawConn) {
+	fd, err := unix.PidfdOpen(pid, unix.PIDFD_NONBLOCK)
+	if err != nil {
+		return nil, nil
+	}
+	f := os.NewFile(uintptr(fd), "pidfd")
+	raw, err := f.SyscallConn()
+	if err != nil {
+		f.Close()
+		return nil, nil
+	}
+	return f, raw
+}
+
+// watchPidfd calls done once the process of pidfd f has exited.
+func watchPidfd(f *os.File, raw syscall.RawConn, done func()) {
+	defer f.Close()
+	if raw.Read(pidfdExited) == nil {
+		done()
+		return
+	}
+	// Not pollable here: look now and then.
+	for {
+		stop := false
+		_ = raw.Control(func(fd uintptr) { stop = pidfdExited(fd) })
+		if stop {
+			done()
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// pidfdExited reports whether the process of pidfd fd has exited. As a
+// raw.Read callback, false means to wait for it.
+func pidfdExited(fd uintptr) bool {
+	n, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 0)
+	if n < 0 {
+		return err != unix.EINTR
+	}
+	return n > 0
 }
 
 // processAlive is false for a process that is gone or a zombie.

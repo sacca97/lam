@@ -79,10 +79,12 @@ func (c chord) String() string {
 }
 
 // keyWords are the keys Gio names with symbols people do not know.
-var keyWords = map[key.Name]string{key.NamePageUp: "PgUp", key.NamePageDown: "PgDn", key.NameHome: "Home", key.NameEnd: "End"}
+var keyWords = map[key.Name]string{ //nolint:exhaustive // the other keys are named well by Gio
+	key.NamePageUp: "PgUp", key.NamePageDown: "PgDn", key.NameHome: "Home", key.NameEnd: "End"}
 
 // arrowSteps is where each arrow key moves.
-var arrowSteps = map[key.Name]image.Point{key.NameLeftArrow: {-1, 0}, key.NameRightArrow: {1, 0}, key.NameUpArrow: {0, -1}, key.NameDownArrow: {0, 1}}
+var arrowSteps = map[key.Name]image.Point{ //nolint:exhaustive // only the arrows move
+	key.NameLeftArrow: {-1, 0}, key.NameRightArrow: {1, 0}, key.NameUpArrow: {0, -1}, key.NameDownArrow: {0, 1}}
 
 // The keys the window's buttons name in their tooltips.
 var (

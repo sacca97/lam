@@ -13,6 +13,7 @@ import (
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/widget"
 )
 
 // The command palette: one box to reach a session or anything lam can do.
@@ -40,8 +41,8 @@ func (g *guiApp) openPalette() { g.overlay = &paletteDialog{} }
 // machine, then the actions that make sense for what is on screen.
 func (g *guiApp) paletteAll() []paletteItem {
 	var items []paletteItem
-	add := func(ic iconID, label, keys string, run func()) {
-		items = append(items, paletteItem{label: label, keys: keys, icon: ic, run: func(layout.Context) { run() }})
+	add := func(ic iconID, label string, run func()) {
+		items = append(items, paletteItem{label: label, icon: ic, run: func(layout.Context) { run() }})
 	}
 	for _, s := range g.allSessions() {
 		name := s.ref()
@@ -51,7 +52,7 @@ func (g *guiApp) paletteAll() []paletteItem {
 		}
 		items = append(items, paletteItem{
 			label: displayName(s), detail: where, s: &s,
-			run: func(layout.Context) { g.selectSession(name); g.setFocus(focusMain) },
+			run: func(layout.Context) { g.selectSession(name); g.keyboardToPane() },
 		})
 	}
 	sel, selOK := g.selectedInfo()
@@ -70,21 +71,21 @@ func (g *guiApp) paletteAll() []paletteItem {
 		})
 	}
 	if host := g.remoteHost(); host != "" {
-		add(icServer, "Disconnect from "+host, "", g.openConnect)
+		add(icServer, "Disconnect from "+host, g.openConnect)
 	}
 	if selOK && g.layouts.of(sel.ref()) != nil {
-		add(icTakeOut, "Take "+displayName(sel)+" out of the split", "", func() { g.dropFromLayouts(sel.ref()) })
+		add(icTakeOut, "Take "+displayName(sel)+" out of the split", func() { g.dropFromLayouts(sel.ref()) })
 	}
 	shown := paneNames(g.currentLayout())
 	for _, o := range g.allSessions() {
 		if name := o.ref(); g.selected.Name != "" && !slices.Contains(shown, name) {
-			add(icSplitRight, "Show "+displayName(o)+" beside", "", func() { g.placeBeside(name, splitRight) })
+			add(icSplitRight, "Show "+displayName(o)+" beside", func() { g.placeBeside(name, splitRight) })
 		}
 	}
 	if g.groupByState() {
-		add(icByProject, "Group sessions by project", "", func() { g.setGroupByState(false) })
+		add(icByProject, "Group sessions by project", func() { g.setGroupByState(false) })
 	} else {
-		add(icByState, "Group sessions by state", "", func() { g.setGroupByState(true) })
+		add(icByState, "Group sessions by state", func() { g.setGroupByState(true) })
 	}
 	return items
 }
@@ -202,33 +203,7 @@ func (d *paletteDialog) layout(g *guiApp, gtx layout.Context) {
 		if c.Clicked(gtx) {
 			chosen = it.run
 		}
-		func() {
-			defer clickAt(gtx, c, r, func(gtx layout.Context) {
-				g.rowBackground(gtx, r.Size(), idx == d.row, c.Hovered())
-				pointer.CursorPointer.Add(gtx.Ops)
-			}).Pop()
-			col := g.th.TextDim
-			if idx == d.row {
-				col = g.th.Text
-			}
-			// As in the sidebar and the menus: the mark, then the words.
-			cy, is := r.Dy()/2, iconSizeSmall(gtx)
-			mark := image.Pt(gtx.Dp(rowInset)+is/2, cy)
-			if it.s != nil {
-				g.stateDot(gtx, mark, g.rowPhase(*it.s))
-			} else {
-				drawIcon(gtx, it.icon, mark, is, col)
-			}
-			x := gtx.Dp(rowInset) + is + gtx.Dp(10)
-			right := r.Dx() - gtx.Dp(rowInset)
-			if it.keys != "" {
-				right -= g.keyChips(gtx, right, cy, it.keys, true) + gtx.Dp(12)
-			}
-			lw := g.drawTextMid(gtx, image.Pt(x, cy), g.th.UISize, font.Normal, col, it.label, right-x)
-			if it.detail != "" && right-x-lw > gtx.Dp(40) {
-				g.drawTextMid(gtx, image.Pt(x+lw+gtx.Dp(10), cy), g.th.TinySize, font.Normal, g.th.TextFaint, it.detail, right-x-lw-gtx.Dp(10))
-			}
-		}()
+		g.paletteRow(gtx, it, r, c, idx == d.row)
 	}
 	if len(items) > visible {
 		g.scrollThumb(gtx, image.Rect(0, y, w-gtx.Dp(3), y+visible*rowH), d.scroll, maxTop, len(items))
@@ -236,5 +211,34 @@ func (d *paletteDialog) layout(g *guiApp, gtx layout.Context) {
 	if chosen != nil {
 		g.closeDialog()
 		chosen(gtx)
+	}
+}
+
+// paletteRow draws one of the palette's rows: as in the sidebar and the
+// menus, the mark, then the words, then the keys.
+func (g *guiApp) paletteRow(gtx layout.Context, it paletteItem, r image.Rectangle, c *widget.Clickable, current bool) {
+	defer clickAt(gtx, c, r, func(gtx layout.Context) {
+		g.rowBackground(gtx, r.Size(), current, c.Hovered())
+		pointer.CursorPointer.Add(gtx.Ops)
+	}).Pop()
+	col := g.th.TextDim
+	if current {
+		col = g.th.Text
+	}
+	cy, is := r.Dy()/2, iconSizeSmall(gtx)
+	mark := image.Pt(gtx.Dp(rowInset)+is/2, cy)
+	if it.s != nil {
+		g.stateDot(gtx, mark, g.rowPhase(*it.s))
+	} else {
+		drawIcon(gtx, it.icon, mark, is, col)
+	}
+	x := gtx.Dp(rowInset) + is + gtx.Dp(10)
+	right := r.Dx() - gtx.Dp(rowInset)
+	if it.keys != "" {
+		right -= g.keyChips(gtx, right, cy, it.keys, true) + gtx.Dp(12)
+	}
+	lw := g.drawTextMid(gtx, image.Pt(x, cy), g.th.UISize, font.Normal, col, it.label, right-x)
+	if it.detail != "" && right-x-lw > gtx.Dp(40) {
+		g.drawTextMid(gtx, image.Pt(x+lw+gtx.Dp(10), cy), g.th.TinySize, font.Normal, g.th.TextFaint, it.detail, right-x-lw-gtx.Dp(10))
 	}
 }

@@ -13,7 +13,7 @@ import (
 // moving the viewport. The samples are CPU-side frame times.
 func BenchmarkTermFrameLatency(b *testing.B) {
 	b.Run("Output", func(b *testing.B) {
-		bt := newBenchTerm(b, 200, 60)
+		bt := newBenchTerm(b)
 		bt.fill(0)
 		bt.frame()
 		measureTermFrames(b, bt, func(i int) {
@@ -21,7 +21,7 @@ func BenchmarkTermFrameLatency(b *testing.B) {
 		})
 	})
 	b.Run("Scrollback", func(b *testing.B) {
-		bt := newBenchTerm(b, 200, 60)
+		bt := newBenchTerm(b)
 		for i := range 200 {
 			bt.fill(i)
 		}

@@ -65,22 +65,31 @@ func (g *guiApp) startUpdateChecks() {
 	go func() {
 		time.Sleep(10 * time.Second)
 		for {
-			if updateChecksOn(loadSettings()) {
-				rec := readUpdateRecord()
-				if time.Since(rec.CheckedAt) >= updateCheckEvery {
-					g.checkUpdate()
-				} else if order, ok := compareRelease(version, rec.Tag); ok && order < 0 {
-					g.upd.mu.Lock()
-					g.upd.tag = rec.Tag
-					g.upd.mu.Unlock()
-					if g.win != nil {
-						g.win.Invalidate()
-					}
-				}
-			}
+			g.checkUpdateIfDue()
 			time.Sleep(time.Hour)
 		}
 	}()
+}
+
+// checkUpdateIfDue asks for a newer release once a day, and otherwise shows
+// the one the last check found.
+func (g *guiApp) checkUpdateIfDue() {
+	if !updateChecksOn(loadSettings()) {
+		return
+	}
+	rec := readUpdateRecord()
+	if time.Since(rec.CheckedAt) >= updateCheckEvery {
+		g.checkUpdate()
+		return
+	}
+	if order, ok := compareRelease(version, rec.Tag); ok && order < 0 {
+		g.upd.mu.Lock()
+		g.upd.tag = rec.Tag
+		g.upd.mu.Unlock()
+		if g.win != nil {
+			g.win.Invalidate()
+		}
+	}
 }
 
 // forget drops a newer release that was found but not installed.
@@ -141,11 +150,9 @@ func (g *guiApp) openUpdate() {
 type updateDialog struct{ dialogFrame }
 
 func (d *updateDialog) layout(g *guiApp, gtx layout.Context) {
-	title, ok, cancel, body := g.updateDialogText()
-	g.layoutCard(gtx, &d.dialogFrame, card{
-		title: title, ok: ok, cancel: cancel, body: body,
-		dismiss: !g.upd.isInstalling(), onOK: g.startInstall,
-	})
+	c := g.updateCard()
+	c.dismiss, c.onOK = !g.upd.isInstalling(), g.startInstall
+	g.layoutCard(gtx, &d.dialogFrame, c)
 }
 
 // key takes nothing: replacing the program takes a click, never a stray Enter.
@@ -185,12 +192,12 @@ func (g *guiApp) startInstall() {
 	}()
 }
 
-// updateDialogText is the title, buttons and text of the update dialog.
-func (g *guiApp) updateDialogText() (title, ok, cancel string, body []string) {
+// updateCard is the title, buttons and text of the update dialog.
+func (g *guiApp) updateCard() card {
 	g.upd.mu.Lock()
 	defer g.upd.mu.Unlock()
-	title, ok, cancel = "Update lam", "Update", "Not now"
-	body = []string{
+	title, ok, cancel := "Update lam", "Update", "Not now"
+	body := []string{
 		fmt.Sprintf("%s is available; this is %s.", g.upd.tag, shownVersion()),
 		"It is downloaded and checked, then swapped in.",
 		"Sessions keep running. Restart lam to use it.",
@@ -210,7 +217,7 @@ func (g *guiApp) updateDialogText() (title, ok, cancel string, body []string) {
 	case g.upd.failed != "":
 		body = append(body, wrapWords("Could not update: "+g.upd.failed, 56)...)
 	}
-	return title, ok, cancel, body
+	return card{title: title, ok: ok, cancel: cancel, body: body}
 }
 
 // wrapWords breaks text into lines of about width characters.

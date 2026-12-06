@@ -298,7 +298,7 @@ func (g *guiApp) openSSHLogin(host string) {
 			g.login = &sshLogin{host: host, session: ref, started: time.Now()}
 			g.panes[ref] = &paneStarting{time.Now()}
 			g.selectSession(ref)
-			g.setFocus(focusMain)
+			g.keyboardToPane()
 			g.say("Log in to %s in this pane; lam connects when it is done", host)
 			g.refreshAsync()
 		})

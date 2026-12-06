@@ -290,6 +290,17 @@ func (v *termView) update() {
 	if dirty == gh.RenderStateDirtyFalse && !v.full && v.rows > 0 && len(v.lines) == v.rows+1 {
 		return
 	}
+	v.readScreenState()
+	if err := v.rs.RowIterator(v.ri); err != nil {
+		return
+	}
+	v.redrawRows(dirty)
+	_ = v.rs.SetDirty(gh.RenderStateDirtyFalse)
+	v.full = false
+}
+
+// readScreenState reads the colours, the cursor and the size of the screen.
+func (v *termView) readScreenState() {
 	if c, err := v.rs.Colors(); err == nil {
 		if c.Background != v.colors.Background || c.Foreground != v.colors.Foreground {
 			v.full = true
@@ -306,12 +317,12 @@ func (v *termView) update() {
 		v.lines = make([]termLine, v.rows+1) // [0] is the row above the viewport
 		v.full = true
 	}
-	if err := v.rs.RowIterator(v.ri); err != nil {
-		return
-	}
-	// Every row may have moved (the view scrolled): rows drawn before are
-	// reused where their cells are the same. After a change of ours (font,
-	// colours, size) every row is drawn afresh.
+}
+
+// redrawRows draws the rows that changed. Every row may have moved (the view
+// scrolled): rows drawn before are reused where their cells are the same.
+// After a change of ours (font, colours, size) every row is drawn afresh.
+func (v *termView) redrawRows(dirty gh.RenderStateDirty) {
 	reuse := !v.full && dirty == gh.RenderStateDirtyFull
 	all := v.full || reuse
 	if reuse {
@@ -328,17 +339,16 @@ func (v *termView) update() {
 		if !draw {
 			draw, _ = v.ri.Dirty()
 		}
-		if draw {
-			v.readRow(line)
-			line.hash = hashCells(line.cells)
-			if !reuse || !v.reuseRow(line) {
-				v.drawRow(line)
-			}
-			_ = v.ri.SetDirty(false)
+		if !draw {
+			continue
 		}
+		v.readRow(line)
+		line.hash = hashCells(line.cells)
+		if !reuse || !v.reuseRow(line) {
+			v.drawRow(line)
+		}
+		_ = v.ri.SetDirty(false)
 	}
-	_ = v.rs.SetDirty(gh.RenderStateDirtyFalse)
-	v.full = false
 }
 
 // readModes notes the terminal modes the view acts on.
@@ -449,56 +459,10 @@ func (v *termView) readRow(line *termLine) {
 	wideTail := false
 	for v.rc.Next() {
 		c := termCell{span: 1, fg: defFg, bg: defBg}
-		v.gbuf, _ = v.rc.AppendGraphemes(v.gbuf[:0])
-		switch {
-		case len(v.gbuf) == 1 && v.gbuf[0] < 0x80:
-			c.text = asciiText[v.gbuf[0]]
-		case len(v.gbuf) > 0:
-			c.text = string(v.gbuf)
-			if raw, err := v.rc.Raw(); err == nil && raw != nil {
-				if wide, _ := raw.Wide(); wide == gh.CellWideWide {
-					c.span = 2
-				}
-			}
-		}
-		if wideTail && c.text == "" {
-			c.skip = true
-		}
+		v.readCellText(&c)
+		c.skip = wideTail && c.text == ""
 		wideTail = c.span == 2
-		styled := v.rc.StyleInto(&st) == nil
-		// An erased cell can carry only a background (\e[41m\e[K): that
-		// is not "styling", but it still has to be drawn.
-		if styled && st.HasForeground {
-			c.fg = rgbOf(st.Foreground)
-		}
-		if styled && st.HasBackground {
-			c.bg = rgbOf(st.Background)
-		}
-		if styled && st.HasStyling {
-			if st.Bold {
-				c.style |= styleBold
-			}
-			if st.Italic {
-				c.style |= styleItalic
-			}
-			if st.Inverse {
-				c.fg, c.bg = c.bg, c.fg
-			}
-			if st.Faint {
-				c.fg = mix(c.fg, c.bg, 0.45)
-			}
-			c.strike = st.Strikethrough
-			if st.Underline {
-				c.ul, c.ulColor = v.underlineStyle(c.fg)
-			}
-		}
-		if c.text != "" && c.fg != c.bg { // the same colour is hidden on purpose
-			want := 3.0
-			if styled && st.HasStyling && st.Faint {
-				want = 2
-			}
-			c.fg = v.legible(c.fg, c.bg, want)
-		}
+		v.styleCell(&c, &st)
 		if v.sel.active {
 			if selected, _ := v.rc.Selected(); selected {
 				c.bg = v.th.Selection
@@ -509,6 +473,70 @@ func (v *termView) readRow(line *termLine) {
 		}
 		line.cells = append(line.cells, c)
 	}
+}
+
+// readCellText reads the current cell's characters and whether it is wide.
+func (v *termView) readCellText(c *termCell) {
+	v.gbuf, _ = v.rc.AppendGraphemes(v.gbuf[:0])
+	switch {
+	case len(v.gbuf) == 1 && v.gbuf[0] < 0x80:
+		c.text = asciiText[v.gbuf[0]]
+	case len(v.gbuf) > 0:
+		c.text = string(v.gbuf)
+		if raw, err := v.rc.Raw(); err == nil && raw != nil {
+			if wide, _ := raw.Wide(); wide == gh.CellWideWide {
+				c.span = 2
+			}
+		}
+	}
+}
+
+// styleCell gives the current cell its colours and style, and makes its
+// text legible on its background.
+func (v *termView) styleCell(c *termCell, st *gh.RenderCellStyle) {
+	faint := false
+	if v.rc.StyleInto(st) == nil {
+		faint = v.applyStyle(c, st)
+	}
+	if c.text != "" && c.fg != c.bg { // the same colour is hidden on purpose
+		want := 3.0
+		if faint {
+			want = 2
+		}
+		c.fg = v.legible(c.fg, c.bg, want)
+	}
+}
+
+// applyStyle applies a cell's style to c and reports whether it is faint.
+func (v *termView) applyStyle(c *termCell, st *gh.RenderCellStyle) (faint bool) {
+	// An erased cell can carry only a background (\e[41m\e[K): that
+	// is not "styling", but it still has to be drawn.
+	if st.HasForeground {
+		c.fg = rgbOf(st.Foreground)
+	}
+	if st.HasBackground {
+		c.bg = rgbOf(st.Background)
+	}
+	if !st.HasStyling {
+		return false
+	}
+	if st.Bold {
+		c.style |= styleBold
+	}
+	if st.Italic {
+		c.style |= styleItalic
+	}
+	if st.Inverse {
+		c.fg, c.bg = c.bg, c.fg
+	}
+	if st.Faint {
+		c.fg = mix(c.fg, c.bg, 0.45)
+	}
+	c.strike = st.Strikethrough
+	if st.Underline {
+		c.ul, c.ulColor = v.underlineStyle(c.fg)
+	}
+	return st.Faint
 }
 
 // ghosttyStyle mirrors libghostty's GhosttyStyle, so that the underline of
@@ -546,8 +574,8 @@ func (v *termView) underlineStyle(def color.NRGBA) (gh.SGRUnderline, color.NRGBA
 // readable in a light theme, and the other way round (Ghostty's and iTerm's
 // "minimum contrast"). Answers are kept, as a screen has few colour pairs.
 func (v *termView) legible(fg, bg color.NRGBA, want float64) color.NRGBA {
-	key := [3]color.NRGBA{fg, bg, {A: uint8(want * 10)}}
-	if c, ok := v.legibleCache[key]; ok {
+	k := [3]color.NRGBA{fg, bg, {A: uint8(want * 10)}}
+	if c, ok := v.legibleCache[k]; ok {
 		return c
 	}
 	out := fg
@@ -566,7 +594,7 @@ func (v *termView) legible(fg, bg color.NRGBA, want float64) color.NRGBA {
 	if v.legibleCache == nil || len(v.legibleCache) > 4096 {
 		v.legibleCache = map[[3]color.NRGBA]color.NRGBA{}
 	}
-	v.legibleCache[key] = out
+	v.legibleCache[k] = out
 	return out
 }
 
@@ -656,7 +684,7 @@ func (v *termView) underline(img *image.RGBA, x0, x1 int, style gh.SGRUnderline,
 	f := v.font
 	t := f.thin
 	y := min(f.baseline+max(1, (f.cellH-f.baseline)/3), f.cellH-t)
-	switch style {
+	switch style { //nolint:exhaustive // single, and any kind libghostty adds later, is the default plain line; none is never drawn
 	case gh.UnderlineDouble:
 		y = min(y, f.cellH-3*t)
 		fillRGBA(img, image.Rect(x0, y, x1, y+t), c)
@@ -755,13 +783,8 @@ func (v *termView) drawCursor(gtx layout.Context, focused bool, cw, ch int) {
 	if !c.ViewportHasValue || !c.Visible || int(c.ViewportY)+1 >= len(v.lines) {
 		return
 	}
-	if focused && c.Blinking {
-		phase := gtx.Now.Sub(v.blinkStart) / cursorBlink
-		next := v.blinkStart.Add((phase + 1) * cursorBlink)
-		gtx.Execute(op.InvalidateCmd{At: next})
-		if phase%2 == 1 {
-			return
-		}
+	if focused && c.Blinking && v.blinkOff(gtx) {
+		return
 	}
 	x, y := int(c.ViewportX), int(c.ViewportY)
 	if c.WideTail && x > 0 {
@@ -771,10 +794,7 @@ func (v *termView) drawCursor(gtx layout.Context, focused bool, cw, ch int) {
 	if cells := v.lines[y+1].cells; x < len(cells) {
 		cell = cells[x]
 	}
-	col := v.th.Cursor
-	if v.colors.CursorHasValue {
-		col = rgbOf(v.colors.Cursor)
-	}
+	col := v.cursorColor()
 	r := image.Rect(x*cw, y*ch, (x+int(cell.span))*cw, (y+1)*ch).Add(image.Pt(0, v.subPx()))
 	style := c.VisualStyle
 	if !focused {
@@ -791,6 +811,22 @@ func (v *termView) drawCursor(gtx layout.Context, focused bool, cw, ch int) {
 	case gh.CursorVisualStyleBlock:
 		v.blockCursor(gtx, r, col, cell)
 	}
+}
+
+// cursorColor is the colour the program set for the cursor, or the theme's.
+func (v *termView) cursorColor() color.NRGBA {
+	if v.colors.CursorHasValue {
+		return rgbOf(v.colors.Cursor)
+	}
+	return v.th.Cursor
+}
+
+// blinkOff reports whether a blinking cursor is in its hidden half, and asks
+// for a frame when it next changes.
+func (v *termView) blinkOff(gtx layout.Context) bool {
+	phase := gtx.Now.Sub(v.blinkStart) / cursorBlink
+	gtx.Execute(op.InvalidateCmd{At: v.blinkStart.Add((phase + 1) * cursorBlink)})
+	return phase%2 == 1
 }
 
 // blockCursor is a block, with the character under it drawn in the
@@ -902,7 +938,7 @@ func (v *termView) handlePointer(gtx layout.Context, size image.Point) {
 				Kinds:   pointer.Press | pointer.Release | pointer.Drag | pointer.Move | pointer.Scroll | pointer.Leave | pointer.Cancel,
 				ScrollY: pointer.ScrollRange{Min: -1 << 20, Max: 1 << 20},
 			},
-			transfer.TargetFilter{Target: &v.tag, Type: "application/text"},
+			transfer.TargetFilter{Target: &v.tag, Type: mimeText},
 		}
 	}
 	for {
@@ -910,40 +946,49 @@ func (v *termView) handlePointer(gtx layout.Context, size image.Point) {
 		if !ok {
 			return
 		}
-		switch ev := ev.(type) {
+		switch ev := ev.(type) { //nolint:exhaustive // the filters above deliver only pointer events and dropped or pasted text
 		case transfer.DataEvent:
 			r := ev.Open()
 			data, _ := io.ReadAll(io.LimitReader(r, 64<<20))
 			r.Close()
 			v.pasteBytes(data)
 		case pointer.Event:
-			cell := v.cellAt(ev.Position)
-			switch ev.Kind {
-			case pointer.Move, pointer.Leave:
-				v.hoverLink(gtx, ev, cell)
-				_, _, onBar := v.scrollbarAt(gtx, size, ev.Position)
-				hover := ev.Kind == pointer.Move && onBar
-				if hover != v.hoverBar {
-					v.hoverBar = hover
-					gtx.Execute(op.InvalidateCmd{})
-				}
-				if ev.Kind == pointer.Move && v.modes.anyMouse && !ev.Modifiers.Contain(key.ModShift) {
-					v.pane.sendMouse(uv.MouseMotionEvent{X: cell.X, Y: cell.Y, Button: uv.MouseNone, Mod: mouseMods(ev.Modifiers)})
-				}
-			case pointer.Scroll:
-				v.scroll(ev, cell)
-			case pointer.Press:
-				v.press(gtx, ev, size)
-			case pointer.Drag:
-				v.drag(gtx, ev, size)
-			case pointer.Release, pointer.Cancel:
-				if p, ok := v.gesture.(*toProgram); ok {
-					v.pane.sendMouse(uv.MouseReleaseEvent{X: cell.X, Y: cell.Y, Button: uvButton(p.buttons), Mod: mouseMods(ev.Modifiers)})
-				}
-				v.gesture = nil
-			case pointer.Enter:
-			}
+			v.pointerEvent(gtx, ev, size)
 		}
+	}
+}
+
+func (v *termView) pointerEvent(gtx layout.Context, ev pointer.Event, size image.Point) {
+	cell := v.cellAt(ev.Position)
+	switch ev.Kind {
+	case pointer.Move, pointer.Leave:
+		v.hover(gtx, ev, cell, size)
+	case pointer.Scroll:
+		v.scroll(ev, cell)
+	case pointer.Press:
+		v.press(gtx, ev, size)
+	case pointer.Drag:
+		v.drag(gtx, ev, size)
+	case pointer.Release, pointer.Cancel:
+		if p, ok := v.gesture.(*toProgram); ok {
+			v.pane.sendMouse(uv.MouseReleaseEvent{X: cell.X, Y: cell.Y, Button: uvButton(p.buttons), Mod: mouseMods(ev.Modifiers)})
+		}
+		v.gesture = nil
+	case pointer.Enter:
+	}
+}
+
+// hover follows the pointer over the view: links, the scrollbar, and a
+// program that tracks every motion.
+func (v *termView) hover(gtx layout.Context, ev pointer.Event, cell, size image.Point) {
+	v.hoverLink(gtx, ev, cell)
+	_, _, onBar := v.scrollbarAt(gtx, size, ev.Position)
+	if hover := ev.Kind == pointer.Move && onBar; hover != v.hoverBar {
+		v.hoverBar = hover
+		gtx.Execute(op.InvalidateCmd{})
+	}
+	if ev.Kind == pointer.Move && v.modes.anyMouse && !ev.Modifiers.Contain(key.ModShift) {
+		v.pane.sendMouse(uv.MouseMotionEvent{X: cell.X, Y: cell.Y, Button: uv.MouseNone, Mod: mouseMods(ev.Modifiers)})
 	}
 }
 
@@ -1026,7 +1071,9 @@ func (v *termView) dragScrollbar(y float32, track, thumb image.Rectangle) {
 // keys (alternate scroll), and otherwise the view moves through scrollback.
 func (v *termView) scroll(ev pointer.Event, cell image.Point) {
 	shift := ev.Modifiers.Contain(key.ModShift)
-	if (!v.modes.mouse || shift) && (!v.modes.altScreen || !v.modes.altScroll || shift) {
+	toProgram := v.modes.mouse && !shift
+	altScroll := v.modes.altScreen && v.modes.altScroll && !shift
+	if !toProgram && !altScroll {
 		// Scrollback moves by pixels, animated, so wheel steps glide too.
 		v.pending += ev.Scroll.Y
 		v.lastScroll = time.Now()
@@ -1038,27 +1085,25 @@ func (v *termView) scroll(ev pointer.Event, cell image.Point) {
 		return
 	}
 	v.scrollAcc -= float32(lines * v.font.cellH)
-	switch {
-	case v.modes.mouse && !shift:
+	steps := min(abs(lines), 10)
+	if toProgram {
 		button := uv.MouseWheelDown
 		if lines < 0 {
 			button = uv.MouseWheelUp
 		}
-		for range min(abs(lines), 10) {
+		for range steps {
 			v.pane.sendMouse(uv.MouseClickEvent{X: cell.X, Y: cell.Y, Button: button, Mod: mouseMods(ev.Modifiers)})
 		}
-	case v.modes.altScreen && v.modes.altScroll && !shift:
-		seq := "\x1b[B"
-		if lines < 0 {
-			seq = "\x1b[A"
-		}
-		if v.modes.cursorK {
-			seq = "\x1bO" + seq[2:]
-		}
-		_ = v.pane.writeInput([]byte(strings.Repeat(seq, min(abs(lines), 10))))
-	default:
-		v.scrollLines(lines)
+		return
 	}
+	seq := "\x1b[B" // alternate scroll: arrow keys
+	if lines < 0 {
+		seq = "\x1b[A"
+	}
+	if v.modes.cursorK {
+		seq = "\x1bO" + seq[2:]
+	}
+	_ = v.pane.writeInput([]byte(strings.Repeat(seq, steps)))
 }
 
 // withTerminal runs f on the pane's terminal; with no pane attached (a session
@@ -1175,37 +1220,44 @@ func (v *termView) applySelection() {
 	}
 	unit := v.sel.unit
 	v.withTerminal(func(t *gh.Terminal) {
-		ref := func(p screenPoint) *gh.GridRef {
-			r, err := t.GridRef(gh.Point{Tag: gh.PointTagScreen, X: uint16(p.x), Y: uint32(p.y)})
-			if err != nil {
-				return nil
-			}
-			return r
-		}
-		ra, rb := ref(a), ref(b)
+		ra, rb := screenRef(t, a), screenRef(t, b)
 		if ra == nil || rb == nil {
 			return
 		}
-		sel := &gh.Selection{Start: *ra, End: *rb}
-		switch unit {
-		case selChars:
-		case selWords:
-			if wa, err := t.SelectWord(gh.SelectWordOptions{Ref: ra}); err == nil && wa != nil {
-				sel.Start = wa.Start
-			}
-			if wb, err := t.SelectWord(gh.SelectWordOptions{Ref: rb}); err == nil && wb != nil {
-				sel.End = wb.End
-			}
-		case selLines:
-			if la, err := t.SelectLine(gh.SelectLineOptions{Ref: ra}); err == nil && la != nil {
-				sel.Start = la.Start
-			}
-			if lb, err := t.SelectLine(gh.SelectLineOptions{Ref: rb}); err == nil && lb != nil {
-				sel.End = lb.End
-			}
-		}
-		_ = t.SetSelection(sel)
+		_ = t.SetSelection(widenSelection(t, ra, rb, unit))
 	})
+}
+
+func screenRef(t *gh.Terminal, p screenPoint) *gh.GridRef {
+	r, err := t.GridRef(gh.Point{Tag: gh.PointTagScreen, X: uint16(p.x), Y: uint32(p.y)})
+	if err != nil {
+		return nil
+	}
+	return r
+}
+
+// widenSelection is the selection from ra to rb, widened to whole words or
+// lines.
+func widenSelection(t *gh.Terminal, ra, rb *gh.GridRef, unit selUnit) *gh.Selection {
+	sel := &gh.Selection{Start: *ra, End: *rb}
+	switch unit {
+	case selChars:
+	case selWords:
+		if wa, err := t.SelectWord(gh.SelectWordOptions{Ref: ra}); err == nil && wa != nil {
+			sel.Start = wa.Start
+		}
+		if wb, err := t.SelectWord(gh.SelectWordOptions{Ref: rb}); err == nil && wb != nil {
+			sel.End = wb.End
+		}
+	case selLines:
+		if la, err := t.SelectLine(gh.SelectLineOptions{Ref: ra}); err == nil && la != nil {
+			sel.Start = la.Start
+		}
+		if lb, err := t.SelectLine(gh.SelectLineOptions{Ref: rb}); err == nil && lb != nil {
+			sel.End = lb.End
+		}
+	}
+	return sel
 }
 
 func (v *termView) clearSelection() {
@@ -1231,7 +1283,7 @@ func (v *termView) copySelection(gtx layout.Context) {
 	if text == "" {
 		return
 	}
-	gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(text))})
+	gtx.Execute(clipboard.WriteCmd{Type: mimeText, Data: io.NopCloser(strings.NewReader(text))})
 	// The write is carried out with the next frame, and an idle window draws
 	// none: the text then reached the clipboard only after something else
 	// (a paste, typically) woke the window.

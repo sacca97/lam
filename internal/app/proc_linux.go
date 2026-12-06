@@ -29,7 +29,7 @@ func processWorkingDirectory(pid int) string {
 	if pid <= 0 {
 		return ""
 	}
-	path, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "cwd"))
+	path, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/cwd")
 	if err != nil {
 		return ""
 	}
@@ -79,7 +79,7 @@ func processCPU(pid int) (time.Duration, bool) {
 // first is the state); alive is false for a zombie or a process gone. The
 // name is in parentheses and may hold spaces, so fields start after the last.
 func procStat(pid int) (fields []string, alive bool) {
-	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
 		return nil, false
 	}
@@ -97,7 +97,7 @@ func procStat(pid int) (fields []string, alive bool) {
 // procChildren lists the children of pid. A child is listed under the thread
 // that forked it, so every thread's list is read.
 func procChildren(pid int) []int {
-	dir := filepath.Join("/proc", strconv.Itoa(pid), "task")
+	dir := "/proc/" + strconv.Itoa(pid) + "/task"
 	tasks, _ := os.ReadDir(dir)
 	var out []int
 	for _, task := range tasks {

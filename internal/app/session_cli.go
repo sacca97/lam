@@ -24,19 +24,14 @@ func parseSessionStartArgs(args []string) (cliSessionRequest, error) {
 				return request, fmt.Errorf("%s requires a value", arg)
 			}
 			i++
-			value := args[i]
-			switch arg {
-			case "--path":
-				if request.Path != "" {
-					return request, fmt.Errorf("path specified more than once")
-				}
-				request.Path = value
-			case "--name":
-				if request.Name != "" {
-					return request, fmt.Errorf("name specified more than once")
-				}
-				request.Name = strings.TrimSpace(value)
+			field, value := &request.Path, args[i]
+			if arg == "--name" {
+				field, value = &request.Name, strings.TrimSpace(value)
 			}
+			if *field != "" {
+				return request, fmt.Errorf("%s specified more than once", arg[2:])
+			}
+			*field = value
 		case "--cmd":
 			if i+1 >= len(args) {
 				return request, fmt.Errorf("--cmd requires a command")
@@ -44,45 +39,50 @@ func parseSessionStartArgs(args []string) (cliSessionRequest, error) {
 			request.Command = append(request.Command, args[i+1:]...)
 			return request, nil
 		default:
-			if strings.HasPrefix(arg, "-") {
-				return request, fmt.Errorf("unknown option %q", arg)
+			if err := request.addPositional(arg); err != nil {
+				return request, err
 			}
-			if slices.Contains(supportedLaunchers, arg) {
-				if request.Provider != "" {
-					return request, fmt.Errorf("provider specified more than once")
-				}
-				request.Provider = arg
-				continue
-			}
-			if request.Path != "" {
-				return request, fmt.Errorf("unexpected positional argument %q", arg)
-			}
-			request.Path = arg
 		}
 	}
 	return request, nil
 }
 
-func startSessionCmd(args []string) {
+// addPositional takes an argument that is not an option: a provider or the path.
+func (r *cliSessionRequest) addPositional(arg string) error {
+	switch {
+	case strings.HasPrefix(arg, "-"):
+		return fmt.Errorf("unknown option %q", arg)
+	case slices.Contains(supportedLaunchers, arg):
+		if r.Provider != "" {
+			return fmt.Errorf("provider specified more than once")
+		}
+		r.Provider = arg
+	case r.Path != "":
+		return fmt.Errorf("unexpected positional argument %q", arg)
+	default:
+		r.Path = arg
+	}
+	return nil
+}
+
+// startSessionCmd runs lam start (and its alias lam new) and returns the exit code.
+func startSessionCmd(args []string) int {
 	request, err := parseSessionStartArgs(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "lam start: %v\n%s\n", err, sessionStartUsage())
-		os.Exit(2)
+		return exitWith(2, fmt.Sprintf("lam start: %v\n%s", err, sessionStartUsage()))
 	}
 	created, err := createCLISession(request)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "lam start: %v\n", err)
-		os.Exit(1)
+		return report(err, "lam start: ")
 	}
 	// The window opens on it: it was remembered as the session last selected.
 	if launchGUI("gui") {
 		fmt.Fprintf(os.Stderr, "started %s; opened the window\n", created.Name)
-		return
+		return 0
 	}
 	fmt.Fprintf(os.Stderr, "started %s (lam attach %s)\n", created.Name, created.Name)
+	return 0
 }
-
-func newSessionCmd(args []string) { startSessionCmd(args) }
 
 func sessionStartUsage() string {
 	return "Usage: lam start [PROVIDER] [PATH] [--name NAME] [--cmd ARG...]\n       lam new   (alias for lam start)\nCreates a persistent session and opens LAM focused on it. PATH defaults to the current directory. PROVIDER is optional; use --cmd to pass arguments to the provider or to run a generic command. --cmd consumes all remaining arguments."
@@ -108,9 +108,9 @@ func createCLISession(request cliSessionRequest) (sessionInfo, error) {
 	commandArgs = append(commandArgs, request.Command...)
 	shell := request.Provider == "" && len(request.Command) == 0
 	command := sessionCommand(commandArgs)
-	nameKind := "session"
+	nameKind := kindSession
 	if shell {
-		nameKind = "shell"
+		nameKind = kindShell
 	} else if request.Provider != "" {
 		nameKind = request.Provider
 	}
@@ -147,12 +147,20 @@ func sessionCommand(args []string) string {
 	return strings.Join(quoted, " ")
 }
 
+// The kinds a generated session name starts with besides a launcher's name,
+// and the launcher that starts a plain shell.
+const (
+	kindShell        = "shell"
+	kindSession      = "session"
+	launcherTerminal = "terminal"
+)
+
 // launcherSessionName names a session started with a launcher after the tool:
 // claude, claude-1, claude-2. The folder is shown beside the name, so it is not
 // part of it. A plain terminal is called "shell".
 func launcherSessionName(launcher string, sessions []sessionInfo) string {
-	if launcher == "terminal" {
-		launcher = "shell"
+	if launcher == launcherTerminal {
+		launcher = kindShell
 	}
 	return generatedSessionName(launcher, sessions)
 }
@@ -164,7 +172,7 @@ func launcherSessionName(launcher string, sessions []sessionInfo) string {
 func newShellSession(c *lamClient, taken []sessionInfo, dir string) (string, error) {
 	taken = slices.Clone(taken)
 	for range 64 {
-		name := launcherSessionName("terminal", taken)
+		name := launcherSessionName(launcherTerminal, taken)
 		err := c.Create(name, dir, fallbackShellCommand)
 		if err == nil || !strings.Contains(err.Error(), "already exists") {
 			return name, err
@@ -177,12 +185,9 @@ func newShellSession(c *lamClient, taken []sessionInfo, dir string) (string, err
 // generatedSessionName is kind, with -1, -2, ... added when a session of that
 // name exists.
 func generatedSessionName(kind string, sessions []sessionInfo) string {
-	if kind == "" {
-		kind = "session"
-	}
 	kind = sessionNameSlug(kind)
 	if kind == "" {
-		kind = "session"
+		kind = kindSession
 	}
 	used := make(map[string]struct{}, len(sessions))
 	for _, session := range sessions {

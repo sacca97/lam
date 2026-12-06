@@ -153,6 +153,23 @@ type cachedRegion struct {
 // matches is herdr's compiled_gate_matches: every needle, every regex, a line
 // for every line regex, every gate of all, one of any, none of not.
 func (g *detectGate) matches(r *cachedRegion) bool {
+	if !g.matchesText(r) {
+		return false
+	}
+	for i := range g.All {
+		if !g.All[i].matches(r) {
+			return false
+		}
+	}
+	if len(g.Any) > 0 && !anyGateMatches(g.Any, r) {
+		return false
+	}
+	return !anyGateMatches(g.Not, r)
+}
+
+// matchesText is whether the region has every needle, matches every regex
+// and has a line for every line regex.
+func (g *detectGate) matchesText(r *cachedRegion) bool {
 	for _, needle := range g.Contains {
 		if !strings.Contains(r.lower, needle) {
 			return false
@@ -163,41 +180,25 @@ func (g *detectGate) matches(r *cachedRegion) bool {
 			return false
 		}
 	}
-	if len(g.lineRegex) > 0 {
-		if !r.hasLines {
-			r.lines = detectLines(r.text)
-			r.hasLines = true
-		}
-		for _, re := range g.lineRegex {
-			found := slices.ContainsFunc(r.lines, re.MatchString)
-			if !found {
-				return false
-			}
-		}
+	if len(g.lineRegex) > 0 && !r.hasLines {
+		r.lines = detectLines(r.text)
+		r.hasLines = true
 	}
-	for i := range g.All {
-		if !g.All[i].matches(r) {
-			return false
-		}
-	}
-	if len(g.Any) > 0 {
-		found := false
-		for i := range g.Any {
-			if g.Any[i].matches(r) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	for i := range g.Not {
-		if g.Not[i].matches(r) {
+	for _, re := range g.lineRegex {
+		if !slices.ContainsFunc(r.lines, re.MatchString) {
 			return false
 		}
 	}
 	return true
+}
+
+func anyGateMatches(gates []detectGate, r *cachedRegion) bool {
+	for i := range gates {
+		if gates[i].matches(r) {
+			return true
+		}
+	}
+	return false
 }
 
 // detectAgentState reads an agent's state from its pane. A known agent no
@@ -262,15 +263,14 @@ func detectLineOffsets(text string) (lines []string, offsets []int) {
 	off := 0
 	for {
 		offsets = append(offsets, off)
-		if idx := strings.IndexByte(s[off:], '\n'); idx >= 0 {
-			lines = append(lines, strings.TrimSuffix(s[off:off+idx], "\r"))
-			off += idx + 1
-		} else {
+		idx := strings.IndexByte(s[off:], '\n')
+		if idx < 0 {
 			lines = append(lines, strings.TrimSuffix(s[off:], "\r"))
-			break
+			return lines, offsets
 		}
+		lines = append(lines, strings.TrimSuffix(s[off:off+idx], "\r"))
+		off += idx + 1
 	}
-	return lines, offsets
 }
 
 // fromLineOffset is text from the start of line i.
@@ -302,24 +302,16 @@ func detectRegion(in detectInput, spec string) string {
 }
 
 func detectRegionWithLines(in detectInput, spec string, lines []string, offsets []int) string {
-	spec = strings.TrimSpace(spec)
-	switch spec {
+	text := in.Screen
+	switch spec = strings.TrimSpace(spec); spec {
 	case "osc_title":
 		return in.Title
 	case "osc_progress":
 		return in.Progress
-	}
-	text := in.Screen
-	switch spec {
 	case "whole_recent":
 		return text
 	case "after_last_prompt_marker":
-		for i, line := range slices.Backward(lines) {
-			if codexPromptLine(line) {
-				return fromLineOffset(text, offsets, i+1)
-			}
-		}
-		return text
+		return afterLastLine(text, lines, offsets, codexPromptLine)
 	case "before_current_prompt_marker":
 		if i := currentCodexPrompt(lines); i >= 0 {
 			return untilLineOffset(text, offsets, i)
@@ -331,52 +323,80 @@ func detectRegionWithLines(in detectInput, spec string, lines []string, offsets 
 		}
 		return text
 	case "current_prompt_block_marker", "after_current_prompt_block_marker":
-		p := currentCodexPrompt(lines)
-		for i := p - 1; p >= 0 && i >= 0; i-- {
-			if codexBlockMarker(lines[i]) {
-				if spec == "current_prompt_block_marker" {
-					return lines[i]
-				}
-				return fromLineOffset(text, offsets, i)
-			}
-		}
-		return ""
+		return promptBlockRegion(text, spec, lines, offsets)
 	case "prompt_box_body":
-		top := promptBoxTop(lines)
-		if top < 0 {
-			return ""
-		}
-		end := len(lines)
-		for i := top + 1; i < len(lines); i++ {
-			if isHorizontalRule(lines[i]) {
-				end = i
-				break
-			}
-		}
-		return strings.TrimPrefix(untilLineOffset(text, offsets, end), untilLineOffset(text, offsets, top+1))
-	case "above_prompt_box", "last_non_empty_above_prompt_box":
-		above := text
-		if top := promptBoxTop(lines); top >= 0 {
-			above = untilLineOffset(text, offsets, top)
-		}
-		if spec == "above_prompt_box" {
-			return above
-		}
-		above_lines := detectLines(above)
-		for _, above_line := range slices.Backward(above_lines) {
-			if strings.TrimSpace(above_line) != "" {
-				return above_line
-			}
-		}
-		return ""
+		return promptBoxBody(text, lines, offsets)
+	case "above_prompt_box":
+		return abovePromptBox(text, lines, offsets)
+	case "last_non_empty_above_prompt_box":
+		return lastNonEmptyLine(detectLines(abovePromptBox(text, lines, offsets)))
 	case "after_last_horizontal_rule":
-		for i, line := range slices.Backward(lines) {
-			if isHorizontalRule(line) {
-				return fromLineOffset(text, offsets, i+1)
-			}
-		}
-		return text
+		return afterLastLine(text, lines, offsets, isHorizontalRule)
 	}
+	return countedRegion(text, spec, lines, offsets)
+}
+
+// afterLastLine is text after the last line that is, or all of it.
+func afterLastLine(text string, lines []string, offsets []int, is func(string) bool) string {
+	for i, line := range slices.Backward(lines) {
+		if is(line) {
+			return fromLineOffset(text, offsets, i+1)
+		}
+	}
+	return text
+}
+
+// promptBlockRegion is the block marker line above the current prompt, or
+// for after_current_prompt_block_marker the text from it.
+func promptBlockRegion(text, spec string, lines []string, offsets []int) string {
+	p := currentCodexPrompt(lines)
+	for i := p - 1; p >= 0 && i >= 0; i-- {
+		if codexBlockMarker(lines[i]) {
+			if spec == "current_prompt_block_marker" {
+				return lines[i]
+			}
+			return fromLineOffset(text, offsets, i)
+		}
+	}
+	return ""
+}
+
+// promptBoxBody is the text between the prompt box's top rule and the next.
+func promptBoxBody(text string, lines []string, offsets []int) string {
+	top := promptBoxTop(lines)
+	if top < 0 {
+		return ""
+	}
+	end := len(lines)
+	for i := top + 1; i < len(lines); i++ {
+		if isHorizontalRule(lines[i]) {
+			end = i
+			break
+		}
+	}
+	return strings.TrimPrefix(untilLineOffset(text, offsets, end), untilLineOffset(text, offsets, top+1))
+}
+
+// abovePromptBox is the text above the prompt box, or all of it.
+func abovePromptBox(text string, lines []string, offsets []int) string {
+	if top := promptBoxTop(lines); top >= 0 {
+		return untilLineOffset(text, offsets, top)
+	}
+	return text
+}
+
+func lastNonEmptyLine(lines []string) string {
+	for _, line := range slices.Backward(lines) {
+		if strings.TrimSpace(line) != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+// countedRegion is a region that takes a count: bottom_lines(n),
+// bottom_non_empty_lines(n) and top_non_empty_lines(n).
+func countedRegion(text, spec string, lines []string, offsets []int) string {
 	if n, ok := regionCount(spec, "bottom_lines"); ok {
 		return fromLineOffset(text, offsets, max(0, len(lines)-n))
 	}
@@ -452,7 +472,8 @@ func promptBoxTop(lines []string) int {
 	seen := 0
 	for i, line := range slices.Backward(lines) {
 		if isHorizontalRule(line) {
-			if seen++; seen == 2 {
+			seen++
+			if seen == 2 {
 				return i
 			}
 		}

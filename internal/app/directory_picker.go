@@ -54,17 +54,9 @@ func completeSessionDirs(input, base string) ([]string, error) {
 	if separatorAt >= 0 {
 		dirPart, partial = input[:separatorAt+1], input[separatorAt+1:]
 	}
-	parentInput := strings.TrimSuffix(dirPart, separator)
-	if parentInput == "" && strings.HasPrefix(dirPart, separator) {
-		parentInput = separator
-	}
-	parent := base
-	if parentInput != "" {
-		var err error
-		parent, err = resolveSessionDir(parentInput, base)
-		if err != nil {
-			return nil, err
-		}
+	parent, err := completionParent(dirPart, base)
+	if err != nil {
+		return nil, err
 	}
 	entries, err := os.ReadDir(parent)
 	if err != nil {
@@ -89,6 +81,20 @@ func completeSessionDirs(input, base string) ([]string, error) {
 		matches = append(matches, prefix+entry.Name()+separator)
 	}
 	return matches, nil
+}
+
+// completionParent is the directory that dirPart, the typed path up to its
+// last separator, names.
+func completionParent(dirPart, base string) (string, error) {
+	separator := string(filepath.Separator)
+	parentInput := strings.TrimSuffix(dirPart, separator)
+	if parentInput == "" && strings.HasPrefix(dirPart, separator) {
+		parentInput = separator
+	}
+	if parentInput == "" {
+		return base, nil
+	}
+	return resolveSessionDir(parentInput, base)
 }
 
 func directoryCompletionLabels(input string, matches []string) []string {

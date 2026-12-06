@@ -205,7 +205,8 @@ func TestHostSkipsAheadForAClientThatFellBehind(t *testing.T) {
 	}
 	// The accounting follows the queue.
 	slow.pending.Store(0)
-	if slow.send(hostFrame{typ: frameOutput, payload: make([]byte, 100)}); slow.pending.Load() != 105 {
+	slow.send(hostFrame{typ: frameOutput, payload: make([]byte, 100)})
+	if slow.pending.Load() != 105 {
 		t.Errorf("pending = %d after queueing a 100-byte frame, want 105", slow.pending.Load())
 	}
 	slow.drain()
@@ -422,8 +423,7 @@ func BenchmarkHostBroadcast(b *testing.B) {
 			clients := make([]*hostClient, nClients)
 			for i := range nClients {
 				c1, c2 := net.Pipe()
-				defer c1.Close()
-				defer c2.Close()
+				b.Cleanup(func() { c1.Close(); c2.Close() })
 				cl := newHostClient(c1)
 				clients[i] = cl
 				h.clients[cl] = struct{}{}

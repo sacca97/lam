@@ -135,7 +135,7 @@ func generatedName(name, cwd string) bool {
 		name = name[:i]
 	}
 	folder := sessionNameSlug(filepath.Base(filepath.Clean(cwd)))
-	for _, kind := range append([]string{"shell", "terminal", "session"}, supportedLaunchers...) {
+	for _, kind := range append([]string{kindShell, launcherTerminal, kindSession}, supportedLaunchers...) {
 		if name == kind || folder != "" && name == kind+"-"+folder {
 			return true
 		}

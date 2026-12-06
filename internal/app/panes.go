@@ -179,35 +179,40 @@ func loadLayouts(saved []*savedPane) paneLayouts {
 // nearestPane is the pane whose rectangle is next to from in the direction
 // (dx, dy), or the zero sessionRef when there is none on that side.
 func nearestPane(from image.Rectangle, rects map[sessionRef]image.Rectangle, dx, dy int) sessionRef {
-	mid := func(r image.Rectangle) image.Point { return r.Min.Add(r.Max).Div(2) }
-	dist := func(a, b int) int {
-		if a < b {
-			return b - a
-		}
-		return a - b
-	}
 	var best sessionRef
 	bestD := 1 << 30
 	for name, r := range rects {
 		if r.Empty() || r == from {
 			continue
 		}
-		var d int
-		switch {
-		case dx > 0 && r.Min.X >= from.Max.X:
-			d = r.Min.X - from.Max.X + dist(mid(r).Y, mid(from).Y)
-		case dx < 0 && r.Max.X <= from.Min.X:
-			d = from.Min.X - r.Max.X + dist(mid(r).Y, mid(from).Y)
-		case dy > 0 && r.Min.Y >= from.Max.Y:
-			d = r.Min.Y - from.Max.Y + dist(mid(r).X, mid(from).X)
-		case dy < 0 && r.Max.Y <= from.Min.Y:
-			d = from.Min.Y - r.Max.Y + dist(mid(r).X, mid(from).X)
-		default:
-			continue
-		}
-		if d < bestD || d == bestD && refLess(name, best) {
+		d, ok := paneDistance(from, r, dx, dy)
+		if ok && (d < bestD || d == bestD && refLess(name, best)) {
 			best, bestD = name, d
 		}
 	}
 	return best
+}
+
+// paneDistance is how far r lies in the direction (dx, dy) of from: the gap
+// between them plus how far their middles are apart across it. It is false
+// when r is not on that side.
+func paneDistance(from, r image.Rectangle, dx, dy int) (int, bool) {
+	mid, fromMid := r.Min.Add(r.Max).Div(2), from.Min.Add(from.Max).Div(2)
+	dist := func(a, b int) int {
+		if a < b {
+			return b - a
+		}
+		return a - b
+	}
+	switch {
+	case dx > 0 && r.Min.X >= from.Max.X:
+		return r.Min.X - from.Max.X + dist(mid.Y, fromMid.Y), true
+	case dx < 0 && r.Max.X <= from.Min.X:
+		return from.Min.X - r.Max.X + dist(mid.Y, fromMid.Y), true
+	case dy > 0 && r.Min.Y >= from.Max.Y:
+		return r.Min.Y - from.Max.Y + dist(mid.X, fromMid.X), true
+	case dy < 0 && r.Max.Y <= from.Min.Y:
+		return from.Min.Y - r.Max.Y + dist(mid.X, fromMid.X), true
+	}
+	return 0, false
 }

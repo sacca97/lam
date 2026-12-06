@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,7 +54,7 @@ func startTestSSHServer(t *testing.T, hostKey ssh.Signer, authorized ...ssh.Publ
 		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			for _, a := range authorized {
 				if string(a.Marshal()) == string(key.Marshal()) {
-					return nil, nil
+					return &ssh.Permissions{}, nil
 				}
 			}
 			return nil, os.ErrPermission
@@ -199,7 +200,7 @@ func TestBuiltinSSHRemoteOperations(t *testing.T) {
 	// User, port and key come from the defaults and the spec.
 	host := "tester@" + srv.addr
 	var asked atomic.Int32
-	opts := SSHOptions{DisableAgent: true, ConfirmHost: func(h string, k ssh.PublicKey) (bool, error) {
+	opts := SSHOptions{DisableAgent: true, ConfirmHost: func(_ string, k ssh.PublicKey) (bool, error) {
 		asked.Add(1)
 		if ssh.FingerprintSHA256(k) != ssh.FingerprintSHA256(hostKey.PublicKey()) {
 			t.Errorf("wrong key offered")
@@ -441,21 +442,24 @@ func TestBuiltinSSHEncryptedKey(t *testing.T) {
 }
 
 func TestParseSSHHost(t *testing.T) {
-	cases := []struct{ in, user, host, port string }{
-		{"host", "", "host", ""},
-		{"me@host", "me", "host", ""},
-		{"host:2222", "", "host", "2222"},
-		{"me@host:2222", "me", "host", "2222"},
-		{"me@[::1]:2200", "me", "::1", "2200"},
-		{"::1", "", "::1", ""},
+	cases := []struct {
+		in   string
+		want sshTarget
+	}{
+		{"host", sshTarget{hostname: "host"}},
+		{"me@host", sshTarget{user: "me", hostname: "host"}},
+		{"host:2222", sshTarget{hostname: "host", port: "2222"}},
+		{"me@host:2222", sshTarget{user: "me", hostname: "host", port: "2222"}},
+		{"me@[::1]:2200", sshTarget{user: "me", hostname: "::1", port: "2200"}},
+		{"::1", sshTarget{hostname: "::1"}},
 	}
 	for _, c := range cases {
-		u, h, p, err := parseSSHHost(c.in)
-		if err != nil || u != c.user || h != c.host || p != c.port {
-			t.Errorf("parseSSHHost(%q) = %q %q %q %v", c.in, u, h, p, err)
+		got, err := parseSSHHost(c.in)
+		if err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("parseSSHHost(%q) = %+v %v, want %+v", c.in, got, err, c.want)
 		}
 	}
-	if _, _, _, err := parseSSHHost("-oFoo=bar"); err == nil {
+	if _, err := parseSSHHost("-oFoo=bar"); err == nil {
 		t.Error("accepted an option as host")
 	}
 }
@@ -581,6 +585,32 @@ func TestBuiltinSSHConnectTimeout(t *testing.T) {
 	}
 }
 
+// passwordServerConfig accepts the password hunter2, asked by password or
+// keyboard-interactive authentication.
+func passwordServerConfig(interactive bool) *ssh.ServerConfig {
+	check := func(pass string) (*ssh.Permissions, error) {
+		if pass != "hunter2" {
+			return nil, os.ErrPermission
+		}
+		return &ssh.Permissions{}, nil
+	}
+	if !interactive {
+		return &ssh.ServerConfig{PasswordCallback: func(_ ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			return check(string(pass))
+		}}
+	}
+	return &ssh.ServerConfig{KeyboardInteractiveCallback: func(_ ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+		answers, err := challenge("", "", []string{"Password: "}, []bool{false})
+		if err != nil {
+			return nil, err
+		}
+		if len(answers) != 1 {
+			return nil, os.ErrPermission
+		}
+		return check(answers[0])
+	}}
+}
+
 func TestBuiltinSSHPasswordAuth(t *testing.T) {
 	for _, interactive := range []bool{false, true} {
 		name := "password"
@@ -589,26 +619,7 @@ func TestBuiltinSSHPasswordAuth(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			newSSHTestEnv(t)
-			cfg := &ssh.ServerConfig{}
-			if interactive {
-				cfg.KeyboardInteractiveCallback = func(_ ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
-					answers, err := challenge("", "", []string{"Password: "}, []bool{false})
-					if err != nil {
-						return nil, err
-					}
-					if len(answers) == 1 && answers[0] == "hunter2" {
-						return nil, nil
-					}
-					return nil, os.ErrPermission
-				}
-			} else {
-				cfg.PasswordCallback = func(_ ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
-					if string(pass) == "hunter2" {
-						return nil, nil
-					}
-					return nil, os.ErrPermission
-				}
-			}
+			cfg := passwordServerConfig(interactive)
 			hostKey, _ := newTestSigner(t)
 			srv := startTestSSHServerConfig(t, hostKey, cfg)
 			paths := SSHPaths{IdentityFiles: []string{}, DisableConfig: true}
@@ -726,7 +737,7 @@ func TestManagedSSHSharesOneConnection(t *testing.T) {
 	}
 }
 
-func splitHostPortForTest(t *testing.T, addr string) (string, string) {
+func splitHostPortForTest(t *testing.T, addr string) (host, port string) {
 	t.Helper()
 	for i := len(addr) - 1; i >= 0; i-- {
 		if addr[i] == ':' {

@@ -126,7 +126,9 @@ func TestLoginShellPATHIsCached(t *testing.T) {
 	// An expired entry is refreshed.
 	stale := loginPathCache{Shell: shell, Path: "/stale", Fetched: time.Now().Add(-2 * loginPathCacheTTL)}
 	data, _ := json.Marshal(stale)
-	os.WriteFile(loginPathCacheFile(), data, 0o600)
+	if err := os.WriteFile(loginPathCacheFile(), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if got := loginShellPATH(); got != "/fake/bin:/usr/bin" {
 		t.Fatalf("stale cache used: %q", got)
 	}

@@ -169,7 +169,8 @@ func (h *hostSession) look(w *paneWatch, now time.Time) paneReading {
 func (h *hostSession) readScreen(w *screenWatch, agent agentKind, now time.Time) agentState {
 	switch {
 	case agent == noAgent:
-		if w.misses++; w.misses >= agentMissConfirmLoss {
+		w.misses++
+		if w.misses >= agentMissConfirmLoss {
 			*w = screenWatch{}
 		}
 		return agentUnknown
@@ -182,10 +183,32 @@ func (h *hostSession) readScreen(w *screenWatch, agent agentKind, now time.Time)
 	if now.Before(w.graceUntil) {
 		return agentUnknown
 	}
-	// Nothing new on screen: the last reading stands.
+	in, changed := h.newScreen(w)
+	if !changed { // nothing new on screen: the last reading stands
+		return w.state
+	}
+	d := detectAgentState(agent, in)
+	if d.Skip || d.State == agentUnknown {
+		w.idleSince = time.Time{}
+		return w.state
+	}
+	if w.waitForIdle(d, now) {
+		return w.state
+	}
+	w.idleSince = time.Time{}
+	if w.state == agentWorking && d.State == agentIdle {
+		h.needsAttention("") // a working agent that stops makes the session Done, as herdr's done
+	}
+	w.state = d.State
+	return w.state
+}
+
+// newScreen is what detection reads on screen, and false when nothing
+// changed there since the last look.
+func (h *hostSession) newScreen(w *screenWatch) (detectInput, bool) {
 	gen, title, prog := h.termGen.Load(), h.rawTitle.Load(), h.progress.Load()
 	if w.idleSince.IsZero() && w.checked && gen == w.lastGen && title == w.lastTitle && prog == w.lastProg {
-		return w.state
+		return detectInput{}, false
 	}
 	w.checked, w.lastGen, w.lastTitle, w.lastProg = true, gen, title, prog
 	in := detectInput{Screen: h.screenText()}
@@ -195,28 +218,21 @@ func (h *hostSession) readScreen(w *screenWatch, agent agentKind, now time.Time)
 	if prog != nil {
 		in.Progress = *prog
 	}
-	d := detectAgentState(agent, in)
-	if d.Skip || d.State == agentUnknown {
-		w.idleSince = time.Time{}
-		return w.state
+	return in, true
+}
+
+// waitForIdle reports whether a reading of idle waits for a few more looks:
+// working to idle without the prompt in view, since between two steps the
+// spinner can be gone for a moment.
+func (w *screenWatch) waitForIdle(d agentDetection, now time.Time) bool {
+	if w.state != agentWorking || d.State != agentIdle || d.Visible {
+		return false
 	}
-	// Working to idle without the prompt in view waits for a few more looks:
-	// between two steps the spinner can be gone for a moment.
-	if w.state == agentWorking && d.State == agentIdle && !d.Visible {
-		if w.idleSince.IsZero() {
-			w.idleSince, w.idleLooks = now, 0
-		}
-		w.idleLooks++
-		if w.idleLooks <= pendingIdleConfirms && now.Sub(w.idleSince) < pendingIdleCap {
-			return w.state
-		}
+	if w.idleSince.IsZero() {
+		w.idleSince, w.idleLooks = now, 0
 	}
-	w.idleSince = time.Time{}
-	if w.state == agentWorking && d.State == agentIdle {
-		h.needsAttention("") // a working agent that stops makes the session Done, as herdr's done
-	}
-	w.state = d.State
-	return w.state
+	w.idleLooks++
+	return w.idleLooks <= pendingIdleConfirms && now.Sub(w.idleSince) < pendingIdleCap
 }
 
 // followHook follows what Claude's hooks report: finishing work marks the

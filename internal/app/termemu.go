@@ -205,7 +205,7 @@ func (e *termEmu) SendMouse(ev uv.MouseEvent) {
 	}
 	m := ev.Mouse()
 	var action gh.MouseAction
-	switch ev.(type) {
+	switch ev.(type) { //nolint:exhaustive // uv's mouse events also come as pointers; lam is sent only the four value kinds, and clicks and wheel steps share the default
 	case uv.MouseReleaseEvent:
 		action = gh.MouseActionRelease
 	case uv.MouseMotionEvent:
@@ -244,7 +244,7 @@ func (e *termEmu) SendMouse(ev uv.MouseEvent) {
 }
 
 func ghMouseButton(b uv.MouseButton) (gh.MouseButton, bool) {
-	switch b {
+	switch b { //nolint:exhaustive // ultraviolet names eleven buttons; libghostty encodes the seven here and the rest are unknown
 	case uv.MouseLeft:
 		return gh.MouseButtonLeft, true
 	case uv.MouseMiddle:

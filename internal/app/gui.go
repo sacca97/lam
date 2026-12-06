@@ -84,7 +84,7 @@ type guiApp struct {
 	openReq       sessionRef
 	windowFocused bool
 	mute          bool
-	nsView        uintptr                  // the macOS window's view, to style its title bar
+	nativeWindow                           // the platform's window handle, to style its title bar
 	statusSince   map[sessionRef]time.Time // when each session's status last changed
 	lastStatus    map[sessionRef]string
 
@@ -165,7 +165,7 @@ func guiCmd(args []string) {
 	go upgradeServerIfOlder() // a newer lam takes the session server over
 	go refreshFontCache(10 * time.Second)
 	g := newGUIApp()
-	if len(args) >= 2 && args[0] == "ssh" {
+	if len(args) >= 2 && args[0] == sshSubcommand {
 		// Connected from inside the window, so a host key, a password or a
 		// failure is shown there: this process has no terminal of its own.
 		g.autoConnect = args[1]
@@ -175,11 +175,12 @@ func guiCmd(args []string) {
 		if l := g.link.Load(); l != nil {
 			l.Close()
 		}
+		code := 0
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "lam gui:", err)
-			os.Exit(1)
+			code = 1
 		}
-		os.Exit(0)
+		os.Exit(code) //nolint:revive // deep-exit: app.Main never returns, so the window's goroutine ends the process
 	}()
 	app.Main()
 }
@@ -313,33 +314,34 @@ func (g *guiApp) refreshSessions() (changed bool) {
 	g.mu.Lock()
 	selected, focused, mute := g.selected, g.windowFocused, g.mute
 	g.mu.Unlock()
-	if g.link.Load() != nil {
-		// The agents run elsewhere; this machine must stay up to keep the link.
-		for _, s := range list {
-			if s.Host != "" && s.Working() {
-				guiAwake.Touch()
-				break
-			}
-		}
+	// The agents run elsewhere; this machine must stay up to keep the link.
+	if g.link.Load() != nil && slices.ContainsFunc(list, func(s sessionInfo) bool { return s.Host != "" && s.Working() }) {
+		guiAwake.Touch()
 	}
 	if focused && g.clearSeen(selected) {
 		changed = true
 	}
+	// The session in front of the person needs no notification.
+	g.notifyChanges(list, func(s sessionInfo) bool { return mute || (focused && s.ref() == selected) })
+	return changed
+}
+
+// notifyChanges posts the notices and finishes in list, except for the
+// sessions skip says the person sees already.
+func (g *guiApp) notifyChanges(list []sessionInfo, skip func(sessionInfo) bool) {
 	now := time.Now()
-	visible := list
-	for _, s := range g.notices.update(visible) {
-		if !mute && (!focused || s.ref() != selected) {
+	for _, s := range g.notices.update(list) {
+		if !skip(s) {
 			g.notifyOpen(s.ref(), s.Name, s.Notice)
 		}
 	}
-	for _, s := range g.finishes.update(visible, now) {
-		if mute || (focused && s.ref() == selected) || noticedRecently(s, now) {
+	for _, s := range g.finishes.update(list, now) {
+		if skip(s) || noticedRecently(s, now) {
 			continue
 		}
 		title, body := finishNotification(s, shortenHomePath(s.CWD, g.sourceFor(s.Host)), hostOrNative(s.Host))
 		g.notifyOpen(s.ref(), title, body)
 	}
-	return changed
 }
 
 // notifyOpen posts a notification that brings the window up on the session.
@@ -358,17 +360,16 @@ func (g *guiApp) notifyOpen(name sessionRef, title, body string) {
 func (g *guiApp) clearSeen(name sessionRef) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for i := range g.sessions {
-		if g.sessions[i].ref() == name && g.sessions[i].Unread {
-			sessions := slices.Clone(g.sessions)
-			sessions[i].Unread = false
-			g.sessions = sessions
-			g.holdName = name // it stays where it was in the list
-			go g.clearUnread(name)
-			return true
-		}
+	i := slices.IndexFunc(g.sessions, func(s sessionInfo) bool { return s.ref() == name && s.Unread })
+	if i < 0 {
+		return false
 	}
-	return false
+	sessions := slices.Clone(g.sessions)
+	sessions[i].Unread = false
+	g.sessions = sessions
+	g.holdName = name // it stays where it was in the list
+	go g.clearUnread(name)
+	return true
 }
 
 // pollInterval is how long to wait between session list reads: a window nobody
@@ -418,17 +419,7 @@ func (g *guiApp) run() error {
 		}
 	}()
 	g.watch = newSessionWatch()
-	go func() {
-		for {
-			select {
-			case <-g.watch.events: // the server says something changed
-			case <-time.After(g.pollInterval()):
-			}
-			if g.refreshSessions() {
-				g.win.Invalidate()
-			}
-		}
-	}()
+	go g.pollSessions()
 	g.startUpdateChecks()
 	// Killed rather than closed: close the window the normal way, so the
 	// temporary shell is still cleaned up.
@@ -444,26 +435,46 @@ func (g *guiApp) run() error {
 	for {
 		ev := g.win.Event()
 		g.platformEvent(ev)
-		switch e := ev.(type) {
+		switch e := ev.(type) { //nolint:exhaustive // the window's other events need nothing from lam
 		case app.DestroyEvent:
 			g.shutdown()
 			return e.Err
 		case app.ConfigEvent:
-			g.mu.Lock()
-			changed := g.windowFocused != e.Config.Focused
-			g.windowFocused = e.Config.Focused
-			g.mu.Unlock()
-			g.maximized = e.Config.Mode == app.Maximized || e.Config.Mode == app.Fullscreen
-			if changed {
-				if v := g.focusedView(); v != nil { // only the pane that has the keyboard
-					v.windowFocus(e.Config.Focused)
-				}
-			}
+			g.configure(e.Config)
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
 			g.layout(gtx)
 			e.Frame(gtx.Ops)
 		}
+	}
+}
+
+// pollSessions re-reads the session list when the server says it changed, or
+// every pollInterval.
+func (g *guiApp) pollSessions() {
+	for {
+		select {
+		case <-g.watch.events: // the server says something changed
+		case <-time.After(g.pollInterval()):
+		}
+		if g.refreshSessions() {
+			g.win.Invalidate()
+		}
+	}
+}
+
+// configure follows the window's focus and size mode.
+func (g *guiApp) configure(c app.Config) {
+	g.mu.Lock()
+	changed := g.windowFocused != c.Focused
+	g.windowFocused = c.Focused
+	g.mu.Unlock()
+	g.maximized = c.Mode == app.Maximized || c.Mode == app.Fullscreen
+	if !changed {
+		return
+	}
+	if v := g.focusedView(); v != nil { // only the pane that has the keyboard
+		v.windowFocus(c.Focused)
 	}
 }
 
@@ -543,10 +554,10 @@ const maxToasts = 4
 
 // sayAction shows a message with a button that runs act, when there is one.
 func (g *guiApp) sayAction(act *toastAction, format string, args ...any) {
-	text := fmt.Sprintf(format, args...)
-	t := toast{text: text, until: time.Now().Add(6 * time.Second), action: act}
+	msg := fmt.Sprintf(format, args...)
+	t := toast{text: msg, until: time.Now().Add(6 * time.Second), action: act}
 	for i := range g.toasts {
-		if g.toasts[i].text == text { // the same thing again: keep one, refreshed
+		if g.toasts[i].text == msg { // the same thing again: keep one, refreshed
 			g.toasts[i] = t
 			return
 		}
@@ -646,22 +657,31 @@ func (g *guiApp) ensureShell() {
 	}()
 }
 
-// setFocus gives the keyboard to a pane and tells the programs (mode 1004).
-func (g *guiApp) setFocus(f guiFocus) {
+// keyboardToPane gives the keyboard back to the selected pane.
+func (g *guiApp) keyboardToPane() {
 	old := g.focusedView()
-	g.focus = f
-	if nw := g.focusedView(); nw != old {
-		g.mu.Lock()
-		focused := g.windowFocused
-		g.mu.Unlock()
-		if focused {
-			if old != nil {
-				old.windowFocus(false)
-			}
-			if nw != nil {
-				nw.windowFocus(true)
-			}
-		}
+	g.focus = focusMain
+	g.tellFocus(old)
+}
+
+// tellFocus tells the programs in old and in the pane that has the keyboard
+// now that it moved (mode 1004), while the window has the focus.
+func (g *guiApp) tellFocus(old *termView) {
+	nw := g.focusedView()
+	if nw == old {
+		return
+	}
+	g.mu.Lock()
+	focused := g.windowFocused
+	g.mu.Unlock()
+	if !focused {
+		return
+	}
+	if old != nil {
+		old.windowFocus(false)
+	}
+	if nw != nil {
+		nw.windowFocus(true)
 	}
 }
 
@@ -694,7 +714,7 @@ func (g *guiApp) runUITasks() {
 	}
 }
 
-func (g *guiApp) layout(gtx layout.Context) layout.Dimensions {
+func (g *guiApp) layout(gtx layout.Context) {
 	g.runUITasks()
 	g.flushProgramCopies(gtx)
 	g.watchSSHLogin()
@@ -746,7 +766,7 @@ func (g *guiApp) layout(gtx layout.Context) layout.Dimensions {
 			g.layoutSidebar(sg)
 		}()
 		paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect{Min: image.Pt(sideW, 0), Max: image.Pt(sideW+max(1, gtx.Dp(1)), size.Y)}.Op())
-		g.edgeHandle(gtx, image.Rect(sideW-gtx.Dp(3), 0, sideW+gtx.Dp(4), size.Y), &g.sideTag, pointer.CursorColResize)
+		edgeHandle(gtx, image.Rect(sideW-gtx.Dp(3), 0, sideW+gtx.Dp(4), size.Y), &g.sideTag, pointer.CursorColResize)
 		x = sideW + max(1, gtx.Dp(1))
 	}
 	func() {
@@ -782,7 +802,6 @@ func (g *guiApp) layout(gtx layout.Context) layout.Dimensions {
 	event.Op(gtx.Ops, &g.pressTag)
 	st.Pop()
 	pt.Pop()
-	return layout.Dimensions{Size: size}
 }
 
 func (g *guiApp) setHideSide(hide bool) {
@@ -805,7 +824,7 @@ func (g *guiApp) sidebarWidth(gtx layout.Context, total int) int {
 }
 
 // edgeHandle is a draggable strip with a resize cursor.
-func (g *guiApp) edgeHandle(gtx layout.Context, r image.Rectangle, tag event.Tag, cursor pointer.Cursor) {
+func edgeHandle(gtx layout.Context, r image.Rectangle, tag event.Tag, cursor pointer.Cursor) {
 	st := clip.Rect(r).Push(gtx.Ops)
 	event.Op(gtx.Ops, tag)
 	cursor.Add(gtx.Ops)
@@ -824,7 +843,7 @@ func (g *guiApp) handleDrags(gtx layout.Context) {
 		if !ok {
 			continue
 		}
-		switch pe.Kind {
+		switch pe.Kind { //nolint:exhaustive // the filter above delivers only these kinds
 		case pointer.Press:
 			g.dragging = 1
 			if time.Since(g.lastEdge) < multiClick {
@@ -974,19 +993,7 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 	moveArea(gtx, image.Rect(0, 0, width, h))
 	paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect{Min: image.Pt(0, h-max(1, gtx.Dp(1))), Max: image.Pt(width, h)}.Op())
 	if !g.sideShown {
-		// With the sidebar away, the button that brings it back is at the left,
-		// after the window's own buttons on macOS.
-		b := gtx.Dp(30)
-		x0 := gtx.Dp(8)
-		if guiMac {
-			x0 = gtx.Dp(macButtonsW)
-		}
-		r := image.Rect(x0, cy-b/2, x0+b, cy+b/2)
-		if g.iconButton(gtx, clickID{name: "side-show"}, r, "Show sidebar  "+keySidebar.String(), false, icon(icSidebar)) {
-			g.setHideSide(false)
-			gtx.Execute(op.InvalidateCmd{})
-		}
-		pad = r.Max.X + gtx.Dp(8)
+		pad = g.layoutShowSidebar(gtx, cy)
 	}
 
 	x := width - gtx.Dp(8)
@@ -1002,11 +1009,7 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 		}
 		maximized := g.maximized
 		if btn(clickID{name: "win-max"}, "", false, iconSmall(map[bool]iconID{false: icMaximize, true: icRestore}[maximized])) {
-			if maximized {
-				g.win.Perform(system.ActionUnmaximize)
-			} else {
-				g.win.Perform(system.ActionMaximize)
-			}
+			g.win.Perform(map[bool]system.Action{false: system.ActionMaximize, true: system.ActionUnmaximize}[maximized])
 		}
 		if btn(clickID{name: "win-min"}, "", false, iconSmall(icMinimize)) {
 			g.win.Perform(system.ActionMinimize)
@@ -1040,6 +1043,23 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 
 	// The session's name, as herdr names its tab; its state is in the sidebar.
 	g.drawTextMid(gtx, image.Pt(pad, cy), g.th.UISize, font.SemiBold, g.th.Text, displayName(s), x-pad-gtx.Dp(20))
+}
+
+// layoutShowSidebar draws, with the sidebar away, the button that brings it
+// back: at the left, after the window's own buttons on macOS. It returns
+// where the header's text starts.
+func (g *guiApp) layoutShowSidebar(gtx layout.Context, cy int) int {
+	b := gtx.Dp(30)
+	x0 := gtx.Dp(8)
+	if guiMac {
+		x0 = gtx.Dp(macButtonsW)
+	}
+	r := image.Rect(x0, cy-b/2, x0+b, cy+b/2)
+	if g.iconButton(gtx, clickID{name: "side-show"}, r, "Show sidebar  "+keySidebar.String(), false, icon(icSidebar)) {
+		g.setHideSide(false)
+		gtx.Execute(op.InvalidateCmd{})
+	}
+	return r.Max.X + gtx.Dp(8)
 }
 
 // clickID names a clickable: what it is, and the session, machine (Host
@@ -1079,8 +1099,8 @@ func (g *guiApp) handleKeys(gtx layout.Context) {
 	if g.keyFilters == nil {
 		mods := key.ModCtrl | key.ModAlt | key.ModShift | key.ModSuper | key.ModCommand
 		g.keyFilters = []event.Filter{
-			transfer.TargetFilter{Target: tag, Type: "application/text"}, // pasted into a dialog or the filter
-			key.FocusFilter{Target: tag},                                 // typed text arrives as EditEvents through this
+			transfer.TargetFilter{Target: tag, Type: mimeText}, // pasted into a dialog or the filter
+			key.FocusFilter{Target: tag},                       // typed text arrives as EditEvents through this
 			key.Filter{Focus: tag, Optional: mods},
 			key.Filter{Focus: tag, Name: key.NameTab, Optional: mods},
 		}
@@ -1090,68 +1110,91 @@ func (g *guiApp) handleKeys(gtx layout.Context) {
 		if !ok {
 			return
 		}
-		switch ev := ev.(type) {
+		switch ev := ev.(type) { //nolint:exhaustive // focus and selection events need nothing from lam
 		case transfer.DataEvent:
-			r := ev.Open()
-			data, _ := io.ReadAll(io.LimitReader(r, 1<<20))
-			r.Close()
-			text := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(string(data))
-			switch {
-			case g.dlg() != nil:
-				g.dialogText(text)
-			case g.focus == focusFilter:
-				g.filterInsert(text)
-			}
+			g.paste(ev)
 		case key.Event:
-			g.lastMods = ev.Modifiers
-			g.skipEdits = false
-			if ev.State != key.Press {
-				continue
-			}
-			ctrlAltSuper := ev.Modifiers&keyMods() != 0
-			pasteKey := ev.Name == "V" && ev.Modifiers&(key.ModCtrl|key.ModCommand) != 0
-			inDialog := g.dlg() != nil
-			switch {
-			case pasteKey && (inDialog || g.focus == focusFilter):
-				gtx.Execute(clipboard.ReadCmd{Tag: tag})
-			case inDialog:
-				g.dialogKey(gtx, ev)
-			case g.overlay != nil && ev.Name == key.NameEscape:
-				g.overlay = nil // the menu
-			case g.shortcut(gtx, ev):
-			case g.focus == focusFilter:
-				g.filterKey(ev)
-			case guiMac && ev.Modifiers.Contain(key.ModCommand):
-				// Cmd combinations are the application's, never the program's.
-			case printable(ev.Name) && !ctrlAltSuper:
-				// The character arrives as an EditEvent.
-			default:
-				if v := g.focusedView(); v != nil {
-					v.key(ev.Name, ev.Modifiers)
-				}
-			}
-			// The character of the key that closed a dialog is not for the program.
-			g.skipEdits = inDialog && g.dlg() == nil
+			g.keyPress(gtx, ev)
 		case key.EditEvent:
-			if g.skipEdits {
-				continue
-			}
-			if g.lastMods&(keyMods()|key.ModCommand) != 0 {
-				continue // already sent as a key
-			}
-			switch {
-			case g.dlg() != nil:
-				g.dialogText(ev.Text)
-			case g.focus == focusFilter:
-				g.filterInsert(ev.Text)
-			default:
-				if v := g.focusedView(); v != nil {
-					v.text(ev.Text)
-				}
-			}
+			g.edit(ev)
 		}
 	}
 }
+
+// paste types pasted text into a dialog or the filter, on one line.
+func (g *guiApp) paste(ev transfer.DataEvent) {
+	r := ev.Open()
+	data, _ := io.ReadAll(io.LimitReader(r, 1<<20))
+	r.Close()
+	pasted := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(string(data))
+	switch {
+	case g.dlg() != nil:
+		g.dialogText(pasted)
+	case g.focus == focusFilter:
+		g.filterInsert(pasted)
+	}
+}
+
+// keyPress routes a key: an open dialog or the filter field first, then
+// lam's own shortcuts, then the pane clicked last.
+func (g *guiApp) keyPress(gtx layout.Context, ev key.Event) {
+	g.lastMods = ev.Modifiers
+	g.skipEdits = false
+	if ev.State != key.Press {
+		return
+	}
+	pasteKey := ev.Name == "V" && ev.Modifiers&(key.ModCtrl|key.ModCommand) != 0
+	inDialog := g.dlg() != nil
+	switch {
+	case pasteKey && (inDialog || g.focus == focusFilter):
+		gtx.Execute(clipboard.ReadCmd{Tag: &g.keyTag})
+	case inDialog:
+		g.dialogKey(gtx, ev)
+	case g.overlay != nil && ev.Name == key.NameEscape:
+		g.overlay = nil // the menu
+	case g.shortcut(gtx, ev):
+	case g.focus == focusFilter:
+		g.filterKey(ev)
+	default:
+		g.keyToPane(ev)
+	}
+	// The character of the key that closed a dialog is not for the program.
+	g.skipEdits = inDialog && g.dlg() == nil
+}
+
+// keyToPane sends a key nothing else took to the focused pane's program.
+func (g *guiApp) keyToPane(ev key.Event) {
+	switch {
+	case guiMac && ev.Modifiers.Contain(key.ModCommand):
+		// Cmd combinations are the application's, never the program's.
+	case printable(ev.Name) && ev.Modifiers&keyMods() == 0:
+		// The character arrives as an EditEvent.
+	default:
+		if v := g.focusedView(); v != nil {
+			v.key(ev.Name, ev.Modifiers)
+		}
+	}
+}
+
+// edit types text into a dialog, the filter or the pane.
+func (g *guiApp) edit(ev key.EditEvent) {
+	if g.skipEdits || g.lastMods&(keyMods()|key.ModCommand) != 0 {
+		return // the key that closed a dialog, or already sent as a key
+	}
+	switch {
+	case g.dlg() != nil:
+		g.dialogText(ev.Text)
+	case g.focus == focusFilter:
+		g.filterInsert(ev.Text)
+	default:
+		if v := g.focusedView(); v != nil {
+			v.text(ev.Text)
+		}
+	}
+}
+
+// mimeText is the type of the text lam pastes and copies.
+const mimeText = "application/text"
 
 // guiMac is whether lam runs as a Mac application: its shortcuts use Cmd,
 // and Option types characters (é, ™) as in Terminal.app, unless
@@ -1172,7 +1215,7 @@ func keyMods() key.Modifiers {
 // printable reports whether a key types a character, which then arrives as
 // an EditEvent. Gio names the other keys with symbols (⏎, ←, ⌫) or words.
 func printable(n key.Name) bool {
-	switch n {
+	switch n { //nolint:exhaustive // the other names are words (Tab, F1) or characters, told apart below
 	case key.NameSpace:
 		return true
 	case key.NameLeftArrow, key.NameRightArrow, key.NameUpArrow, key.NameDownArrow,
@@ -1186,7 +1229,7 @@ func printable(n key.Name) bool {
 }
 
 func (g *guiApp) filterKey(ev key.Event) {
-	switch ev.Name {
+	switch ev.Name { //nolint:exhaustive // every other key edits the field
 	case key.NameEscape:
 		g.filter, g.focus = "", focusMain
 	case key.NameReturn, key.NameEnter:
@@ -1207,9 +1250,9 @@ func (g *guiApp) filterKey(ev key.Event) {
 }
 
 // filterInsert types text into the search field at its caret.
-func (g *guiApp) filterInsert(text string) {
+func (g *guiApp) filterInsert(typed string) {
 	g.filterEd.sync(g.filter)
-	g.filterEd.insert(text)
+	g.filterEd.insert(typed)
 	g.filter = g.filterEd.String()
 }
 
@@ -1342,7 +1385,7 @@ func (g *guiApp) appendStateRows(rows []guiRow, list []sessionInfo, host string)
 
 var uiTypeface = font.Typeface("UI")
 
-func (g *guiApp) params(size unit.Sp, weight font.Weight, maxW int, gtx layout.Context) text.Parameters {
+func textParams(gtx layout.Context, size unit.Sp, weight font.Weight, maxW int) text.Parameters {
 	return text.Parameters{
 		Font:     font.Font{Typeface: uiTypeface, Weight: weight},
 		PxPerEm:  fixed.I(gtx.Sp(size)),
@@ -1353,10 +1396,8 @@ func (g *guiApp) params(size unit.Sp, weight font.Weight, maxW int, gtx layout.C
 
 // shape lays out one line and returns its glyphs, width and ascent. The
 // shaper keeps the lines it laid out recently.
-func (g *guiApp) shape(gtx layout.Context, size unit.Sp, weight font.Weight, s string, maxW int) ([]text.Glyph, int, int) {
-	g.shaper.LayoutString(g.params(size, weight, maxW, gtx), s)
-	var gl []text.Glyph
-	width, asc := 0, 0
+func (g *guiApp) shape(gtx layout.Context, size unit.Sp, weight font.Weight, s string, maxW int) (gl []text.Glyph, width, asc int) {
+	g.shaper.LayoutString(textParams(gtx, size, weight, maxW), s)
 	for gg, ok := g.shaper.NextGlyph(); ok; gg, ok = g.shaper.NextGlyph() {
 		gl = append(gl, gg)
 		width = max(width, (gg.X + gg.Advance).Ceil())
@@ -1378,6 +1419,8 @@ func (g *guiApp) paintGlyphs(gtx layout.Context, gl []text.Glyph, at image.Point
 }
 
 // drawText draws one line with its top at pt and returns its width.
+//
+//nolint:revive // argument-limit: place, size, weight, colour, text and width are what its ~40 callers each set
 func (g *guiApp) drawText(gtx layout.Context, pt image.Point, size unit.Sp, weight font.Weight, c color.NRGBA, s string, maxW int) int {
 	gl, w, asc := g.shape(gtx, size, weight, s, maxW)
 	g.paintGlyphs(gtx, gl, image.Pt(pt.X, pt.Y+asc), c)
@@ -1385,6 +1428,8 @@ func (g *guiApp) drawText(gtx layout.Context, pt image.Point, size unit.Sp, weig
 }
 
 // drawTextMid draws one line vertically centred on pt.Y.
+//
+//nolint:revive // argument-limit: place, size, weight, colour, text and width are what its ~40 callers each set
 func (g *guiApp) drawTextMid(gtx layout.Context, pt image.Point, size unit.Sp, weight font.Weight, c color.NRGBA, s string, maxW int) int {
 	gl, w, _ := g.shape(gtx, size, weight, s, maxW)
 	if len(gl) == 0 {
@@ -1477,7 +1522,7 @@ func (g *guiApp) flushProgramCopies(gtx layout.Context) {
 	g.copyQueue = nil
 	g.copyMu.Unlock()
 	for _, text := range queue {
-		gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(text))})
+		gtx.Execute(clipboard.WriteCmd{Type: mimeText, Data: io.NopCloser(strings.NewReader(text))})
 		gtx.Execute(op.InvalidateCmd{}) // see copySelection
 	}
 }

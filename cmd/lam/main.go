@@ -1,7 +1,11 @@
 package main
 
-import "github.com/sacca97/lam/internal/app"
+import (
+	"os"
+
+	"github.com/sacca97/lam/internal/app"
+)
 
 func main() {
-	app.Run()
+	os.Exit(app.Run())
 }

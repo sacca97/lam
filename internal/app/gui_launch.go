@@ -17,8 +17,8 @@ func guiExecutable() string {
 		if guiBuilt {
 			return exe
 		}
-		if real, err := filepath.EvalSymlinks(exe); err == nil {
-			exe = real
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
 		}
 		sibling := filepath.Join(filepath.Dir(exe), "lam-gui")
 		if st, err := os.Stat(sibling); err == nil && !st.IsDir() {

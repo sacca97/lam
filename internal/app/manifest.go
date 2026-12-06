@@ -56,7 +56,7 @@ func updateManifest(fn func([]manifestEntry) []manifestEntry) error {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	// Closing lock releases the lock.
 
 	entries := fn(readManifest())
 	data, err := json.MarshalIndent(entries, "", "  ")
@@ -200,7 +200,7 @@ func restoreCmd(args []string) error {
 
 // restoreNamed restores the restorable sessions called names. The commands
 // come from this machine's manifest, never from the caller.
-func restoreNamed(names []string) (int, []string) {
+func restoreNamed(names []string) (restored int, failures []string) {
 	want := make(map[string]struct{}, len(names))
 	for _, name := range names {
 		want[name] = struct{}{}

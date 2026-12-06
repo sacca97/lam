@@ -69,56 +69,65 @@ func (w *finishWatcher) update(sessions []sessionInfo, now time.Time) []sessionI
 	seen := make(map[string]bool, len(sessions))
 	for _, s := range sessions {
 		seen[s.Name] = true
-		agent := s.agent()
-		if agent == noAgent {
-			continue
-		}
-		t, tracked := w.sessions[s.Name]
-		switch s.Activity {
-		case agentBlocked: // reported once, at once
-			if !t.blocked {
-				finished = append(finished, s)
-			}
-			w.sessions[s.Name] = finishTrack{blocked: true}
-		case agentWorking:
-			if !tracked || t.blocked {
-				t = finishTrack{since: now}
-			}
-			t.quiet = time.Time{}
-			w.sessions[s.Name] = t
-		case agentIdle:
-			if !tracked || t.blocked {
-				delete(w.sessions, s.Name)
-				break
-			}
-			if t.quiet.IsZero() {
-				t.quiet = now
-				w.sessions[s.Name] = t
-			}
-			// An agent whose screen is read is idle when its screen says so,
-			// as in herdr; otherwise a pause between steps must not count,
-			// nor a burst of redraw shorter than real work.
-			screenRead := agent.spec().rules != ""
-			if !screenRead && now.Sub(t.quiet) < notifyQuietFor {
-				break
-			}
-			delete(w.sessions, s.Name)
-			if screenRead || t.quiet.Sub(t.since) >= notifyMinWork {
-				finished = append(finished, s)
-			}
-		case agentUnknown:
-			// A host that did not answer: keep the work, but the quiet period
-			// starts over.
-			if t.blocked {
-				delete(w.sessions, s.Name)
-			} else if tracked {
-				t.quiet = time.Time{}
-				w.sessions[s.Name] = t
-			}
+		if w.track(s, now) {
+			finished = append(finished, s)
 		}
 	}
 	maps.DeleteFunc(w.sessions, func(name string, _ finishTrack) bool { return !seen[name] })
 	return finished
+}
+
+// track records where an agent session is and reports whether it finished
+// or began waiting for an answer just now.
+func (w *finishWatcher) track(s sessionInfo, now time.Time) bool {
+	agent := s.agent()
+	if agent == noAgent {
+		return false
+	}
+	t, tracked := w.sessions[s.Name]
+	switch s.Activity {
+	case agentBlocked: // reported once, at once
+		w.sessions[s.Name] = finishTrack{blocked: true}
+		return !t.blocked
+	case agentWorking:
+		if !tracked || t.blocked {
+			t = finishTrack{since: now}
+		}
+		t.quiet = time.Time{}
+		w.sessions[s.Name] = t
+	case agentIdle:
+		if !tracked || t.blocked {
+			delete(w.sessions, s.Name)
+			return false
+		}
+		return w.quiet(s.Name, t, agent.spec().rules != "", now)
+	case agentUnknown:
+		// A host that did not answer: keep the work, but the quiet period
+		// starts over.
+		if t.blocked {
+			delete(w.sessions, s.Name)
+		} else if tracked {
+			t.quiet = time.Time{}
+			w.sessions[s.Name] = t
+		}
+	}
+	return false
+}
+
+// quiet records that a working agent is idle and reports whether its work
+// is done. An agent whose screen is read is idle when its screen says so, as
+// in herdr; otherwise a pause between steps must not count, nor a burst of
+// redraw shorter than real work.
+func (w *finishWatcher) quiet(name string, t finishTrack, screenRead bool, now time.Time) bool {
+	if t.quiet.IsZero() {
+		t.quiet = now
+		w.sessions[name] = t
+	}
+	if !screenRead && now.Sub(t.quiet) < notifyQuietFor {
+		return false
+	}
+	delete(w.sessions, name)
+	return screenRead || t.quiet.Sub(t.since) >= notifyMinWork
 }
 
 // finishNotification is the title and text for an agent that finished: the
@@ -209,7 +218,7 @@ func notify(title, body string, onClick func()) {
 	go func() {
 		// With an action, notify-send stays until the notification is closed, and
 		// some shells never report an expired one: it would linger for good.
-		stuck := time.AfterFunc(notifyWaitLimit, func() { cmd.Process.Kill() })
+		stuck := time.AfterFunc(notifyWaitLimit, func() { _ = cmd.Process.Kill() })
 		defer stuck.Stop()
 		if cmd.Wait() == nil && clickable && onClick != nil && strings.TrimSpace(out.String()) == "default" {
 			onClick()

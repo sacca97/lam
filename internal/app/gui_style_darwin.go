@@ -86,6 +86,11 @@ import (
 // top row, margin included.
 const macButtonsW = 84
 
+// nativeWindow is the macOS window's view, to style its title bar.
+type nativeWindow struct {
+	nsView uintptr
+}
+
 func (g *guiApp) platformEvent(e event.Event) {
 	if v, ok := e.(app.AppKitViewEvent); ok {
 		g.nsView = v.View

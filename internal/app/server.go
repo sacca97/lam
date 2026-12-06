@@ -712,7 +712,7 @@ func startServerProcess(args ...string) error {
 	if err != nil {
 		return err
 	}
-	go p.Wait() // reap it if it exits while we run; it does not depend on us
+	go func() { _, _ = p.Wait() }() // reap it if it exits while we run; it does not depend on us
 	return nil
 }
 

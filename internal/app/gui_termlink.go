@@ -29,56 +29,57 @@ func isWebLink(tok string) bool {
 // linkAtCells is the web address under column x of a terminal row's cells,
 // without the punctuation a sentence puts after it.
 func linkAtCells(cells []termCell, x int) (termLink, bool) {
-	if x < 0 || x >= len(cells) {
-		return termLink{}, false
-	}
-	blank := func(i int) bool {
-		if cells[i].skip {
-			return false
-		}
-		c := cells[i].text
-		return c == "" || strings.TrimSpace(c) == "" || strings.ContainsAny(c, "\"'<>|`")
-	}
-	if blank(x) {
+	if x < 0 || x >= len(cells) || linkBreak(cells[x]) {
 		return termLink{}, false
 	}
 	lo, hi := x, x
-	for lo > 0 && !blank(lo-1) {
+	for lo > 0 && !linkBreak(cells[lo-1]) {
 		lo--
 	}
-	for hi+1 < len(cells) && !blank(hi+1) {
+	for hi+1 < len(cells) && !linkBreak(cells[hi+1]) {
 		hi++
 	}
 	var sb strings.Builder
 	sb.Grow(hi - lo + 1)
-	for i := lo; i <= hi; i++ {
-		if !cells[i].skip {
-			sb.WriteString(cells[i].text)
+	for _, c := range cells[lo : hi+1] {
+		if !c.skip {
+			sb.WriteString(c.text)
 		}
 	}
 	tok := sb.String()
 	if !isWebLink(tok) {
 		return termLink{}, false
 	}
-	for hi > lo {
+	tok, hi = trimLinkEnd(cells, tok, lo, hi)
+	if x > hi {
+		return termLink{}, false
+	}
+	return termLink{tok, lo, hi}, true
+}
+
+// linkBreak reports whether a cell ends a link: a blank, or a quote or
+// bracket that surrounds one.
+func linkBreak(c termCell) bool {
+	return !c.skip && (strings.TrimSpace(c.text) == "" || strings.ContainsAny(c.text, "\"'<>|`"))
+}
+
+// trimLinkEnd drops the punctuation a sentence puts after the link tok,
+// which spans cells lo to hi, and a closing bracket it did not open.
+func trimLinkEnd(cells []termCell, tok string, lo, hi int) (link string, end int) {
+	for ; hi > lo; hi-- {
 		c := cells[hi]
 		if c.skip {
-			hi--
 			continue
 		}
-		if strings.ContainsAny(c.text, ".,;:!?") ||
+		trailing := strings.ContainsAny(c.text, ".,;:!?") ||
 			c.text == ")" && strings.Count(tok, ")") > strings.Count(tok, "(") ||
-			c.text == "]" && strings.Count(tok, "]") > strings.Count(tok, "[") {
-			tok = strings.TrimSuffix(tok, c.text)
-			hi--
-			continue
+			c.text == "]" && strings.Count(tok, "]") > strings.Count(tok, "[")
+		if !trailing {
+			break
 		}
-		break
+		tok = strings.TrimSuffix(tok, c.text)
 	}
-	if x <= hi {
-		return termLink{tok, lo, hi}, true
-	}
-	return termLink{}, false
+	return tok, hi
 }
 
 // linkAtCell is the link under a cell of the view, if there is one.
@@ -90,7 +91,7 @@ func (v *termView) linkAtCell(cell, row int) (termLink, bool) {
 }
 
 // openTerminalLink opens a clicked web address in the browser.
-func (g *guiApp) openTerminalLink(tok string) bool {
+func (*guiApp) openTerminalLink(tok string) bool {
 	if isWebLink(tok) {
 		openInBrowser(tok)
 		return true
@@ -105,6 +106,6 @@ func openInBrowser(dest string) {
 	}
 	cmd := exec.Command(name, dest)
 	if cmd.Start() == nil {
-		go cmd.Wait()
+		go func() { _ = cmd.Wait() }() // reap it; the browser reports its own errors
 	}
 }

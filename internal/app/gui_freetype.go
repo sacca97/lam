@@ -48,13 +48,13 @@ static FT_GlyphSlot lam_ft_load(FT_Face face, FT_ULong cp, int bold, int oblique
 	return slot;
 }
 */
-import "C"
+import "C" //nolint:gocritic // dupImport: cgo's generated code imports unsafe a second time, as _cgo_unsafe
 
 import (
 	"image"
 	"image/draw"
 	"math"
-	"unsafe"
+	"unsafe" //nolint:gocritic // dupImport: cgo's generated code imports unsafe a second time, as _cgo_unsafe
 )
 
 // ftLib is the FreeType library of the UI goroutine.
@@ -64,7 +64,7 @@ func ftInit() bool {
 	if ftLib != nil {
 		return true
 	}
-	return C.FT_Init_FreeType(&ftLib) == 0
+	return C.FT_Init_FreeType(&ftLib) == 0 //nolint:gocritic // dupSubExpr: cgo checks the Go pointer with a generated `0 == 0`
 }
 
 // ftFace is one font file at one size, in one weight.
@@ -83,7 +83,7 @@ func openFTFace(f *fontFile, px float64, bold, oblique bool) *ftFace {
 	cpath := C.CString(f.path)
 	defer C.free(unsafe.Pointer(cpath))
 	var face C.FT_Face
-	if C.FT_New_Face(ftLib, cpath, C.FT_Long(f.index), &face) != 0 {
+	if C.FT_New_Face(ftLib, cpath, C.FT_Long(f.index), &face) != 0 { //nolint:gocritic // dupSubExpr: cgo checks the Go pointer with a generated `0 == 0`
 		return nil
 	}
 	ff := &ftFace{face: face, oblique: oblique}
@@ -100,7 +100,7 @@ func openFTFace(f *fontFile, px float64, bold, oblique bool) *ftFace {
 	return ff
 }
 
-func (f *ftFace) metrics() (int, int) { return f.ascent, f.descent }
+func (f *ftFace) metrics() (ascent, descent int) { return f.ascent, f.descent }
 
 func (f *ftFace) close() {
 	if f.face != nil {
@@ -129,57 +129,11 @@ func (f *ftFace) draw(dst *image.Alpha, r rune, x, baseline int) bool {
 		return false
 	}
 	bm := slot.bitmap
-	w, h := int(bm.width), int(bm.rows)
-	if w == 0 || h == 0 || bm.buffer == nil {
+	if bm.width == 0 || bm.rows == 0 || bm.buffer == nil {
 		return true // a blank glyph
 	}
-	pitch := int(bm.pitch)
-	flip := pitch < 0
-	if flip {
-		pitch = -pitch
-	}
-	src := unsafe.Slice((*byte)(unsafe.Pointer(bm.buffer)), pitch*h)
-	var mask *image.Alpha
-	switch bm.pixel_mode {
-	case C.FT_PIXEL_MODE_GRAY:
-		if !flip {
-			mask = &image.Alpha{Pix: src, Stride: pitch, Rect: image.Rect(0, 0, w, h)}
-		} else {
-			mask = image.NewAlpha(image.Rect(0, 0, w, h))
-			for y := 0; y < h; y++ {
-				srcRow := src[(h-1-y)*pitch : (h-1-y)*pitch+w]
-				copy(mask.Pix[y*mask.Stride:y*mask.Stride+w], srcRow)
-			}
-		}
-	case C.FT_PIXEL_MODE_MONO:
-		mask = image.NewAlpha(image.Rect(0, 0, w, h))
-		for y := 0; y < h; y++ {
-			sy := y
-			if flip {
-				sy = h - 1 - y
-			}
-			srcRow := src[sy*pitch:]
-			dstRow := mask.Pix[y*mask.Stride:]
-			for x := 0; x < w; x++ {
-				if srcRow[x>>3]&(0x80>>(x&7)) != 0 {
-					dstRow[x] = 255
-				}
-			}
-		}
-	case C.FT_PIXEL_MODE_BGRA:
-		mask = image.NewAlpha(image.Rect(0, 0, w, h))
-		for y := 0; y < h; y++ {
-			sy := y
-			if flip {
-				sy = h - 1 - y
-			}
-			srcRow := src[sy*pitch:]
-			dstRow := mask.Pix[y*mask.Stride:]
-			for x := 0; x < w; x++ {
-				dstRow[x] = srcRow[x*4+3]
-			}
-		}
-	default:
+	mask := ftMask(bm)
+	if mask == nil {
 		return false
 	}
 	at := image.Pt(x+int(slot.bitmap_left), baseline-int(slot.bitmap_top))
@@ -188,6 +142,40 @@ func (f *ftFace) draw(dst *image.Alpha, r rune, x, baseline int) bool {
 		draw.DrawMask(dst, rect, image.Opaque, image.Point{}, mask, rect.Min.Sub(at), draw.Over)
 	}
 	return true
+}
+
+// ftMask turns a rendered glyph into an alpha mask, or nil for a pixel
+// mode lam does not draw. Rows run bottom-up when the pitch is negative.
+func ftMask(bm C.FT_Bitmap) *image.Alpha {
+	w, h, pitch := int(bm.width), int(bm.rows), int(bm.pitch)
+	stride := max(pitch, -pitch)
+	src := unsafe.Slice((*byte)(unsafe.Pointer(bm.buffer)), stride*h)
+	var alpha func(row []byte, x int) byte
+	switch bm.pixel_mode {
+	case C.FT_PIXEL_MODE_GRAY:
+		if pitch >= 0 {
+			return &image.Alpha{Pix: src, Stride: pitch, Rect: image.Rect(0, 0, w, h)}
+		}
+		alpha = func(row []byte, x int) byte { return row[x] }
+	case C.FT_PIXEL_MODE_MONO:
+		alpha = func(row []byte, x int) byte { return 255 * (row[x>>3] >> (7 - x&7) & 1) }
+	case C.FT_PIXEL_MODE_BGRA:
+		alpha = func(row []byte, x int) byte { return row[x*4+3] }
+	default:
+		return nil
+	}
+	mask := image.NewAlpha(image.Rect(0, 0, w, h))
+	for y := range h {
+		sy := y
+		if pitch < 0 {
+			sy = h - 1 - y
+		}
+		row := src[sy*stride:]
+		for x := range w {
+			mask.Pix[y*mask.Stride+x] = alpha(row, x)
+		}
+	}
+	return mask
 }
 
 func boolC(b bool) C.int {
