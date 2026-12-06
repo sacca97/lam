@@ -142,6 +142,7 @@ type guiApp struct {
 	lastMods  key.Modifiers
 	skipEdits bool // drop typed text until the next key press
 	hideSide  bool
+	sideShown bool // whether the sidebar is drawn in the current frame
 	sideHost  string // the machine whose sessions the sidebar lists; "" is this one
 	holdName  string // a session read by selecting it stays under Unread until another is selected
 	sideTag   bool   // sidebar edge drag
@@ -808,7 +809,8 @@ func (g *guiApp) layout(gtx layout.Context) layout.Dimensions {
 	paint.Fill(gtx.Ops, g.th.Bg)
 	g.handleKeys(gtx)
 	x := 0
-	if !g.hideSide {
+	g.sideShown = !g.hideSide
+	if g.sideShown {
 		sideW := g.sidebarWidth(gtx, size.X)
 		func() {
 			defer clip.Rect{Max: image.Pt(sideW, size.Y)}.Push(gtx.Ops).Pop()
@@ -1056,7 +1058,7 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 	cy := h / 2
 	moveArea(gtx, image.Rect(0, 0, width, h))
 	paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect{Min: image.Pt(0, h-max(1, gtx.Dp(1))), Max: image.Pt(width, h)}.Op())
-	if g.hideSide {
+	if !g.sideShown {
 		// With the sidebar away, the button that brings it back is at the left,
 		// after the window's own buttons on macOS.
 		b := gtx.Dp(30)
