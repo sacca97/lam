@@ -120,12 +120,12 @@ func TestGUIMultipartPasteInterruptedOnReconnect(t *testing.T) {
 	if err := writeFrame(next, answerOK, nil); err != nil {
 		t.Fatal(err)
 	}
-	const input = "after interruption"
-	if err := pane.writeInput([]byte(input)); err != nil {
+	const typed = "after interruption"
+	if err := pane.writeInput([]byte(typed)); err != nil {
 		t.Fatal(err)
 	}
 	typ, payload, err := readFrame(next)
-	if err != nil || typ != frameInput || string(payload) != input {
+	if err != nil || typ != frameInput || string(payload) != typed {
 		t.Fatalf("replacement got frame type %v, size %d, error %v", typ, len(payload), err)
 	}
 	if !pane.pasteInterrupted.Load() {
