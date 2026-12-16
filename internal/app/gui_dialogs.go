@@ -263,6 +263,11 @@ func (g *guiApp) newSessionOn(host, dir string) {
 			g.refreshSessions() // so the new row exists when it is selected
 		}
 		g.onUI(func() {
+			if serverStale(err) {
+				g.markStale(host, true)
+				g.offerServerRestart(host)
+				return
+			}
 			if err != nil {
 				g.say("New session: %v", err)
 				return
@@ -403,6 +408,39 @@ func (d *stopDialog) confirm(g *guiApp) {
 			}
 			g.refreshAsync()
 		})
+	}()
+}
+
+// restartServerDialog confirms restarting a machine's lam server that is
+// from another lam version.
+type restartServerDialog struct {
+	dialogFrame
+	host string // "" for this machine
+}
+
+func (d *restartServerDialog) layout(g *guiApp, gtx layout.Context) {
+	g.layoutCard(gtx, &d.dialogFrame, card{
+		title: "Restart the lam server", ok: "Restart", cancel: "Cancel", danger: true, onOK: func() { d.confirm(g) },
+		body: []string{
+			fmt.Sprintf("The lam server on %s is from another lam version and cannot hand its sessions over.", g.machineName(d.host)),
+			"Restarting it restarts the programs running in its sessions: their screens and scrollback are lost. Agents resume their last conversation.",
+		},
+	})
+}
+
+func (d *restartServerDialog) key(g *guiApp, _ layout.Context, ev key.Event) {
+	if isEnter(ev) {
+		d.confirm(g)
+	}
+}
+
+func (d *restartServerDialog) confirm(g *guiApp) {
+	host := d.host
+	g.closeDialog()
+	g.say("Restarting the lam server on %s…", g.machineName(host))
+	go func() {
+		summary, err := restartServerOn(host)
+		g.onUI(func() { g.restarted(host, summary, err) })
 	}()
 }
 

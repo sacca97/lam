@@ -93,6 +93,7 @@ type guiApp struct {
 	statusSince   map[sessionRef]time.Time // when each session's status last changed
 	lastStatus    map[sessionRef]string
 	seenStatus    map[sessionRef]bool
+	staleServers  map[string]struct{} // machines whose server must be restarted, offered once ("" is this one)
 
 	// Everything below belongs to the UI goroutine.
 	openReq     sessionRef
@@ -172,7 +173,7 @@ func guiCmd(args []string) {
 	// Started from the Dock or Finder, the window has no shell's PATH, and the
 	// agents installed in ~/.local/bin or ~/.bun/bin would not be found.
 	go useLoginShellPATH()
-	go upgradeServerIfOlder() // a newer lam takes the session server over
+	go func() { _ = upgradeServerIfOlder() }() // a newer lam takes the session server over
 	go refreshFontCache(10 * time.Second)
 	g := newGUIApp()
 	if len(args) >= 2 && args[0] == sshSubcommand {
@@ -343,6 +344,7 @@ func (g *guiApp) commitSessionRefresh(seq uint64, gen int64, listing sessionList
 		list = append(list, g.lastRemote...)
 	}
 	changed = g.applySessions(list, err)
+	g.noteStaleServers(g.link.Load(), err)
 	if err != nil {
 		return changed
 	}

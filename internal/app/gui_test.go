@@ -1585,3 +1585,80 @@ func TestGUISidebarStepsThroughDoneWithoutSkipping(t *testing.T) {
 		t.Fatalf("next from a went to %q, not b", g.selected)
 	}
 }
+
+// waitUITask waits for work handed to the UI goroutine, and runs it.
+func waitUITask(t *testing.T, g *guiApp) {
+	t.Helper()
+	waitFor(t, "a UI task", 5*time.Second, func() bool {
+		g.uiMu.Lock()
+		defer g.uiMu.Unlock()
+		return len(g.uiTasks) > 0
+	})
+	g.runUITasks()
+}
+
+// A server from another lam version, here or on the host, is offered once
+// for a restart; confirming restarts it and connects again.
+func TestGUIOffersToRestartAStaleServer(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	var restarted []string
+	old := restartServerOn
+	restartServerOn = func(host string) (string, error) {
+		restarted = append(restarted, host)
+		return "Restarted the lam server; restored 2 session(s).", nil
+	}
+	t.Cleanup(func() { restartServerOn = old })
+	g := newGUIState()
+	offered := func(host string) *toastAction {
+		t.Helper()
+		for _, ts := range g.toasts {
+			if ts.action != nil && ts.action.label == "Restart server" && strings.Contains(ts.text, g.machineName(host)) {
+				return ts.action
+			}
+		}
+		t.Fatalf("no restart offered for %q: %+v", host, g.toasts)
+		return nil
+	}
+	confirm := func(host string) {
+		t.Helper()
+		offered(host).run()
+		d, ok := g.overlay.(*restartServerDialog)
+		if !ok || d.host != host {
+			t.Fatalf("the action opened %T", g.overlay)
+		}
+		d.confirm(g)
+		if g.overlay != nil {
+			t.Fatal("the dialog stayed open")
+		}
+		waitUITask(t, g)
+		if restarted[len(restarted)-1] != host || !strings.Contains(g.toasts[len(g.toasts)-1].text, "restored 2 session(s)") {
+			t.Fatalf("restarted %q, toasts %+v", restarted, g.toasts)
+		}
+	}
+
+	stale := &staleServerError{PID: 42}
+	g.noteStaleServers(nil, stale)
+	g.runUITasks()
+	g.toasts = nil
+	g.noteStaleServers(nil, stale) // offered once, not on every refresh
+	g.runUITasks()
+	if len(g.toasts) != 0 {
+		t.Fatal("the restart was offered again")
+	}
+	g.markStale("", false)
+	g.noteStaleServers(nil, stale)
+	g.runUITasks()
+	confirm("")
+
+	l := newRemoteLink("build-box", "/nonexistent.sock", func() {})
+	g.link.Store(l)
+	l.setState(&linkStopped{Err: newSSHError("build-box", staleServerExit, "exit status 3")})
+	g.noteStaleServers(l, nil)
+	g.runUITasks()
+	confirm("build-box")
+	select {
+	case <-l.wake: // the link tries again at once
+	default:
+		t.Error("the link was not told to reconnect")
+	}
+}

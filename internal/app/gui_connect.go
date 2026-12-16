@@ -230,6 +230,11 @@ func (d *connectDialog) connected(g *guiApp, host string, link *remoteLink, err 
 	}
 	d.dialing = false
 	switch {
+	case serverStale(err):
+		g.closeDialog()
+		g.markStale(host, true)
+		g.offerServerRestart(host)
+		return
 	case sshNeedsLogin(err) && !d.afterLogin:
 		// ssh has a question (a password, a new host): it asks it in a pane.
 		g.closeDialog()
@@ -365,4 +370,84 @@ func (g *guiApp) linkUp(host string) bool {
 	}
 	_, up := l.State().(*linkUp)
 	return up
+}
+
+// restartServerOn restarts the lam server of a machine ("" for this one) and
+// says how it went; a variable for tests.
+var restartServerOn = func(host string) (string, error) {
+	if host == "" {
+		r, err := restartServer()
+		return restartSummary(r), err
+	}
+	return restartRemoteServer(host)
+}
+
+// machineName is what a machine is called in messages.
+func (g *guiApp) machineName(host string) string {
+	if host == "" {
+		return g.hostLabel()
+	}
+	return host
+}
+
+// markStale notes whether the server of host must be restarted, and reports
+// whether it just became so: the restart is offered once each time.
+func (g *guiApp) markStale(host string, stale bool) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, was := g.staleServers[host]
+	switch {
+	case stale == was:
+		return false
+	case stale:
+		if g.staleServers == nil {
+			g.staleServers = map[string]struct{}{}
+		}
+		g.staleServers[host] = struct{}{}
+	default:
+		delete(g.staleServers, host)
+	}
+	return stale
+}
+
+// noteStaleServers offers to restart a server found stale by a refresh: this
+// machine's, as its listing failed with err, or the host's, as its link
+// stopped.
+func (g *guiApp) noteStaleServers(link *remoteLink, err error) {
+	if g.markStale("", serverStale(err)) {
+		g.onUI(func() { g.offerServerRestart("") })
+	}
+	if link == nil {
+		return
+	}
+	st, stopped := link.State().(*linkStopped)
+	if g.markStale(link.host, stopped && serverStale(st.Err)) {
+		g.onUI(func() { g.offerServerRestart(link.host) })
+	}
+}
+
+// offerServerRestart says that the server of host is from another lam
+// version, with a button that asks to restart it.
+func (g *guiApp) offerServerRestart(host string) {
+	g.sayAction(&toastAction{"Restart server", func() { g.overlay = &restartServerDialog{host: host} }},
+		"The lam server on %s is from another lam version", g.machineName(host))
+}
+
+// restarted brings the outcome of a server restart into the window, and
+// connects to the host again.
+func (g *guiApp) restarted(host, summary string, err error) {
+	g.markStale(host, false) // one still stale is offered again
+	if err != nil {
+		g.say("Restart the lam server on %s: %v", g.machineName(host), err)
+	} else {
+		g.say("%s: %s", g.machineName(host), summary)
+	}
+	if host != "" {
+		if l := g.link.Load(); l != nil && l.host == host {
+			l.Reconnect()
+		} else if err == nil {
+			g.connectTo(host)
+		}
+	}
+	g.refreshAsync()
 }
