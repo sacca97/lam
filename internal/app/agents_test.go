@@ -104,6 +104,7 @@ func TestValidAgentSession(t *testing.T) {
 		{claudeAgent, "", false},
 		{claudeAgent, "a b", false},
 		{claudeAgent, "a;rm -rf", false},
+		{claudeAgent, "--dangerously-skip-permissions", false},
 		{claudeAgent, "/home/x/s.jsonl", false},
 		{claudeAgent, strings.Repeat("a", 129), false},
 		{piAgent, "/home/x/s.jsonl", true},

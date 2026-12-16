@@ -43,14 +43,14 @@ func plainIDRune(r rune) bool {
 }
 
 // validAgentSession reports whether id can name a conversation of agent:
-// plain characters only, since it ends up on a command line.
+// plain characters only, and not a flag, since it ends up on a command line.
 func validAgentSession(agent agentKind, id string) bool {
 	if agent == piAgent || agent == ompAgent {
 		if filepath.IsAbs(id) && len(id) <= agentPathMax && strings.IndexFunc(id, unicode.IsControl) < 0 {
 			return true
 		}
 	}
-	return id != "" && len(id) <= agentIDMax && strings.IndexFunc(id, func(r rune) bool { return !plainIDRune(r) }) < 0
+	return id != "" && id[0] != '-' && len(id) <= agentIDMax && strings.IndexFunc(id, func(r rune) bool { return !plainIDRune(r) }) < 0
 }
 
 // agentReport is a request on the report socket.
