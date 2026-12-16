@@ -66,25 +66,48 @@ func runSubcommand(cmd string, args []string) (code int, ok bool) {
 		if len(args) != 0 {
 			return exitWith(2, "usage: lam remote (run by `lam ssh` on the remote host)"), true
 		}
-		return report(remoteCmd(os.Stdout), "remote: "), true
+		err := remoteCmd(os.Stdout)
+		if serverStale(err) {
+			return exitWith(staleServerExit, "remote: "+err.Error()), true
+		}
+		return report(err, "remote: "), true
 	default:
 		return 0, false
 	}
 	return 0, true
 }
 
-// serverCmd is `lam server [--takeover]`, the internal process that owns
-// every session (see server.go).
+// serverCmd is `lam server [--takeover | --restart | --upgrade]`. With no
+// flag, or --takeover, it is the internal process that owns every session
+// (see server.go); --restart and --upgrade act on the one running
+// (server_restart.go).
 func serverCmd(args []string) int {
-	takeover := len(args) == 1 && args[0] == "--takeover"
-	if len(args) > 1 || len(args) == 1 && !takeover {
-		return exitWith(2, "usage: lam server [--takeover]")
+	flag := ""
+	if len(args) == 1 {
+		flag = args[0]
 	}
-	err := runServer(takeover)
-	if errors.Is(err, errServerCurrent) {
-		err = nil
+	switch {
+	case len(args) > 1:
+	case flag == "--restart":
+		r, err := restartServer()
+		if err != nil {
+			return report(err, "lam server: ")
+		}
+		fmt.Println(restartSummary(r))
+		return 0
+	case flag == "--upgrade":
+		if note := upgradeServerNote(); note != "" {
+			fmt.Println(note)
+		}
+		return 0
+	case flag == "" || flag == "--takeover":
+		err := runServer(flag == "--takeover")
+		if errors.Is(err, errServerCurrent) {
+			err = nil
+		}
+		return report(err, "  Error: ")
 	}
-	return report(err, "  Error: ")
+	return exitWith(2, "usage: lam server [--restart | --upgrade]")
 }
 
 // sshWindowCmd is `lam ssh HOST`: a window on the host's sessions.
@@ -170,6 +193,8 @@ func printHelp() {
 	fmt.Println("  tail <session> [-f] Print session scrollback and screen as plain text")
 	fmt.Println("  send <session> <text>  Type text into a session and press Enter")
 	fmt.Println("  restore [--list]    Reopen sessions that ended with a reboot or crash, resuming their agents")
+	fmt.Println("  server --restart    Restart the lam server (one from another lam version) and bring its sessions back")
+	fmt.Println("  server --upgrade    Have this lam take the running server over, if it can; else say how to restart it")
 	fmt.Println("  gui                 Open the window and stay attached to this terminal")
 	fmt.Println("  ssh <host>          Open the window for sessions on an SSH host")
 	fmt.Println()

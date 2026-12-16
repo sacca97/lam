@@ -102,3 +102,4 @@ case ":$PATH:" in *":$prefix/bin:"*) ;; *) echo "  Add $prefix/bin to your PATH 
 if [ -f "$HOME/.config/systemd/user/lam-daemon.service" ] || [ -f "$HOME/Library/LaunchAgents/com.lam.daemon.plist" ]; then
     "$prefix/bin/lam" uninstall-service || true # the lam server does the old daemon's work
 fi
+"$prefix/bin/lam" server --upgrade || true # take the running server over, or say how to restart it

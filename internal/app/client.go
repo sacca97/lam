@@ -81,15 +81,30 @@ func (c *lamClient) askOnce(req request, payload []byte, timeout time.Duration) 
 
 // ask sends one request and returns the answer. This machine's server
 // hanging up without one is older than this lam and does not know the
-// request: it is taken over, and asked again.
+// request: it is taken over, and asked again. One that cannot be taken over
+// is a staleServerError.
 func (c *lamClient) ask(req request, payload []byte, timeout time.Duration) ([]byte, error) {
 	try := func() ([]byte, error) { return c.askOnce(req, payload, timeout) }
 	resp, err := whileBusy(try)
 	if c.local() && errors.Is(err, io.EOF) && req != reqHello {
-		upgradeServerIfOlder()
+		if stale := upgradeServerIfOlder(); stale != nil {
+			return nil, stale
+		}
 		resp, err = whileBusy(try)
 	}
 	return resp, err
+}
+
+// staleOr is err, or the staleServerError that explains why this machine's
+// server hung up.
+func (c *lamClient) staleOr(err error) error {
+	if !c.local() || !errors.Is(err, io.EOF) {
+		return err
+	}
+	if stale := upgradeServerIfOlder(); stale != nil {
+		return stale
+	}
+	return err
 }
 
 // whileBusy calls try again while the server is busy handing its sessions
@@ -279,7 +294,7 @@ func (c *lamClient) attachOnce(name string, cols, rows int, history bool) (net.C
 		if errors.Is(err, errNoSession) {
 			err = noSession(name)
 		}
-		return nil, err
+		return nil, c.staleOr(err)
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return conn, nil

@@ -21,9 +21,10 @@ import (
 	"time"
 )
 
-// remoteProtocolVersion is what the two ends must agree on: the server
-// protocol in native.go and the line `lam remote` prints.
-const remoteProtocolVersion = 5
+// protocolVersion is what a client and a server must agree on: the server
+// protocol in native.go, the line `lam remote` prints and serverHello's
+// Protocol.
+const protocolVersion = 5
 
 // remoteCmd is `lam remote`, which a connecting lam runs on the host with
 // ssh: it makes sure the server runs and says where its socket is.
@@ -34,7 +35,7 @@ func remoteCmd(w io.Writer) error {
 	if err := ensureServer(); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(w, "lam %d %s\n", remoteProtocolVersion, serverSocket())
+	_, err := fmt.Fprintf(w, "lam %d %s\n", protocolVersion, serverSocket())
 	return err
 }
 
@@ -45,7 +46,7 @@ func parseRemoteLine(out string) (string, error) {
 	if len(fields) != 3 || fields[0] != "lam" {
 		return "", &protocolMismatchError{remote: 0}
 	}
-	if v, _ := strconv.Atoi(fields[1]); v != remoteProtocolVersion {
+	if v, _ := strconv.Atoi(fields[1]); v != protocolVersion {
 		return "", &protocolMismatchError{remote: v}
 	}
 	return fields[2], nil
@@ -55,10 +56,10 @@ func parseRemoteLine(out string) (string, error) {
 type protocolMismatchError struct{ remote int }
 
 func (e *protocolMismatchError) Error() string {
-	if e.remote < remoteProtocolVersion {
-		return fmt.Sprintf("the remote lam (protocol %d) is older than this one (%d): update lam on the remote host with `lam update`", e.remote, remoteProtocolVersion)
+	if e.remote < protocolVersion {
+		return fmt.Sprintf("the remote lam (protocol %d) is older than this one (%d): update lam on the remote host with `lam update`", e.remote, protocolVersion)
 	}
-	return fmt.Sprintf("the remote lam (protocol %d) is newer than this one (%d): run `lam update` here", e.remote, remoteProtocolVersion)
+	return fmt.Sprintf("the remote lam (protocol %d) is newer than this one (%d): run `lam update` here", e.remote, protocolVersion)
 }
 
 // validateSSHHost rejects what ssh would read as an option or several words.
@@ -113,7 +114,11 @@ func runSSH(host string, args []string) (string, error) {
 	cmd.Stderr = tail
 	out, err := cmd.Output()
 	if err != nil {
-		return "", newSSHError(host, err.Error()+tail.suffix())
+		status := -1
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+			status = exit.ExitCode()
+		}
+		return "", newSSHError(host, status, err.Error()+tail.suffix())
 	}
 	return string(out), nil
 }
@@ -150,18 +155,23 @@ const (
 	sshTransient   sshFailure = iota // the network or the host: trying again may work
 	sshNeedsAnswer                   // ssh would have had to ask something: a password, a new host key
 	sshRefused                       // the host is not the one it was: trying again cannot help
+	sshStaleServer                   // the lam server there is from another version: it must be restarted
 )
 
-// sshError is a failed ssh command, judged once from what ssh printed.
+// sshError is a failed ssh command, judged once from its exit status and
+// what ssh printed. `lam remote` exits with staleServerExit when the server
+// on the host must be restarted.
 type sshError struct {
 	host string
 	kind sshFailure
 	msg  string
 }
 
-func newSSHError(host, msg string) *sshError {
+func newSSHError(host string, status int, msg string) *sshError {
 	kind := sshTransient
 	switch lower := strings.ToLower(msg); {
+	case status == staleServerExit:
+		kind = sshStaleServer
 	case strings.Contains(lower, "host identification has changed"):
 		kind = sshRefused
 	case containsAny(lower, "permission denied", "host key verification failed", "no more authentication methods",
@@ -184,6 +194,9 @@ func (e *sshError) Error() string {
 	switch e.kind {
 	case sshNeedsAnswer:
 		return fmt.Sprintf("ssh needs you to log in to %s: %s", e.host, e.msg)
+	case sshStaleServer:
+		return fmt.Sprintf("the lam server on %s is from another lam version and cannot hand its sessions over; "+
+			"restart it there with `lam server --restart`, which brings its sessions back", e.host)
 	case sshTransient, sshRefused:
 	}
 	return e.msg
@@ -203,6 +216,17 @@ func permanentLinkFailure(err error) bool {
 	return errors.As(err, &mismatch) || errors.As(err, &se) && se.kind != sshTransient
 }
 
+// restartRemoteServer runs `lam server --restart` on host, on lam's shared
+// connection, and returns what it said.
+func restartRemoteServer(host string) (string, error) {
+	managed, err := managedSSHArgs()
+	if err != nil {
+		return "", err
+	}
+	out, err := runSSH(host, sshArgs(managed, host, remoteToolCommand("server", "--restart")))
+	return strings.TrimSpace(out), err
+}
+
 // linkState is how the connection to a host is doing: linkUp, linkRetrying
 // or linkStopped.
 type linkState interface{ isLinkState() }
@@ -219,7 +243,7 @@ type linkRetrying struct {
 
 // linkStopped is a connection that failed in a way waiting cannot cure:
 // nothing is tried until someone asks (Reconnect).
-type linkStopped struct{ Err string }
+type linkStopped struct{ Err error }
 
 func (*linkUp) isLinkState()       {}
 func (*linkRetrying) isLinkState() {}
@@ -236,7 +260,7 @@ func linkNote(st linkState) string {
 		}
 		return fmt.Sprintf("Reconnecting (attempt %d) · %s", st.Attempt, st.Err)
 	case *linkStopped:
-		return "Disconnected · click to reconnect · " + st.Err
+		return "Disconnected · click to reconnect · " + st.Err.Error()
 	case *linkUp:
 	}
 	return ""
@@ -385,7 +409,8 @@ func (l *remoteLink) reconnect(first int, lost error) bool {
 		if permanentLinkFailure(lost) {
 			// Retrying cannot help and may lock the account: wait for the
 			// person instead.
-			l.setState(&linkStopped{Err: lost.Error()})
+			l.setState(&linkStopped{Err: lost})
+			l.changed() // the window offers what it can, a server restart say
 			if !l.pause(nil) {
 				return false
 			}

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	neturl "net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -323,7 +324,7 @@ func updateCmd(args []string) error {
 	if msg := afterUpdate(); msg != "" {
 		fmt.Println(msg)
 	}
-	fmt.Println("Sessions keep running, now under the new version; restart open lam windows to use it there too.")
+	fmt.Println("Restart open lam windows to use the new version there too.")
 	return nil
 }
 
@@ -353,13 +354,21 @@ func wantsRelease(r release, check, pinned bool) bool {
 	return true
 }
 
-// afterUpdate has the new lam take the session server over (nothing in the
-// sessions restarts) and takes away the daemon service of an older lam. It
-// returns what to tell the person, or "".
+// afterUpdate has the lam just installed take the session server over
+// (nothing in the sessions restarts), or say how to restart it, and takes
+// away the daemon service of an older lam. It returns what to tell the
+// person, or "".
 func afterUpdate() string {
-	upgradeServerIfOlder()
-	if removeOldDaemonService() {
-		return "Removed the old lam daemon service; the lam server does its work now."
+	var notes []string
+	if target, err := updateTarget(); err == nil {
+		// This process is the old lam: the new one judges the server.
+		out, _ := exec.Command(target, "server", "--upgrade").Output()
+		if note := strings.TrimSpace(string(out)); note != "" {
+			notes = append(notes, note)
+		}
 	}
-	return ""
+	if removeOldDaemonService() {
+		notes = append(notes, "Removed the old lam daemon service; the lam server does its work now.")
+	}
+	return strings.Join(notes, "\n")
 }

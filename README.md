@@ -168,6 +168,25 @@ download against its published SHA-256 and swaps the binary in place. `lam updat
 only reports. When `lam ssh` finds the two ends speaking different protocols, it says which one
 is older; update that one.
 
+Installing a new lam does not restart the lam server that runs your sessions. On Linux, when the
+old and the new lam hand sessions over the same way, the new lam takes the server over live:
+right after `make install`, `install.sh` or `lam update` (each runs `lam server --upgrade`), or
+else with the next lam command, window or `lam ssh`. Nothing in the sessions restarts. That
+cannot happen when the handover itself changed between the two versions, or on macOS. There a
+server from an older lam that still speaks the new one's protocol keeps serving until it exits;
+one that does not is reported ("the lam server running here … is from another lam version"),
+by the commands, by `lam ssh`, and in the window, which offers to restart it. To restart it
+yourself, on that machine:
+
+```sh
+lam server --restart
+```
+
+It reads the server's sessions, stops it, starts the new server and brings the sessions back from
+the restore list, as after a reboot: their programs start again, so screens and scrollback are
+lost, and agents resume their last conversation. `lam server --upgrade` never restarts anything:
+it hands the server over when it can, and otherwise says to run `lam server --restart`.
+
 The window shows its version in Settings and looks for a newer release once a day (it reads
 GitHub's public release list and sends nothing about you; turn it off in Settings, or with
 `LAM_UPDATE_CHECK=0`). A newer one appears as a button in the sidebar footer; clicking it and

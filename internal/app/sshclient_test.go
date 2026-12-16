@@ -123,7 +123,7 @@ func (s *testSSHServer) session(newCh ssh.NewChannel) {
 			continue
 		}
 		_ = r.Reply(true, nil)
-		fmt.Fprintf(ch, "lam %d %s\n", remoteProtocolVersion, s.socket.Load())
+		fmt.Fprintf(ch, "lam %d %s\n", protocolVersion, s.socket.Load())
 		_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 		ch.Close()
 	}

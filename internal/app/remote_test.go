@@ -169,7 +169,7 @@ func TestSSHFailureKinds(t *testing.T) {
 		"LAM is not installed on this SSH host.":                                   sshTransient,
 		"ssh: Could not resolve hostname box: Name or service not":                 sshTransient,
 	} {
-		err := newSSHError("box", msg)
+		err := newSSHError("box", 255, msg)
 		if err.kind != want {
 			t.Errorf("%q: kind %d, want %d", msg, err.kind, want)
 		}

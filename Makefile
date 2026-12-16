@@ -66,6 +66,8 @@ install: ## Install lam: lam.app and a lam command pointing into it on macOS; la
 	@if [ -f $(HOME)/.config/systemd/user/lam-daemon.service ] || [ -f $(HOME)/Library/LaunchAgents/com.lam.daemon.plist ]; then \
 		$(BINDIR)/$(BINARY) uninstall-service; \
 	fi
+	@# The lam just installed takes the running server over, or says how to restart it.
+	@"$(BINDIR)/$(BINARY)" server --upgrade || true
 	@case ":$$PATH:" in *":$(BINDIR):"*) ;; *) echo "warning: $(BINDIR) is not in PATH";; esac
 
 # macapp makes lam.app so Launchpad and Spotlight find the window. Its

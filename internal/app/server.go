@@ -40,10 +40,11 @@ func serverSocket() string { return filepath.Join(socketDir(), ".server.sock") }
 
 // serverHello says which lam a server is, so a newer one can take over.
 type serverHello struct {
-	PID     int    `json:"pid"`
-	Built   int64  `json:"built"` // modification time of its executable, unix nanoseconds
-	Version int    `json:"handoff"`
-	Home    string `json:"home,omitempty"` // the home folder of its machine, for clients on another
+	PID      int    `json:"pid"`
+	Built    int64  `json:"built"` // modification time of its executable, unix nanoseconds
+	Version  int    `json:"handoff"`
+	Protocol int    `json:"protocol"`       // protocolVersion; 0 from a lam from before it was said
+	Home     string `json:"home,omitempty"` // the home folder of its machine, for clients on another
 }
 
 // binaryBuilt is when the lam at path was built (installed), for telling an
@@ -308,7 +309,7 @@ func (s *lamServer) answer(req request, payload []byte) ([]byte, error) {
 	switch req {
 	case reqHello:
 		home, _ := os.UserHomeDir()
-		return json.Marshal(serverHello{PID: os.Getpid(), Built: s.built, Version: servedHandoffVersion(), Home: home})
+		return json.Marshal(serverHello{PID: os.Getpid(), Built: s.built, Version: servedHandoffVersion(), Protocol: protocolVersion, Home: home})
 	case reqCreate:
 		var r createRequest
 		if err := json.Unmarshal(payload, &r); err != nil {
@@ -767,7 +768,8 @@ func startServerProcess(args ...string) error {
 }
 
 // ensureServer makes sure a server runs, and that it is not older than this
-// lam: an older one is taken over first.
+// lam: an older one is taken over first. One this lam cannot talk to, and
+// cannot take over, is a staleServerError.
 func ensureServer() error {
 	hello, err := localClient.hello(300 * time.Millisecond)
 	if err != nil {
@@ -786,22 +788,40 @@ func ensureServer() error {
 			return fmt.Errorf("the lam server did not start: %w", err)
 		}
 	}
+	return upgradedServer(hello)
+}
+
+// upgradedServer takes the server that said hello over if it is older than
+// this lam, and reports a staleServerError if the one serving then speaks
+// another protocol.
+func upgradedServer(hello serverHello) error {
 	if serverOutdated(hello) {
 		if err := upgradeServer(hello); err != nil {
 			logEvent("server upgrade: %v", err) // the running server still works
+		} else if now, err := localClient.hello(time.Second); err == nil {
+			hello = now
 		}
+	}
+	if hello.Protocol != protocolVersion {
+		return &staleServerError{PID: hello.PID}
 	}
 	return nil
 }
 
-// serverOutdated reports whether hello is from a lam older than this one.
-func serverOutdated(hello serverHello) bool {
+// serverOlder reports whether hello is from a lam built before this one.
+func serverOlder(hello serverHello) bool {
 	self, err := selfBinary()
 	if err != nil {
 		return false
 	}
 	built := binaryBuilt(self)
-	return handoffSupported && hello.Version == handoffVersion && built != 0 && hello.Built != 0 && built > hello.Built
+	return built != 0 && hello.Built != 0 && built > hello.Built
+}
+
+// serverOutdated reports whether hello is from a lam older than this one
+// that can hand its sessions over to it.
+func serverOutdated(hello serverHello) bool {
+	return handoffSupported && hello.Version == handoffVersion && serverOlder(hello)
 }
 
 // upgradeServer has this lam take the running server over, and waits until
@@ -822,14 +842,13 @@ func upgradeServer(old serverHello) error {
 }
 
 // upgradeServerIfOlder takes a running server over if it is older than this
-// lam. It starts none.
-func upgradeServerIfOlder() {
-	hello, err := localClient.hello(300 * time.Millisecond)
-	if err == nil && serverOutdated(hello) {
-		if err := upgradeServer(hello); err != nil {
-			logEvent("server upgrade: %v", err)
-		}
+// lam. It starts none. It reports a staleServerError when the server running
+// then speaks another protocol.
+func upgradeServerIfOlder() error {
+	if hello, err := localClient.hello(300 * time.Millisecond); err == nil {
+		return upgradedServer(hello)
 	}
+	return nil
 }
 
 // serverCreate asks the server for a session, starting the server if none
@@ -840,13 +859,16 @@ func serverCreate(name, cwd, command string) error {
 	req, _ := json.Marshal(createRequest{Name: name, CWD: cwd, Command: command, Env: os.Environ()})
 	var lastErr error
 	for range 50 {
-		if err := ensureServer(); err != nil {
+		err := ensureServer()
+		if err != nil && !serverStale(err) {
 			return fmt.Errorf("%w: %w", errNoServer, err)
 		}
-		_, err := localClient.ask(reqCreate, req, time.Second)
+		if err == nil {
+			_, err = localClient.ask(reqCreate, req, time.Second)
+		}
 		var refusal serverRefusal
-		if err == nil || errors.As(err, &refusal) {
-			return err
+		if err == nil || errors.As(err, &refusal) || serverStale(err) {
+			return err // a stale server runs: it must be restarted
 		}
 		// Gone between the hello and the request, or on its way out: ask again.
 		lastErr = err
