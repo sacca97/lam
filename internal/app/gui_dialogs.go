@@ -57,9 +57,6 @@ func isEnter(ev key.Event) bool            { return ev.Name == key.NameReturn ||
 func (g *guiApp) openSettings()            { g.overlay = &settingsDialog{} }
 func (g *guiApp) openHelp()                { g.overlay = &helpDialog{} }
 func (g *guiApp) openStop(s sessionInfo)   { g.overlay = &stopDialog{target: s} }
-func (g *guiApp) openRestore(entries []manifestEntry, on *lamClient) {
-	g.overlay = &restoreDialog{entries: entries, on: on}
-}
 
 func (g *guiApp) closeDialog() {
 	g.overlay = nil
@@ -483,38 +480,13 @@ func (*quitAllDialog) confirm(g *guiApp) {
 	}()
 }
 
-// restoreDialog offers the sessions of a machine that ended with a reboot
-// or a crash.
-type restoreDialog struct {
-	dialogFrame
-	entries []manifestEntry
-	on      *lamClient // the machine they are on
-}
-
-func (d *restoreDialog) layout(g *guiApp, gtx layout.Context) {
-	g.layoutCard(gtx, &d.dialogFrame, card{
-		title: "Restore sessions", ok: "Restore", alt: "Discard", cancel: "Later", body: restoreDialogBody(d.entries),
-		onOK: func() { d.confirm(g) }, onAlt: func() { d.discard(g) },
-	})
-}
-
-func (d *restoreDialog) key(g *guiApp, _ layout.Context, ev key.Event) {
-	if isEnter(ev) {
-		d.confirm(g)
-	}
-}
-
-func (d *restoreDialog) names() []string {
-	names := make([]string, len(d.entries))
-	for i, e := range d.entries {
+// restoreAll reopens the sessions of a machine that ended with a reboot or
+// a crash, resuming their agents, as soon as the window sees them.
+func (g *guiApp) restoreAll(entries []manifestEntry, c *lamClient) {
+	names := make([]string, len(entries))
+	for i, e := range entries {
 		names[i] = e.Name
 	}
-	return names
-}
-
-func (d *restoreDialog) confirm(g *guiApp) {
-	names, c := d.names(), d.on
-	g.closeDialog()
 	g.say("Restoring %d session(s)…", len(names))
 	go func() { // each agent is started again: this takes a while
 		restored, failures, err := c.Restore(names)
@@ -531,13 +503,6 @@ func (d *restoreDialog) confirm(g *guiApp) {
 		g.refreshSessions()
 		g.onUI(func() {})
 	}()
-}
-
-func (d *restoreDialog) discard(g *guiApp) {
-	g.closeDialog()
-	if err := d.on.DiscardRestorable(d.names()); err != nil {
-		g.say("Discard restorable sessions: %v", err)
-	}
 }
 
 type helpDialog struct{ dialogFrame }

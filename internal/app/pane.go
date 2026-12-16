@@ -224,19 +224,6 @@ func (e *embedded) close() {
 	e.terminalMu.Unlock()
 }
 
-func restoreDialogBody(entries []manifestEntry) []string {
-	body := []string{fmt.Sprintf("%d previous session(s) ended without being stopped:", len(entries))}
-	const shown = 6
-	for i, e := range entries {
-		if i == shown {
-			body = append(body, fmt.Sprintf("  … and %d more", len(entries)-shown))
-			break
-		}
-		body = append(body, "  "+e.Name)
-	}
-	return append(body, "Reopen them and resume their agents?")
-}
-
 func quitAllBody(sessions []sessionInfo, remote bool) []string {
 	where := ""
 	if remote {

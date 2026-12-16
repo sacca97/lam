@@ -254,7 +254,7 @@ func newGUIApp() *guiApp {
 	g.selected = sessionRef{Name: lastSelectedSession()}
 	g.applySessions(listSessionsWithError())
 	if entries, err := localClient.Restorable(); err == nil && len(entries) > 0 {
-		g.openRestore(entries, localClient)
+		g.restoreAll(entries, localClient)
 	}
 	return g
 }

@@ -282,8 +282,8 @@ func (d *connectDialog) connected(g *guiApp, host string, link *remoteLink, err 
 			return
 		}
 		g.onUI(func() {
-			if g.overlay == nil && g.link.Load() == link {
-				g.openRestore(entries, link.lamClient)
+			if g.link.Load() == link {
+				g.restoreAll(entries, link.lamClient)
 			}
 		})
 	}()
