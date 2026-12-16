@@ -457,8 +457,8 @@ func TestHostReportsTitleAndNotification(t *testing.T) {
 				s = x
 			}
 		}
-		if s.Notice != "" && s.Unread {
-			break
+		if s.Title != "" && s.Notice != "" && s.Unread {
+			break // the title is read on the watch's next look, the notice at once
 		}
 	}
 	if s.Title != "Fixing the login bug" || s.Notice != "Turn complete" || !s.Unread || s.NoticeAt.IsZero() {
