@@ -142,7 +142,11 @@ func (c *lamClient) hello(timeout time.Duration) (serverHello, error) {
 // List returns the live sessions, as the server knows them, in the order
 // they are shown.
 func (c *lamClient) List() ([]sessionInfo, error) {
-	resp, err := c.ask(reqList, nil, time.Second)
+	timeout := time.Second
+	if !c.local() {
+		timeout = 5 * time.Second // each request crosses ssh
+	}
+	resp, err := c.ask(reqList, nil, timeout)
 	if c.local() && noServer(err) {
 		return nil, nil
 	}

@@ -58,7 +58,7 @@ func listSessionsOn(l *remoteLink) sessionListing {
 		return sessionListing{local: local, err: err}
 	}
 	res := <-done
-	return sessionListing{local: local, remote: res.list, remoteOK: res.err == nil}
+	return sessionListing{local: local, remote: res.list, remoteErr: res.err, remoteAsked: true}
 }
 
 // stopAll stops sessions, each on its machine, and describes each failure.
@@ -341,7 +341,7 @@ func (g *guiApp) switchLink(l *remoteLink) {
 	g.gen.Add(1) // a refresh of the old host in flight must not land
 	g.link.Store(l)
 	g.finishes.reset()
-	g.lastRemote = nil
+	g.lastRemote, g.remoteListErr = nil, ""
 	g.mu.Lock()
 	g.sessions = slices.DeleteFunc(slices.Clone(g.sessions), func(s sessionInfo) bool { return s.Host != "" })
 	g.mu.Unlock()
@@ -450,4 +450,25 @@ func (g *guiApp) restarted(host, summary string, err error) {
 		}
 	}
 	g.refreshAsync()
+}
+
+// noteRemoteListing says once why the connected host's sessions cannot be
+// listed, while its link is up; the host row's tooltip keeps saying it.
+func (g *guiApp) noteRemoteListing(listing sessionListing) {
+	if !listing.remoteAsked {
+		return
+	}
+	msg := ""
+	if listing.remoteErr != nil {
+		msg = listing.remoteErr.Error()
+	}
+	if msg == g.remoteListErr {
+		return
+	}
+	g.remoteListErr = msg
+	if l := g.link.Load(); l != nil && msg != "" {
+		if _, up := l.State().(*linkUp); up {
+			g.onUI(func() { g.say("Cannot list the sessions on %s: %s", l.host, msg) })
+		}
+	}
 }

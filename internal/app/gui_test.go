@@ -139,11 +139,11 @@ func TestGUIRefreshDiscardsOlderResponses(t *testing.T) {
 		finishes: newFinishWatcher(), mute: true,
 	}
 	live := []sessionInfo{{Name: "current", Host: "remote"}}
-	if !g.commitSessionRefresh(2, 0, sessionListing{remote: live, remoteOK: true}) {
+	if !g.commitSessionRefresh(2, 0, sessionListing{remote: live, remoteAsked: true}) {
 		t.Fatal("new response did not update the list")
 	}
 	old := []sessionInfo{{Name: "stopped", Host: "remote"}}
-	if g.commitSessionRefresh(1, 0, sessionListing{remote: old, remoteOK: true}) {
+	if g.commitSessionRefresh(1, 0, sessionListing{remote: old, remoteAsked: true}) {
 		t.Fatal("old response changed the list")
 	}
 	g.commitSessionRefresh(3, 0, sessionListing{})
@@ -1660,5 +1660,59 @@ func TestGUIOffersToRestartAStaleServer(t *testing.T) {
 	case <-l.wake: // the link tries again at once
 	default:
 		t.Error("the link was not told to reconnect")
+	}
+}
+
+// A connected host's sessions are listed under it in the sidebar, and when
+// the host cannot list them the window says why instead of showing none.
+func TestGUIListsTheHostsSessions(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	sock := otherServer(t)
+	host := newRemoteLink("box", sock, func() {})
+	if err := host.Create("work", t.TempDir(), "sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, host.lamClient, "work")
+	g := newTestApp(t, testPane(t, 100, 30))
+	done := make(chan struct{})
+	defer close(done)
+	g.watch = newSessionWatchUntil(done)
+	go g.pollSessions(done)
+	l := newRemoteLink("box", sock, g.watch.signal)
+	defer l.Close()
+	go l.supervise()
+	g.switchLink(l)
+	waitFor(t, "the host's session in the sidebar", 5*time.Second, func() bool {
+		g.runUITasks()
+		return slices.ContainsFunc(g.sidebarRows(), func(r guiRow) bool {
+			s, ok := r.(*sessionRow)
+			return ok && s.s.ref() == sessionRef{Host: "box", Name: "work"}
+		})
+	})
+
+	// A host whose server hangs up on every request.
+	dead := filepath.Join(shortTempDir(t), "dead.sock")
+	ln, err := net.Listen("unix", dead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	g.switchLink(newRemoteLink("mute", dead, func() {}))
+	g.refreshSessions()
+	g.runUITasks()
+	if !slices.ContainsFunc(g.toasts, func(t toast) bool { return strings.Contains(t.text, "Cannot list the sessions on mute") }) {
+		t.Fatalf("toasts = %+v", g.toasts)
+	}
+	if tip := machineTip(&machineRow{host: "mute", kind: machineConnected}, &linkUp{}, g.remoteListErr); !strings.Contains(tip, "Cannot list its sessions") {
+		t.Fatalf("tip = %q", tip)
 	}
 }

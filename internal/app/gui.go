@@ -81,6 +81,9 @@ type guiApp struct {
 	refreshSeq  uint64
 	appliedSeq  uint64
 	lastRemote  []sessionInfo // the connected host's last successful listing
+	// remoteListErr is why the connected host's sessions could not be
+	// listed the last time, while its link is up: they would only be missing.
+	remoteListErr string
 
 	// Shared with the list refresher and notification callbacks.
 	mu            sync.Mutex
@@ -325,7 +328,8 @@ func (g *guiApp) refreshSessions() (changed bool) {
 
 type sessionListing struct {
 	local, remote []sessionInfo
-	remoteOK      bool
+	remoteAsked   bool  // the connected host was asked too
+	remoteErr     error // why it did not answer
 	err           error
 }
 
@@ -338,10 +342,11 @@ func (g *guiApp) commitSessionRefresh(seq uint64, gen int64, listing sessionList
 	g.appliedSeq = seq
 	list, err := listing.local, listing.err
 	if err == nil {
-		if listing.remoteOK {
+		if listing.remoteAsked && listing.remoteErr == nil {
 			g.lastRemote = listing.remote
 		}
 		list = append(list, g.lastRemote...)
+		g.noteRemoteListing(listing)
 	}
 	changed = g.applySessions(list, err)
 	g.noteStaleServers(g.link.Load(), err)

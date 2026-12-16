@@ -575,8 +575,16 @@ func (g *guiApp) layoutMachineRow(gtx layout.Context, r *machineRow, pad int) la
 		}
 	}
 	right = br.Min.X - gtx.Dp(6)
-	if tip := machineTip(r, link); tip != "" && c.Hovered() && !g.clickable(plus).Hovered() {
-		g.tooltip(gtx, image.Rect(0, 0, w, h), tip)
+	if c.Hovered() && !g.clickable(plus).Hovered() {
+		listErr := ""
+		if r.kind == machineConnected {
+			g.refreshMu.Lock()
+			listErr = g.remoteListErr
+			g.refreshMu.Unlock()
+		}
+		if tip := machineTip(r, link, listErr); tip != "" {
+			g.tooltip(gtx, image.Rect(0, 0, w, h), tip)
+		}
 	}
 	if r.kind != machineLocal {
 		g.machineMenu(gtx, (*rightClick)(c), r.host, connected, image.Pt(w, h))
@@ -629,12 +637,14 @@ func (g *guiApp) linkDot(gtx layout.Context, at f32.Point, link linkState, conne
 }
 
 // machineTip is what a machine row says when hovered: nothing for this one.
-func machineTip(r *machineRow, link linkState) string {
+func machineTip(r *machineRow, link linkState, listErr string) string {
 	switch {
 	case r.kind == machineLocal:
 		return ""
 	case linkNote(link) != "":
 		return linkNote(link)
+	case listErr != "":
+		return "Cannot list its sessions: " + listErr
 	case r.kind != machineSaved:
 		return "Connected · disconnect or forget from the right-click menu"
 	}
