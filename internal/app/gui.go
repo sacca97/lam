@@ -43,7 +43,7 @@ import (
 // program understands (Ctrl+D, Ctrl+Q, Ctrl+arrows) reaches the program.
 
 const (
-	defaultGUIFontSize = 14
+	defaultGUIFontSize = 13
 	minGUIFontSize     = 8
 	maxGUIFontSize     = 32
 	defaultSidebarDp   = 268

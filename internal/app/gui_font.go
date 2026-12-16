@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"embed"
 	"image"
 	"image/draw"
 	"math"
@@ -11,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,10 +19,6 @@ import (
 	"time"
 
 	"golang.org/x/image/font"
-	"golang.org/x/image/font/gofont/gomono"
-	"golang.org/x/image/font/gofont/gomonobold"
-	"golang.org/x/image/font/gofont/gomonobolditalic"
-	"golang.org/x/image/font/gofont/gomonoitalic"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
@@ -40,28 +36,22 @@ const (
 	styleBoldItalic
 )
 
-// Terminal families tried when neither the desktop nor fontconfig names one
-// that is installed, best first.
-var monoFamilies = []string{
-	"JetBrains Mono", "Adwaita Mono", "Cascadia Mono", "Cascadia Code", "Fira Code",
-	"Source Code Pro", "Hack", "Iosevka", "DejaVu Sans Mono", "Noto Sans Mono", "Ubuntu Mono",
-}
+// The terminal's font is JetBrains Mono, the same on every machine (the
+// SIL Open Font License is in fonts/). LAM_GUI_FONT names another.
+//
+//go:embed fonts/JetBrainsMono-*.ttf fonts/LICENSE-JetBrainsMono.txt
+var bundledFonts embed.FS
 
-// desktopFont is the font the desktop is set to use for monospace text (mono)
-// or for the interface: GNOME's and KDE's settings, as their own terminals
-// and applications read them.
-func desktopFont(mono bool) string {
+// desktopFont is the font the desktop is set to use for the interface:
+// GNOME's and KDE's settings, as their own applications read them.
+func desktopFont() string {
 	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
 		return ""
 	}
-	key, want := "font-name", "font="
-	if mono {
-		key, want = "monospace-font-name", "fixed="
-	}
-	if f := gnomeFont(key); f != "" {
+	if f := gnomeFont("font-name"); f != "" {
 		return f
 	}
-	return kdeFont(want)
+	return kdeFont("font=")
 }
 
 // gnomeFont is a GNOME font setting without its size: 'Noto Sans Mono 10'
@@ -95,31 +85,6 @@ func kdeFont(want string) string {
 		}
 	}
 	return ""
-}
-
-// macMonoFiles finds the Mac's terminal fonts: SF Mono, which comes with
-// Terminal.app (or installed from Apple), else Menlo, which every macOS has.
-func macMonoFiles() ([4]*fontFile, bool) {
-	var files [4]*fontFile
-	home, _ := os.UserHomeDir()
-	for _, at := range [][2]string{
-		{"/System/Applications/Utilities/Terminal.app/Contents/Resources/Fonts", "SFMono-"},
-		{"/Applications/Utilities/Terminal.app/Contents/Resources/Fonts", "SFMono-"},
-		{"/Library/Fonts", "SF-Mono-"},
-		{filepath.Join(home, "Library", "Fonts"), "SF-Mono-"},
-	} {
-		for s, n := range [4]string{"Regular", "Bold", "RegularItalic", "BoldItalic"} {
-			files[s] = loadFontFile(filepath.Join(at[0], at[1]+n+".otf"), 0)
-		}
-		if files[styleRegular] != nil {
-			return files, true
-		}
-	}
-	// Menlo.ttc holds regular, bold, italic and bold italic, in that order.
-	for s := range files {
-		files[s] = loadFontFile("/System/Library/Fonts/Menlo.ttc", s)
-	}
-	return files, files[styleRegular] != nil
 }
 
 // macFallbackFonts cover what the terminal fonts lack: CJK and symbols.
@@ -176,13 +141,27 @@ func parseFontFile(path string, index int) *fontFile {
 	return &fontFile{f: f, path: path, index: index}
 }
 
-func builtinFont(data []byte) *fontFile {
+// bundledFont is one of the fonts built into lam.
+func bundledFont(name string) *fontFile {
+	data, err := bundledFonts.ReadFile("fonts/" + name)
+	if err != nil {
+		return nil
+	}
 	f, err := opentype.Parse(data)
 	if err != nil {
 		return nil
 	}
-	return &fontFile{f: f, path: "builtin"}
+	return &fontFile{f: f, path: "lam:" + name}
 }
+
+// jetBrainsMono is the bundled terminal font in each style, parsed once.
+var jetBrainsMono = sync.OnceValue(func() [4]*fontFile {
+	var files [4]*fontFile
+	for s, n := range [4]string{"Regular", "Bold", "Italic", "BoldItalic"} {
+		files[s] = bundledFont("JetBrainsMono-" + n + ".ttf")
+	}
+	return files
+})
 
 // fontToolTimeout bounds the helpers the window asks for fonts and settings: a
 // hung dconf or fontconfig must not stall the window or pile up processes.
@@ -231,34 +210,16 @@ func fcFind(family, generic string) (path string, index int) {
 // monoFiles finds the regular, bold, italic and bold italic files of the
 // terminal font. A missing style is nil and is synthesized from regular.
 func monoFiles() [4]*fontFile {
-	env := strings.TrimSpace(os.Getenv("LAM_GUI_FONT"))
-	// LAM_GUI_FONT may also be the path of a font file.
-	if env != "" {
+	// LAM_GUI_FONT is the path of a font file or the name of an installed family.
+	if env := strings.TrimSpace(os.Getenv("LAM_GUI_FONT")); env != "" {
 		if f := loadFontFile(env, 0); f != nil {
 			return [4]*fontFile{styleRegular: f}
 		}
-	}
-	if runtime.GOOS == "darwin" {
-		if f, ok := macMonoFiles(); ok {
-			return f
-		}
-	}
-	// LAM_GUI_FONT first, then the desktop's monospace font, then
-	// fontconfig's monospace, then a list of good terminal fonts.
-	families := slices.DeleteFunc([]string{env, desktopFont(true), "monospace"}, func(f string) bool { return f == "" })
-	for _, family := range append(families, monoFamilies...) {
-		if files, ok := fcMonoFiles(family); ok {
+		if files, ok := fcMonoFiles(env); ok {
 			return files
 		}
 	}
-	if runtime.GOOS == "android" {
-		for _, p := range []string{"/system/fonts/RobotoMono-Regular.ttf", "/system/fonts/DroidSansMono.ttf", "/system/fonts/CutiveMono.ttf"} {
-			if f := loadFontFile(p, 0); f != nil {
-				return [4]*fontFile{styleRegular: f}
-			}
-		}
-	}
-	return [4]*fontFile{builtinFont(gomono.TTF), builtinFont(gomonobold.TTF), builtinFont(gomonoitalic.TTF), builtinFont(gomonobolditalic.TTF)}
+	return jetBrainsMono()
 }
 
 // fcMonoFiles is a monospace family's files in each style, if it is installed.
@@ -291,7 +252,7 @@ func uiFontFiles() [][]byte {
 		}
 	}
 	families := []string{"sans-serif"}
-	if f := desktopFont(false); f != "" {
+	if f := desktopFont(); f != "" {
 		families = append([]string{f}, families...)
 	}
 	for _, family := range families {
@@ -472,7 +433,7 @@ func newTermFont(px float64, fallback *fallbackFonts) *termFont {
 			f, bold, italic = files[styleRegular], s&styleBold != 0, s&styleItalic != 0
 		}
 		if t.faces[s] = openFace(f, px, bold, italic); t.faces[s] == nil {
-			t.faces[s] = openFace(builtinFont(gomono.TTF), px, bold, italic)
+			t.faces[s] = openFace(jetBrainsMono()[styleRegular], px, bold, italic)
 		}
 	}
 	t.thin = max(1, int(math.Round(px/14)))
