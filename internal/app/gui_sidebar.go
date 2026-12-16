@@ -438,7 +438,7 @@ func (g *guiApp) openRowMenu(s sessionInfo) {
 	}
 	items = append(items,
 		menuItem{"Rename…", icPencil, false, func() { g.openRename(s) }},
-		menuItem{"New session here…", icFolderPlus, false, func() { g.openNewSessionIn(s.CWD, s.Host) }},
+		menuItem{"New session here", icFolderPlus, false, func() { g.newSessionOn(s.Host, s.CWD) }},
 		menuItem{"Stop…", icStop, true, func() { g.openStop(s) }})
 	g.openMenu(&menu{items: items, w: 250, row: ref})
 }
@@ -569,7 +569,7 @@ func (g *guiApp) layoutMachineRow(gtx layout.Context, r *machineRow, pad int) la
 	plus := clickID{name: "machine-new", ref: sessionRef{Host: r.host}}
 	if g.iconButton(gtx, plus, br, tip, false, iconSmall(icPlus)) {
 		if connected {
-			g.openNewSessionIn("", r.host)
+			g.newSessionOn(r.host, "")
 		} else {
 			g.connectTo(r.host)
 		}

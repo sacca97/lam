@@ -595,7 +595,7 @@ func TestGUIShortcutsOpenDialogs(t *testing.T) {
 	for _, c := range []struct {
 		name key.Name
 		want string
-	}{{"N", "*app.newSessionDialog"}, {"R", "*app.renameDialog"}, {"W", "*app.stopDialog"}, {"Q", "*app.quitAllDialog"}, {",", "*app.settingsDialog"}} {
+	}{{"R", "*app.renameDialog"}, {"W", "*app.stopDialog"}, {"Q", "*app.quitAllDialog"}, {",", "*app.settingsDialog"}} {
 		d.router.Queue(key.Event{Name: c.name, Modifiers: key.ModCtrl | key.ModShift, State: key.Press})
 		d.frame()
 		if got := fmt.Sprintf("%T", g.overlay); got != c.want {
@@ -722,7 +722,7 @@ func TestGUIButtonsRespondToClicks(t *testing.T) {
 	for _, c := range []struct {
 		id   string
 		want string
-	}{{"new", "*app.newSessionDialog"}, {"rename", "*app.renameDialog"}, {"stop", "*app.stopDialog"}} {
+	}{{"rename", "*app.renameDialog"}, {"stop", "*app.stopDialog"}} {
 		p, ok := find(c.id)
 		if !ok {
 			t.Fatalf("button %q not found", c.id)
@@ -1415,26 +1415,47 @@ func TestForgetHost(t *testing.T) {
 }
 
 func TestGUINewSessionFollowsTheSelectedMachine(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	home := t.TempDir()
+	t.Setenv("HOME", home) // the server started for this test takes it as its home
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
 	g.link.Store(newRemoteLink("build-box", "/nonexistent.sock", func() {}))
 	g.mu.Lock()
 	g.sessions = append(g.sessions, sessionInfo{Name: "claude", Host: "build-box", CWD: "/srv/api", Command: "claude"})
 	g.mu.Unlock()
-	g.selectSession(sessionRef{Host: "build-box", Name: "claude"})
-	if g.tabHost() != "build-box" {
-		t.Fatalf("tab host = %q", g.tabHost())
-	}
-	g.selectSession(g.sessions[0].ref()) // a session of this machine
+
+	// With a session of this machine in front, the shell starts here, in its
+	// home folder, at once: there is nothing to answer first.
+	g.selectSession(g.sessions[0].ref())
 	g.openNewSession()
-	if d, ok := g.overlay.(*newSessionDialog); !ok || d.host != "" {
-		t.Fatalf("the dialog is %#v, want one for this machine", g.overlay)
+	if g.overlay != nil {
+		t.Fatalf("New session opened %T", g.overlay)
 	}
-	g.closeDialog()
+	var made sessionInfo
+	waitFor(t, "the new session", 5*time.Second, func() bool {
+		g.runUITasks()
+		list, _ := localClient.List()
+		if len(list) == 0 {
+			return false
+		}
+		made = list[0]
+		return g.selected == made.ref()
+	})
+	defer killAndWait(t, localClient, made.Name)
+	if made.CWD != home {
+		t.Errorf("the new session is in %q, want the home folder %q", made.CWD, home)
+	}
+
+	// With the host's tab in front, it is the host that is asked.
 	g.selectSession(sessionRef{Host: "build-box", Name: "claude"})
 	g.openNewSession()
-	if d := g.overlay.(*newSessionDialog); d.host != "build-box" {
-		t.Fatalf("the dialog is for host %q, want build-box", d.host)
+	waitFor(t, "the host's answer", 5*time.Second, func() bool {
+		g.runUITasks()
+		return len(g.toasts) > 0
+	})
+	if list, _ := localClient.List(); len(list) != 1 {
+		t.Errorf("a session for build-box started here: %+v", list)
 	}
 }
 

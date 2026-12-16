@@ -7,18 +7,14 @@ import (
 	"strings"
 )
 
-// sessionDirectorySource is a machine's folders, for picking where a session
-// starts: this one's (localDirectorySource) or a host's (remoteLink).
+// sessionDirectorySource is where a machine's home folder is known, to show
+// paths under it as ~: this one's (localDirectorySource) or a host's
+// (remoteLink).
 type sessionDirectorySource interface {
-	WorkingDirectory() (string, error)
 	HomeDirectory() (string, error)
-	ResolveSessionDir(input, base string) (string, error)
-	CompleteSessionDir(input, base string) ([]string, error)
 }
 
 type localDirectorySource struct{}
-
-func (localDirectorySource) WorkingDirectory() (string, error) { return startDirectory() }
 
 // startDirectory is where new shells and sessions start by default: the
 // current directory, but the home folder when that is the root (a window
@@ -34,13 +30,6 @@ func startDirectory() (string, error) {
 	return cwd, err
 }
 func (localDirectorySource) HomeDirectory() (string, error) { return os.UserHomeDir() }
-func (localDirectorySource) ResolveSessionDir(input, base string) (string, error) {
-	return resolveSessionDir(input, base)
-}
-
-func (localDirectorySource) CompleteSessionDir(input, base string) ([]string, error) {
-	return completeSessionDirs(input, base)
-}
 
 func completeSessionDirs(input, base string) ([]string, error) {
 	if input == "~" {
@@ -97,34 +86,6 @@ func completionParent(dirPart, base string) (string, error) {
 	return resolveSessionDir(parentInput, base)
 }
 
-func directoryCompletionLabels(input string, matches []string) []string {
-	parentPrefix := ""
-	if separatorAt := strings.LastIndex(input, string(filepath.Separator)); separatorAt >= 0 {
-		parentPrefix = input[:separatorAt+1]
-	}
-	options := make([]string, 0, len(matches))
-	for _, match := range matches {
-		options = append(options, strings.TrimPrefix(match, parentPrefix))
-	}
-	return options
-}
-
-func commonDirectoryPrefix(matches []string) string {
-	if len(matches) == 0 {
-		return ""
-	}
-	prefix := []rune(matches[0])
-	for _, match := range matches[1:] {
-		runes := []rune(match)
-		i := 0
-		for i < len(prefix) && i < len(runes) && prefix[i] == runes[i] {
-			i++
-		}
-		prefix = prefix[:i]
-	}
-	return string(prefix)
-}
-
 func nextUTF8(input []byte, at int) int {
 	for at < len(input) && input[at]&0xc0 == 0x80 {
 		at++
@@ -160,19 +121,6 @@ func shortenHomePath(path string, source sessionDirectorySource) string {
 		return path
 	}
 	return shortenHomeWithDir(path, home)
-}
-
-func normalizedSessionDir(start string, source sessionDirectorySource) string {
-	if dir, err := source.ResolveSessionDir(start, ""); err == nil {
-		return dir
-	}
-	if cwd, err := source.WorkingDirectory(); err == nil {
-		return cwd
-	}
-	if home, err := source.HomeDirectory(); err == nil {
-		return home
-	}
-	return string(filepath.Separator)
 }
 
 // resolveSessionDir expands ~/ and resolves relative paths from the selected

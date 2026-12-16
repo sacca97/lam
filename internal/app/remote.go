@@ -442,8 +442,6 @@ func (l *remoteLink) Close() { l.once.Do(func() { close(l.stop) }) }
 
 // The host's folders, for the folder picker: the server's own folder is "/",
 // so a new session there starts at home.
-func (l *remoteLink) WorkingDirectory() (string, error) { return l.HomeDirectory() }
-
 func (l *remoteLink) HomeDirectory() (string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -451,12 +449,4 @@ func (l *remoteLink) HomeDirectory() (string, error) {
 		return "", fmt.Errorf("the home folder of %s is not known", l.host)
 	}
 	return l.home, nil
-}
-
-func (l *remoteLink) ResolveSessionDir(input, base string) (string, error) {
-	return l.ResolveDir(input, base)
-}
-
-func (l *remoteLink) CompleteSessionDir(input, base string) ([]string, error) {
-	return l.CompleteDir(input, base)
 }

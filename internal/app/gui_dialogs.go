@@ -5,6 +5,7 @@ package app
 import (
 	"fmt"
 	"image"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -238,160 +239,23 @@ func (g *guiApp) cardButtons(gtx layout.Context, c card, at image.Point) (act fu
 	return act
 }
 
-// newSessionDialog asks for the folder a shell starts in, on one machine.
-type newSessionDialog struct {
-	dialogFrame
-	field             textField
-	host              string                 // the machine; "" for this one
-	src               sessionDirectorySource // where its folders are browsed
-	defaultDir        string
-	defaultDirDisplay string
-	completions       []string
-	lastCompletion    string
-	showCompletions   bool
-	err               string
-	busy              bool // the folder is resolved or the session created in the background
-}
+// openNewSession starts a shell on the machine whose tab is in front, not the
+// machine of the session that happens to be selected: with a host's session
+// selected and this machine's tab open, the session belongs here.
+func (g *guiApp) openNewSession() { g.newSessionOn(g.tabHost(), "") }
 
-// openNewSession starts the dialog for the machine whose tab is in front, not
-// the machine of the session that happens to be selected: with a host's
-// session selected and this machine's tab open, the session belongs here.
-func (g *guiApp) openNewSession() { g.openNewSessionIn("", g.tabHost()) }
-
-// openNewSessionIn starts the new session dialog with start as the directory
-// (its home folder when empty), for a session on host ("" for this machine).
-func (g *guiApp) openNewSessionIn(start, host string) {
-	src := g.sourceFor(host)
-	d := &newSessionDialog{host: host, src: src}
-	g.overlay = d
-	if start != "" {
-		d.defaultDir = normalizedSessionDir(start, src)
-		d.defaultDirDisplay = shortenHomePath(d.defaultDir, src)
-		return
-	}
-	go func() {
-		dir := ""
-		if home, err := src.HomeDirectory(); err == nil && home != "" {
-			dir = home
-		} else if wd, err := src.WorkingDirectory(); err == nil {
-			dir = wd
-		}
-		dir = normalizedSessionDir(dir, src)
-		display := shortenHomePath(dir, src)
-		g.onUI(func() {
-			if g.overlay == d && d.defaultDir == "" {
-				d.defaultDir, d.defaultDirDisplay = dir, display
-			}
-		})
-	}()
-}
-
-func (d *newSessionDialog) layout(g *guiApp, gtx layout.Context) {
-	lineH := gtx.Dp(26)
-	shown := 0
-	if d.showCompletions {
-		shown = min(len(d.completions), 8)
-	}
-	note := d.err
-	if d.busy {
-		note = "Working…"
-	}
-	g.layoutCard(gtx, &d.dialogFrame, card{
-		title: "New session", ok: "Start", cancel: "Cancel", scrolls: true, note: note, quiet: d.busy,
-		contentH: gtx.Dp(74) + shown*lineH,
-		onOK:     func() { d.start(g) },
-		content: func(at image.Point, w int, _ image.Rectangle) {
-			x, y := at.X, at.Y
-			g.drawTextMid(gtx, image.Pt(x, y+gtx.Dp(10)), g.th.UISize, font.Normal, g.th.TextDim, "A shell in this folder", w/2)
-			tw := g.drawTextRightMid(gtx, image.Pt(x+w, y+gtx.Dp(10)), g.th.TinySize, g.th.TextFaint, "completes")
-			g.keyChips(gtx, x+w-tw-gtx.Dp(6), y+gtx.Dp(10), "Tab", true)
-			y += gtx.Dp(26)
-			g.drawField(gtx, image.Rect(x, y, x+w, y+gtx.Dp(36)), &d.field, d.defaultDirDisplay, false)
-			y += gtx.Dp(48)
-			for _, label := range directoryCompletionLabels(d.field.String(), d.completions)[:shown] {
-				g.drawText(gtx, image.Pt(x+gtx.Dp(10), y), g.th.SmallSize, font.Normal, g.th.TextFaint, label, w)
-				y += lineH
-			}
-		},
-	})
-}
-
-func (d *newSessionDialog) key(g *guiApp, _ layout.Context, ev key.Event) {
-	switch {
-	case isEnter(ev):
-		d.start(g)
-	case ev.Name == key.NameTab:
-		d.complete(g)
-	case d.field.key(ev):
-		d.resetCompletion()
-	}
-}
-
-func (d *newSessionDialog) text(_ *guiApp, s string) {
-	d.field.insert(s)
-	d.resetCompletion()
-}
-
-func (d *newSessionDialog) resetCompletion() {
-	d.err, d.completions, d.lastCompletion, d.showCompletions = "", nil, "", false
-}
-
-// complete completes the directory like a shell: the unique match, or the
-// common prefix, or a list of the choices on a second Tab.
-func (d *newSessionDialog) complete(g *guiApp) {
-	input := d.field.String()
-	if d.lastCompletion == input && len(d.completions) > 1 {
-		d.showCompletions = true
-		return
-	}
-	src, defaultDir := d.src, d.defaultDir
-	go func() {
-		matches, err := src.CompleteSessionDir(input, defaultDir)
-		g.onUI(func() {
-			if g.overlay != d || d.field.String() != input {
-				return
-			}
-			d.showCompletions = false
-			switch {
-			case err != nil:
-				d.err, d.completions = err.Error(), nil
-			case len(matches) == 0:
-				d.err, d.completions = "No matching directories", nil
-			case len(matches) == 1:
-				d.err, d.completions, d.lastCompletion = "", matches, ""
-				d.field.set(matches[0])
-			default:
-				d.err, d.completions = "", matches
-				if prefix := commonCompletion(input, matches); prefix != input {
-					d.field.set(prefix)
-					d.lastCompletion = prefix
-					return
-				}
-				d.lastCompletion, d.showCompletions = input, true
-			}
-		})
-	}()
-}
-
-// start starts a shell in the folder typed in the form.
-func (d *newSessionDialog) start(g *guiApp) {
-	if d.busy {
-		return
-	}
-	input := strings.TrimSpace(d.field.String())
-	if input == "" {
-		input = d.defaultDir
-	}
-	host, src, defaultDir := d.host, d.src, d.defaultDir
-	d.err, d.busy = "", true
+// newSessionOn starts a shell on host ("" for this machine) in dir, or in
+// that machine's home folder when dir is "", and selects it.
+func (g *guiApp) newSessionOn(host, dir string) {
 	// The machine may be far away: ask it off the UI goroutine.
 	go func() {
-		dir, err := src.ResolveSessionDir(input, defaultDir)
-		name := ""
-		var c *lamClient
-		if err == nil {
-			c, err = g.clientFor(host)
+		if dir == "" && host == "" {
+			// A host's server starts it in its own home; here an empty folder
+			// would be wherever lam was started from.
+			dir, _ = os.UserHomeDir()
 		}
+		name := ""
+		c, err := g.clientFor(host)
 		if err == nil {
 			name, err = newShellSession(c, g.sessionsOn(host), dir)
 		}
@@ -399,15 +263,10 @@ func (d *newSessionDialog) start(g *guiApp) {
 			g.refreshSessions() // so the new row exists when it is selected
 		}
 		g.onUI(func() {
-			if g.overlay != d {
-				return // closed meanwhile
-			}
-			d.busy = false
 			if err != nil {
-				d.err = err.Error()
+				g.say("New session: %v", err)
 				return
 			}
-			g.closeDialog()
 			g.filter = ""
 			g.selectSession(sessionRef{Host: host, Name: name})
 		})

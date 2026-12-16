@@ -1,9 +1,5 @@
 package app
 
-import (
-	"strings"
-)
-
 // maxFieldBytes bounds a one-line field (directory, name, filter). Each insert
 // copies the field, so a huge paste would otherwise freeze the interface.
 const maxFieldBytes = 4096
@@ -47,12 +43,4 @@ func deleteWizardWord(input []byte, cursor int) (text []byte, caret int) {
 		cursor = len(popUTF8(input[:cursor]))
 	}
 	return append(input[:cursor], input[end:]...), cursor
-}
-
-func commonCompletion(input string, matches []string) string {
-	common := commonDirectoryPrefix(matches)
-	if strings.HasPrefix(common, input) && len(common) > len(input) {
-		return common
-	}
-	return input
 }

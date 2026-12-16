@@ -98,7 +98,7 @@ consumes all remaining arguments, so put `--name` before it.
 When there are no sessions, LAM opens a shell in its starting directory. In SSH mode, the shell
 and sessions run on the remote host; install `lam` there with `make install` or put it on `PATH`.
 SSH mode prefers `~/.local/bin/lam`, then checks `PATH`. Remote mode supports sessions, attach,
-rename, stop, new sessions in a folder picked on the host, and restore.
+rename, stop, new sessions (in the host's home folder), and restore.
 
 Over `lam ssh`, lam runs `lam remote` on the host, which starts the host's lam server if it is not
 running and prints where its socket is. lam's shared ssh connection then forwards that socket to
@@ -121,7 +121,7 @@ they do not, the window says which one is older, and `lam update` (or `make inst
 - Sessions survive closing LAM. If their hosts were ended by a reboot, crash or logout, LAM offers to restore them on the next start, reopening each agent in its directory and resuming its last conversation (`claude --continue`, `codex resume --last`, `pi`/`omp`/`opencode`/`agy --continue`). This also works over `lam ssh`: the remote host keeps the list and restores on its own side. `lam restore` does the same locally from the command line and `lam restore --list` shows what it would do. Sessions you stop yourself or whose command exits are not offered.
 - The keyboard shortcuts are listed in the command palette (*Keyboard shortcuts*, or F1).
 
-A new session is a shell: the form asks only for its folder.
+A new session is a shell in the home folder of its machine (this computer or the host), started at once with nothing to answer. *New session here* in a session's menu starts one in that session's folder instead.
 
 ## Sessions
 

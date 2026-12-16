@@ -237,14 +237,14 @@ func TestRemoteLinkSpeaksToTheHostsServer(t *testing.T) {
 		t.Fatalf("kill of no session: %v", err)
 	}
 
-	// The folder picker, on the host.
+	// The folder requests the Android app makes, on the host.
 	if err := os.Mkdir(filepath.Join(dir, "project"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := l.ResolveSessionDir("project", dir); err != nil || got != filepath.Join(dir, "project") {
+	if got, err := l.ResolveDir("project", dir); err != nil || got != filepath.Join(dir, "project") {
 		t.Fatalf("resolve = %q, %v", got, err)
 	}
-	if got, err := l.CompleteSessionDir("pro", dir); err != nil || len(got) != 1 || got[0] != "project/" {
+	if got, err := l.CompleteDir("pro", dir); err != nil || len(got) != 1 || got[0] != "project/" {
 		t.Fatalf("complete = %q, %v", got, err)
 	}
 	if _, err := l.Launchers(); err != nil {
