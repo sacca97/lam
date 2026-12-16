@@ -312,12 +312,12 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int) layout.Dimensi
 	case *machineRow:
 		return g.layoutMachineRow(gtx, r, pad)
 	case *sessionRow:
-		return g.layoutSessionRow(gtx, *r.s, pad)
+		return g.layoutSessionRow(gtx, *r.s, r.split, pad)
 	}
 	return layout.Dimensions{}
 }
 
-func (g *guiApp) layoutSessionRow(gtx layout.Context, s sessionInfo, pad int) layout.Dimensions {
+func (g *guiApp) layoutSessionRow(gtx layout.Context, s sessionInfo, split splitMark, pad int) layout.Dimensions {
 	w := gtx.Constraints.Max.X
 	h := gtx.Dp(sidebarRowH)
 	click := g.clickable(clickID{name: "row", ref: s.ref()})
@@ -341,6 +341,10 @@ func (g *guiApp) layoutSessionRow(gtx layout.Context, s sessionInfo, pad int) la
 	})
 	cy := h / 2
 	x := pad/2 + gtx.Dp(10)
+	if split != splitNone {
+		g.splitConnector(gtx, x+gtx.Dp(2), h, split)
+		x += gtx.Dp(12)
+	}
 	iconSize := gtx.Dp(18)
 	tile := image.Rect(x, cy-iconSize/2, x+iconSize, cy-iconSize/2+iconSize)
 	if !sidebarAgent(s).draw(gtx, tile) {
@@ -455,6 +459,22 @@ func (g *guiApp) sessionColor(s sessionInfo) color.NRGBA {
 
 // rowPhase is the state a session's dot shows: one just read stays done
 // until another is selected, so the list does not move under the pointer.
+// splitConnector joins the rows of one split's sessions, as a tree does:
+// a line down the left at x, with a tick toward each row.
+func (g *guiApp) splitConnector(gtx layout.Context, x, h int, mark splitMark) {
+	lw, cy := max(1, gtx.Dp(1.25)), h/2
+	top, bottom := 0, h
+	switch mark {
+	case splitFirst:
+		top = cy
+	case splitLast:
+		bottom = cy + lw
+	case splitMiddle, splitNone:
+	}
+	paint.FillShape(gtx.Ops, g.th.TextFaint, clip.Rect(image.Rect(x, top, x+lw, bottom)).Op())
+	paint.FillShape(gtx.Ops, g.th.TextFaint, clip.Rect(image.Rect(x, cy, x+gtx.Dp(6), cy+lw)).Op())
+}
+
 func (g *guiApp) rowPhase(s sessionInfo) sessionPhase {
 	g.mu.Lock()
 	defer g.mu.Unlock()

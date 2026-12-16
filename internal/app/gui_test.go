@@ -1778,3 +1778,38 @@ func TestGUISplitComesBackWithItsSessions(t *testing.T) {
 		return len(g.layouts) == 0
 	})
 }
+
+// The sessions of a split are listed together, in its order, joined by a
+// line, in either grouping; under states, with the most pressing of theirs.
+func TestGUISidebarListsASplitTogether(t *testing.T) {
+	g := newTestApp(t, testPane(t, 100, 30))
+	g.layouts.place(localRef("shell-lam"), localRef("claude-api"), splitRight)
+	g.layouts.place(localRef("claude-api"), localRef("opencode-notes"), splitDown)
+	want := []string{"shell-lam:1", "claude-api:2", "opencode-notes:3"}
+	for _, byState := range []bool{false, true} {
+		g.settings.GUIGroup = map[bool]string{true: "state"}[byState]
+		var got []string
+		var phaseOver sessionPhase = -1
+		for _, r := range g.sidebarRows() {
+			switch r := r.(type) {
+			case *stateRow:
+				if len(got) < len(want) {
+					phaseOver = r.phase
+				}
+			case *sessionRow:
+				if r.split != splitNone {
+					got = append(got, fmt.Sprintf("%s:%d", r.s.Name, r.split))
+				} else if len(got) > 0 && len(got) < len(want) {
+					t.Fatalf("by state %v: %s splits the run %v", byState, r.s.Name, got)
+				}
+			case *machineRow, *spacesRow:
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("by state %v: split rows %v, want %v", byState, got, want)
+		}
+		if byState && phaseOver != stateWorking {
+			t.Fatalf("the split is under %v, want working (claude-api's)", phaseOver)
+		}
+	}
+}

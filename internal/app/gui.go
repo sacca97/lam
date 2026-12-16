@@ -1355,7 +1355,21 @@ type (
 		phase sessionPhase
 		first bool // first under its machine: no air above it
 	}
-	sessionRow struct{ s *sessionInfo }
+	sessionRow struct {
+		s     *sessionInfo
+		split splitMark // its place among the sessions of one split, listed together
+	}
+)
+
+// splitMark is where a session sits in the run of sessions of one split:
+// the sidebar joins them with a line.
+type splitMark uint8
+
+const (
+	splitNone splitMark = iota
+	splitFirst
+	splitMiddle
+	splitLast
 )
 
 func (*spacesRow) isGuiRow()  {}
@@ -1428,10 +1442,8 @@ func (g *guiApp) sidebarRows() []guiRow {
 		case g.groupByState():
 			rows = g.appendStateRows(rows, list, m.host)
 		default:
-			for i := range list {
-				if list[i].Host == m.host {
-					rows = append(rows, b.session(&list[i]))
-				}
+			for _, u := range g.sidebarUnits(list, m.host) {
+				rows = b.appendUnit(rows, list, u)
 			}
 		}
 	}
@@ -1447,7 +1459,64 @@ type rowBuffers struct {
 	machines []machineRow
 	states   []stateRow
 	sessions []sessionRow
-	buckets  [len(sessionPhaseNames)][]int
+	units    []sidebarUnit
+	members  []int  // the sessions of the units, as indexes in the list
+	placed   []bool // per session in the list: in a unit already
+	buckets  [len(sessionPhaseNames)][]sidebarUnit
+}
+
+// sidebarUnit is what the sidebar lists as one: a session, or the sessions
+// of one split, in its order: members[start:start+n] of the row buffers.
+type sidebarUnit struct{ start, n int }
+
+// sidebarUnits groups the sessions of host in list into units, in list
+// order: a split's sessions where its first one is.
+func (g *guiApp) sidebarUnits(list []sessionInfo, host string) []sidebarUnit {
+	b := &g.rowBuf
+	b.units = b.units[:0]
+	if cap(b.placed) < len(list) {
+		b.placed = make([]bool, len(list), len(list)*2)
+	}
+	b.placed = b.placed[:len(list)]
+	clear(b.placed)
+	for i := range list {
+		if list[i].Host != host || b.placed[i] {
+			continue
+		}
+		u := sidebarUnit{start: len(b.members)}
+		if l := g.layouts.of(list[i].ref()); l != nil {
+			for _, name := range paneNames(l) {
+				j := slices.IndexFunc(list, func(s sessionInfo) bool { return s.ref() == name })
+				if j >= 0 && !b.placed[j] {
+					b.placed[j] = true
+					b.members = append(b.members, j)
+				}
+			}
+		} else {
+			b.placed[i] = true
+			b.members = append(b.members, i)
+		}
+		u.n = len(b.members) - u.start
+		b.units = append(b.units, u)
+	}
+	return b.units
+}
+
+// appendUnit appends the rows of a unit, marking those of a split.
+func (b *rowBuffers) appendUnit(rows []guiRow, list []sessionInfo, u sidebarUnit) []guiRow {
+	for k, idx := range b.members[u.start : u.start+u.n] {
+		mark := splitMiddle
+		switch {
+		case u.n == 1:
+			mark = splitNone
+		case k == 0:
+			mark = splitFirst
+		case k == u.n-1:
+			mark = splitLast
+		}
+		rows = append(rows, b.session(&list[idx], mark))
+	}
+	return rows
 }
 
 // reset empties the buffers, sized so no append moves the rows handed out.
@@ -1462,7 +1531,7 @@ func (b *rowBuffers) reset(machines, sessions int) {
 	if cap(b.sessions) < sessions {
 		b.sessions = make([]sessionRow, 0, grow(sessions))
 	}
-	b.rows, b.machines, b.states, b.sessions = b.rows[:0], b.machines[:0], b.states[:0], b.sessions[:0]
+	b.rows, b.machines, b.states, b.sessions, b.members = b.rows[:0], b.machines[:0], b.states[:0], b.sessions[:0], b.members[:0]
 }
 
 func (b *rowBuffers) machine(m machineRow) *machineRow {
@@ -1475,29 +1544,41 @@ func (b *rowBuffers) state(r stateRow) *stateRow {
 	return &b.states[len(b.states)-1]
 }
 
-func (b *rowBuffers) session(s *sessionInfo) *sessionRow {
-	b.sessions = append(b.sessions, sessionRow{s})
+func (b *rowBuffers) session(s *sessionInfo, mark splitMark) *sessionRow {
+	b.sessions = append(b.sessions, sessionRow{s, mark})
 	return &b.sessions[len(b.sessions)-1]
 }
 
 // appendStateRows appends the sessions for host under their state, the most
-// pressing first, and the ones that changed last first within each.
+// pressing first, and the ones that changed last first within each. The
+// sessions of a split stay together, under the most pressing of their states.
 func (g *guiApp) appendStateRows(rows []guiRow, list []sessionInfo, host string) []guiRow {
 	b := &g.rowBuf
 	buckets := &b.buckets
 	for i := range buckets {
 		buckets[i] = buckets[i][:0]
 	}
+	units := g.sidebarUnits(list, host)
 	g.mu.Lock()
 	hold := g.holdName
-	for i := range list {
-		if list[i].Host == host {
-			st := list[i].shownPhase(hold)
-			buckets[st] = append(buckets[st], i)
+	last := func(u sidebarUnit) time.Time {
+		var t time.Time
+		for _, idx := range b.members[u.start : u.start+u.n] {
+			if since := g.statusSince[list[idx].ref()]; since.After(t) {
+				t = since
+			}
 		}
+		return t
+	}
+	for _, u := range units {
+		st := sessionPhase(len(buckets) - 1)
+		for _, idx := range b.members[u.start : u.start+u.n] {
+			st = min(st, list[idx].shownPhase(hold))
+		}
+		buckets[st] = append(buckets[st], u)
 	}
 	for _, bucket := range buckets {
-		slices.SortStableFunc(bucket, func(x, y int) int { return g.statusSince[list[y].ref()].Compare(g.statusSince[list[x].ref()]) })
+		slices.SortStableFunc(bucket, func(x, y sidebarUnit) int { return last(y).Compare(last(x)) })
 	}
 	g.mu.Unlock()
 	first := true
@@ -1507,8 +1588,8 @@ func (g *guiApp) appendStateRows(rows []guiRow, list []sessionInfo, host string)
 		}
 		rows = append(rows, b.state(stateRow{sessionPhase(i), first}))
 		first = false
-		for _, idx := range bucket {
-			rows = append(rows, b.session(&list[idx]))
+		for _, u := range bucket {
+			rows = b.appendUnit(rows, list, u)
 		}
 	}
 	return rows
