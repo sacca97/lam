@@ -169,6 +169,7 @@ type hostSession struct {
 	metaMu        sync.Mutex  // guards meta and state
 	meta          sessionMeta // meta.Name is the session's name; meta.PID, the command's process group, never changes
 	state         hostState
+	agentSeq      uint64      // the seq of the newest report of its agent's conversation, with metaMu
 	stateCond     sync.Cond   // signaled on every change of state, with metaMu
 	unread        atomic.Bool // it finished something nobody has looked at yet
 	ptmx          *os.File
@@ -242,11 +243,14 @@ func (h *hostSession) setReason(reason string) {
 // hostEnv is the environment for the session command: base, the environment
 // of the lam that asked for the session (this process's when nil). TMUX is
 // dropped because it would point at a server that is not the session's.
-func hostEnv(base []string) []string {
+// The HERDR_ variables let the agents' herdr integrations report their
+// conversation to the pane called pane (report.go).
+func hostEnv(base []string, pane string) []string {
 	if base == nil {
 		base = os.Environ()
 	}
-	env := envFilter(base, "TMUX", "TMUX_PANE", "TERM", "COLORTERM", "PI_CLIPBOARD_OSC52")
+	env := envFilter(base, "TMUX", "TMUX_PANE", "TERM", "COLORTERM", "PI_CLIPBOARD_OSC52", "HERDR_ENV", "HERDR_SOCKET_PATH", "HERDR_PANE_ID")
+	env = append(env, "HERDR_ENV=1", "HERDR_SOCKET_PATH="+reportSocket(), "HERDR_PANE_ID="+pane)
 	// Pi sends a copy to the terminal (OSC 52) only when it sees an SSH
 	// session or this variable, which it documents for multiplexers. The
 	// window or terminal that shows the session may be on another machine, and
@@ -306,7 +310,8 @@ func (h *hostSession) stopBySignal(sig os.Signal) {
 func startHostSession(name, cwd, command string, env []string) (*hostSession, error) {
 	cmd := exec.Command("sh", "-c", paneCommand(command))
 	cmd.Dir = cwd
-	cmd.Env = hostEnv(env)
+	pane := rand.Text()
+	cmd.Env = hostEnv(env, pane)
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: hostDefaultRows, Cols: hostDefaultCols})
 	if err == nil {
 		ptmx, err = pollablePTY(ptmx)
@@ -322,7 +327,7 @@ func startHostSession(name, cwd, command string, env []string) (*hostSession, er
 	if cwd == "" {
 		cwd, _ = startDirectory()
 	}
-	meta := sessionMeta{Name: name, PID: cmd.Process.Pid, CWD: cwd, Command: command, Created: time.Now()}
+	meta := sessionMeta{Name: name, PID: cmd.Process.Pid, CWD: cwd, Command: command, Created: time.Now(), Pane: pane}
 	h := newHostSessionState(meta, ptmx, hostDefaultCols, hostDefaultRows)
 	if err := h.openTerminal(""); err != nil {
 		_ = cmd.Process.Kill()

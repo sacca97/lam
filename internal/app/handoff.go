@@ -7,9 +7,9 @@ package app
 // what was typed; it writes all pending input to the pty and stops reading
 // it, so what the program prints meanwhile waits in the pty. Then it sends
 // each session's pty, process and screen with its scrollback, with the
-// listening socket, and exits once the new server says it has them. If
-// anything fails before that, every session simply goes on in the old
-// server: nothing it had was given away.
+// listening sockets (the server's and report.go's), and exits once the new
+// server says it has them. If anything fails before that, every session
+// simply goes on in the old server: nothing it had was given away.
 
 import (
 	"encoding/json"
@@ -27,6 +27,7 @@ type handoffState struct {
 	Version  int              `json:"version"`
 	Error    string           `json:"error,omitempty"`
 	ServerFD int              `json:"serverFd"`
+	ReportFD int              `json:"reportFd,omitempty"` // the report socket's; 0 when the server had none
 	FDs      int              `json:"fds"`
 	Sessions []handoffSession `json:"sessions"`
 }
@@ -44,6 +45,7 @@ type handoffSession struct {
 	Reading      *paneReading `json:"reading,omitempty"`
 	LastBell     int64        `json:"lastBell,omitempty"`
 	LastOutputAt int64        `json:"lastOutputAt,omitempty"`
+	AgentSeq     uint64       `json:"agentSeq,omitempty"`
 }
 
 // handoffWait bounds each wait of a handoff on a session: for its clients to
@@ -94,6 +96,10 @@ func (s *lamServer) handOff(conn *net.UnixConn) {
 	s.phase = serverHanded
 	s.mu.Unlock()
 	_ = s.ln.SetDeadline(time.Now())
+	if s.reports != nil {
+		s.reports.SetUnlinkOnClose(false) // the socket file is the new server's now
+		_ = s.reports.SetDeadline(time.Now())
+	}
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if !s.anyEnding() {
 			break
@@ -134,6 +140,13 @@ func (s *lamServer) sendSessions(conn *net.UnixConn, list []*hostSession, fds *[
 		return err
 	}
 	*fds = append(*fds, fd)
+	if s.reports != nil {
+		if fd, err = dupFD(s.reports); err != nil {
+			return err
+		}
+		st.ReportFD = len(*fds)
+		*fds = append(*fds, fd)
+	}
 	for _, h := range list {
 		hs, err := h.handOver(fds)
 		if err != nil {
@@ -193,8 +206,12 @@ func (h *hostSession) handOver(fds *[]int) (handoffSession, error) {
 	if err != nil {
 		return handoffSession{}, err
 	}
+	h.metaMu.Lock()
+	meta, seq := h.meta, h.agentSeq
+	h.metaMu.Unlock()
 	hs := handoffSession{
-		Meta:         h.metaSnapshot(),
+		Meta:         meta,
+		AgentSeq:     seq,
 		PTY:          len(*fds),
 		Unread:       h.unread.Load(),
 		RawTitle:     h.rawTitle.Load(),
@@ -306,7 +323,7 @@ func (s *lamServer) receive(conn *net.UnixConn) error {
 		}
 	}()
 	var adopted []*hostSession
-	var ln *net.UnixListener
+	var ln, reports *net.UnixListener
 	for i := 0; err == nil && i < len(st.Sessions); i++ {
 		var h *hostSession
 		if h, err = adopt(st.Sessions[i], fds); err != nil {
@@ -316,7 +333,7 @@ func (s *lamServer) receive(conn *net.UnixConn) error {
 		}
 	}
 	if err == nil {
-		ln, err = fdListener(fds, st.ServerFD)
+		ln, reports, err = handedListeners(st, fds)
 	}
 	var refusal []byte
 	if err != nil {
@@ -332,11 +349,16 @@ func (s *lamServer) receive(conn *net.UnixConn) error {
 		}
 		if ln != nil {
 			ln.Close()
+			closeIf(reports)
 		}
 		return err
 	}
 	ln.SetUnlinkOnClose(true)
 	s.ln = ln
+	if reports != nil {
+		reports.SetUnlinkOnClose(true)
+		s.reports = reports
+	}
 	s.mu.Lock()
 	for _, h := range adopted {
 		watchExit(h.meta.PID, func() {
@@ -347,6 +369,25 @@ func (s *lamServer) receive(conn *net.UnixConn) error {
 	}
 	s.mu.Unlock()
 	return nil
+}
+
+// handedListeners are the server socket and the report socket, if the old
+// server had one, from what it sent.
+func handedListeners(st handoffState, fds []int) (ln, reports *net.UnixListener, err error) {
+	if ln, err = fdListener(fds, st.ServerFD); err != nil || st.ReportFD == 0 {
+		return ln, nil, err
+	}
+	if reports, err = fdListener(fds, st.ReportFD); err != nil {
+		ln.Close()
+		return nil, nil, err
+	}
+	return ln, reports, nil
+}
+
+func closeIf(l *net.UnixListener) {
+	if l != nil {
+		l.Close()
+	}
 }
 
 // readHandoffState reads what the old server sends: the state, then the
@@ -383,6 +424,7 @@ func adopt(hs handoffSession, fds []int) (*hostSession, error) {
 	storeIf(&h.progress, hs.Progress)
 	storeIf(&h.notice, hs.Notice)
 	storeIf(&h.reading, hs.Reading)
+	h.agentSeq = hs.AgentSeq
 	h.lastBell.Store(hs.LastBell)
 	h.lastOutputAt.Store(hs.LastOutputAt)
 	if err := h.openTerminal(hs.Screen); err != nil {

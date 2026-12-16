@@ -22,6 +22,23 @@ static long long lamCPU(int pid) {
 	mach_timebase_info(&tb);
 	return (long long)((ti.pti_total_user + ti.pti_total_system) * tb.numer / tb.denom);
 }
+
+// lamFDs writes up to n of pid's open descriptors to out and returns how
+// many it wrote; -1 when they are unknown.
+static int lamFDs(int pid, struct proc_fdinfo *out, int n) {
+	int size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, out, n * (int)sizeof *out);
+	return size <= 0 ? -1 : size / (int)sizeof *out;
+}
+
+// lamFDPath writes the path of pid's file descriptor fd to out; -1 when it
+// is not a file.
+static int lamFDPath(int pid, struct proc_fdinfo *fd, char *out, int n) {
+	struct vnode_fdinfowithpath vi;
+	if (fd->proc_fdtype != PROX_FDTYPE_VNODE) return -1;
+	if (proc_pidfdinfo(pid, fd->proc_fd, PROC_PIDFDVNODEPATHINFO, &vi, sizeof vi) != sizeof vi) return -1;
+	strlcpy(out, vi.pvip.vip_path, n);
+	return 0;
+}
 */
 import "C"
 
@@ -92,6 +109,23 @@ func processWorkingDirectory(pid int) string {
 		return ""
 	}
 	return existingDir(C.GoString((*C.char)(unsafe.Pointer(&buf[0]))))
+}
+
+// processOpenFiles are the paths of the files pid has open.
+func processOpenFiles(pid int) []string {
+	if pid <= 0 {
+		return nil
+	}
+	var fds [1024]C.struct_proc_fdinfo
+	n := int(C.lamFDs(C.int(pid), &fds[0], C.int(len(fds))))
+	var out []string
+	var buf [C.MAXPATHLEN]C.char
+	for i := range max(n, 0) {
+		if C.lamFDPath(C.int(pid), &fds[i], &buf[0], C.int(len(buf))) == 0 {
+			out = append(out, C.GoString(&buf[0]))
+		}
+	}
+	return out
 }
 
 type processSnapshot struct {

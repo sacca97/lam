@@ -17,11 +17,14 @@ import (
 // host is ended by a signal.
 
 type manifestEntry struct {
-	Name    string    `json:"name"`
-	CWD     string    `json:"cwd"`
-	Command string    `json:"command"`
-	Agent   string    `json:"agent,omitempty"` // the agent last seen in the pane's foreground, as its command line
-	Created time.Time `json:"created"`
+	Name    string `json:"name"`
+	CWD     string `json:"cwd"`
+	Command string `json:"command"`
+	Agent   string `json:"agent,omitempty"` // the agent last seen in the pane's foreground, as its command line
+	// AgentSession is that agent's own conversation, as its integration
+	// reported it (report.go) or, for agy, as its open files show.
+	AgentSession *agentSession `json:"agentSession,omitempty"`
+	Created      time.Time     `json:"created"`
 }
 
 func manifestPath() string { return filepath.Join(stateDir(), "sessions.json") }
@@ -83,8 +86,20 @@ func manifestRecord(entry manifestEntry) {
 }
 
 // manifestSetAgent notes the agent running in a session's pane ("" for none).
+// The conversation noted for another agent, or for none, is forgotten.
 func manifestSetAgent(name, agent string) {
-	manifestEdit(name, func(e *manifestEntry) { e.Agent = agent })
+	manifestEdit(name, func(e *manifestEntry) {
+		e.Agent = agent
+		if e.AgentSession != nil && e.AgentSession.Agent != agentByName(commandName(agent)) {
+			e.AgentSession = nil
+		}
+	})
+}
+
+// manifestSetAgentSession notes the conversation of the agent in a
+// session's pane.
+func manifestSetAgentSession(name string, s agentSession) {
+	manifestEdit(name, func(e *manifestEntry) { e.AgentSession = &s })
 }
 
 // manifestEdit applies edit to the entry of the session called name.
@@ -100,12 +115,17 @@ func manifestEdit(name string, edit func(*manifestEntry)) {
 }
 
 // restoreCommand is what a restored session runs: the agent last seen in
-// its pane, or the command it was started with, resumed.
+// its pane, or the command it was started with, resumed: in its own
+// conversation when that is known, else in its last one in the folder.
 func (e manifestEntry) restoreCommand() string {
-	if e.Agent != "" {
-		return resumeCommand(e.Agent)
+	command := e.Agent
+	if command == "" {
+		command = e.Command
 	}
-	return resumeCommand(e.Command)
+	if resumed, ok := resumeSessionCommand(command, e.AgentSession); ok {
+		return resumed
+	}
+	return resumeCommand(command)
 }
 
 func manifestForget(names ...string) {

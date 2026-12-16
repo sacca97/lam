@@ -279,6 +279,10 @@ type sessionMeta struct {
 	Command string    `json:"command"`
 	Created time.Time `json:"created"`
 	Named   bool      `json:"named,omitempty"` // renamed by someone: shown by this name
+	// Pane is the ID its agents' herdr integrations report it by
+	// (HERDR_PANE_ID): made up when it starts, it outlives a rename and a
+	// handoff. "" for a session started before lam gave one.
+	Pane string `json:"pane,omitempty"`
 }
 
 // validSessionName rejects names that cannot be part of a file name.

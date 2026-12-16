@@ -73,6 +73,7 @@ type lamServer struct {
 	answering int       // requests changing sessions being answered, which a handoff waits for
 	answered  sync.Cond // signaled, with mu, when answering drops to zero
 	ln        *net.UnixListener
+	reports   *net.UnixListener // the report socket (report.go); nil when it could not be had
 	built     int64
 	sessions  map[*hostSession]struct{}
 	starting  map[string]struct{} // names of sessions being created, which keep the server from exiting
@@ -164,6 +165,7 @@ func runServer(takeover bool) error {
 	s.mu.Lock()
 	s.checkIdleLocked()
 	s.mu.Unlock()
+	s.startReports()
 	go s.acceptLoop()
 	go s.watchSocket()
 	<-s.done
@@ -725,6 +727,9 @@ func (s *lamServer) exitLocked() {
 	default:
 	}
 	_ = s.ln.Close() // removes the socket file
+	if s.reports != nil {
+		_ = s.reports.Close()
+	}
 	logEvent("server %d exited", os.Getpid())
 	close(s.done)
 }

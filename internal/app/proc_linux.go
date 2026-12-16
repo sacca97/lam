@@ -132,3 +132,19 @@ func procChildren(pid int) []int {
 	}
 	return out
 }
+
+// processOpenFiles are the paths of the files pid has open.
+func processOpenFiles(pid int) []string {
+	dir := "/proc/" + strconv.Itoa(pid) + "/fd"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if target, err := os.Readlink(filepath.Join(dir, e.Name())); err == nil && filepath.IsAbs(target) {
+			out = append(out, target)
+		}
+	}
+	return out
+}

@@ -2,6 +2,8 @@ package app
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -23,6 +25,9 @@ const (
 	// trusted while its process group stays the same: reading every process's
 	// command line on each look cost most of an idle server's time.
 	foregroundReuse = 2 * time.Second
+	// agyLookEvery is how often the files of the same agy are read for its
+	// conversation, which it can switch.
+	agyLookEvery = 10 * time.Second
 )
 
 // paneReading is what the last look made of the pane.
@@ -61,6 +66,9 @@ type paneWatch struct {
 	screen      screenWatch
 	cpu         cpuSampler
 	recordedCmd string // the agent command line in the restore list
+	agyPID      int    // the agy whose files were read last, when
+	agyAt       time.Time
+	agyConv     string // and the conversation they showed
 	hookBusy    bool   // Claude's hooks last said it was working
 	hookSeen    bool
 	fgGroup     int // the foreground, as last read
@@ -128,6 +136,7 @@ func (h *hostSession) look(w *paneWatch, now time.Time) paneReading {
 	fg, program := h.foreground(w, now)
 	if fg != 0 {
 		h.noteAgentForRestore(w, fg, program)
+		h.noteAgyConversation(w, fg, program, now)
 		h.followFolder(fg)
 	}
 	r := paneReading{Program: program, Agent: paneAgent(program, meta.Command)}
@@ -273,6 +282,39 @@ func (h *hostSession) noteAgentForRestore(w *paneWatch, fg int, program string) 
 		w.recordedCmd = line
 		manifestSetAgent(h.currentName(), line)
 	}
+}
+
+// noteAgyConversation keeps in the restore list the conversation of the agy
+// in front. agy has no integration to report it, but holds the lock file
+// of its conversation open: antigravity-cli/presence/<conversation>.lock.
+func (h *hostSession) noteAgyConversation(w *paneWatch, fg int, program string, now time.Time) {
+	if agentByName(program) != agyAgent {
+		w.agyPID, w.agyConv = 0, ""
+		return
+	}
+	if fg == w.agyPID && now.Sub(w.agyAt) < agyLookEvery {
+		return
+	}
+	w.agyPID, w.agyAt = fg, now
+	id := agyConversation(processOpenFiles(fg))
+	if id == "" || id == w.agyConv {
+		return
+	}
+	w.agyConv = id
+	manifestSetAgentSession(h.currentName(), agentSession{Agent: agyAgent, ID: id})
+}
+
+// agyConversation is the conversation whose presence lock is among the
+// paths of open files, or "".
+func agyConversation(paths []string) string {
+	for _, p := range paths {
+		dir, file := filepath.Split(p)
+		id, lock := strings.CutSuffix(file, ".lock")
+		if lock && strings.HasSuffix(dir, "/antigravity-cli/presence/") && validAgentSession(agyAgent, id) {
+			return id
+		}
+	}
+	return ""
 }
 
 // followFolder makes the folder of the program in front, the shell after a

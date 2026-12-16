@@ -28,32 +28,41 @@ type agentSpec struct {
 	auto    string   // the flags that start it approving by itself (never "bypass everything")
 	resume  string   // the words after its name that resume its last conversation in a folder
 	resumed []string // besides resume's first word, these on its command line resume one already
-	aliases []string // other program names it runs as
+	// resumeID are the words after its name that resume one conversation,
+	// %s its ID (herdr's src/agent_resume.rs plan); "" when lam cannot.
+	resumeID string
+	aliases  []string // other program names it runs as
 }
 
 const continueFlag = "--continue"
 
 // piSession are the flags of pi and the agents like it that pick a conversation.
-var piSession = []string{"-c", "--session", "-s"}
+var piSession = []string{"-c", "--session", "-s", "--resume", "-r"}
 
 // agents is indexed by agentKind.
 var agents = [...]agentSpec{
 	noAgent: {},
 	claudeAgent: {
 		name: "claude", display: "Claude Code", icon: "claude", rules: "claude.toml", auto: "--permission-mode auto",
-		resume: continueFlag, resumed: []string{"-c", "--resume", "-r"}, aliases: []string{"claude-code"},
+		resume: continueFlag, resumed: []string{"-c", "--resume", "-r"}, resumeID: "--resume %s", aliases: []string{"claude-code"},
 	},
-	codexAgent: {name: "codex", display: "Codex", icon: "codex", rules: "codex.toml", auto: "--approve-for-me", resume: "resume --last"},
+	codexAgent: {
+		name: "codex", display: "Codex", icon: "codex", rules: "codex.toml", auto: "--approve-for-me",
+		resume: "resume --last", resumed: []string{"--last"}, resumeID: "resume %s",
+	},
 	opencodeAgent: {
 		name: "opencode", display: "OpenCode", icon: "opencode", rules: "opencode.toml",
-		resume: continueFlag, resumed: piSession,
+		resume: continueFlag, resumed: piSession, resumeID: "--session %s",
 	},
-	piAgent: {name: "pi", display: "Pi", icon: "pi", rules: "pi.toml", resume: continueFlag, resumed: piSession},
+	piAgent: {name: "pi", display: "Pi", icon: "pi", rules: "pi.toml", resume: continueFlag, resumed: piSession, resumeID: "--session %s"},
 	// omp has no rules of its own (herdr reads its state only from its integration).
-	ompAgent: {name: "omp", display: "Oh My Pi", icon: "omp", resume: continueFlag, resumed: piSession, aliases: []string{"oh-my-pi"}},
+	ompAgent: {
+		name: "omp", display: "Oh My Pi", icon: "omp",
+		resume: continueFlag, resumed: piSession, resumeID: "--resume=%s", aliases: []string{"oh-my-pi"},
+	},
 	agyAgent: {
 		name: "agy", display: "Antigravity", icon: "antigravity", rules: "antigravity.toml", auto: "--mode auto",
-		resume: continueFlag, resumed: []string{"-c", "--conversation"}, aliases: []string{"antigravity"},
+		resume: continueFlag, resumed: []string{"-c", "--conversation"}, resumeID: "--conversation %s", aliases: []string{"antigravity"},
 	},
 }
 
@@ -123,19 +132,58 @@ func resumeCommand(command string) string {
 	if a.resume == "" {
 		return command
 	}
-	resumes := slices.ContainsFunc(words[1:], func(w shellWord) bool {
-		return w.text == strings.Fields(a.resume)[0] || slices.Contains(a.resumed, w.text)
-	})
+	resumes := slices.ContainsFunc(words[1:], func(w shellWord) bool { return a.picksConversation(w.text) })
 	out := []string{words[0].raw}
 	if !resumes {
 		out = append(out, a.resume)
 	}
+	return strings.Join(append(out, keptArgs(words, nil)...), " ")
+}
+
+// resumeSessionCommand is command resuming the agent's own conversation s,
+// with the flags it was started with but not those picking a conversation,
+// nor its prompt. It reports false when command does not run s's agent.
+func resumeSessionCommand(command string, s *agentSession) (string, bool) {
+	words := shellWords(command)
+	if s == nil || len(words) == 0 || agentByName(words[0].text) != s.Agent {
+		return "", false
+	}
+	a := s.Agent.spec()
+	if a.resumeID == "" || !validAgentSession(s.Agent, s.ID) {
+		return "", false
+	}
+	out := []string{words[0].raw, fmt.Sprintf(a.resumeID, shellArg(s.ID))}
+	return strings.Join(append(out, keptArgs(words, a.picksConversation)...), " "), true
+}
+
+// picksConversation reports whether a word of the agent's command line
+// resumes a conversation: its resume subcommand or flag, or one of resumed.
+func (a agentSpec) picksConversation(word string) bool {
+	if a.resume == "" {
+		return false
+	}
+	flag, _, _ := strings.Cut(word, "=")
+	return word == strings.Fields(a.resume)[0] || slices.Contains(a.resumed, flag)
+}
+
+// keptArgs are the words after a command's name worth keeping when it is
+// started again: its flags and arguments, without its prompt, nor the words
+// drop picks (with the value that follows each).
+func keptArgs(words []shellWord, drop func(string) bool) []string {
+	var out []string
+	dropped := false // the word before was dropped: a value of it goes too
 	for i, w := range words[1:] {
 		prev := words[i].text // the word before w
+		flag := strings.HasPrefix(w.text, "-")
 		switch {
 		case w.text == "--":
-			return strings.Join(out, " ") // a prompt follows
-		case strings.HasPrefix(w.text, "-"):
+			return out // a prompt follows
+		case drop != nil && drop(w.text):
+			dropped = !strings.Contains(w.text, "=")
+			continue
+		case dropped && !flag:
+			// the dropped word's value
+		case flag:
 			out = append(out, w.raw)
 		case strings.Contains(prev, "prompt"):
 			out = out[:len(out)-1] // a prompt, with the flag that gave it
@@ -146,8 +194,17 @@ func resumeCommand(command string) string {
 		default:
 			out = append(out, w.raw) // a subcommand or an argument
 		}
+		dropped = false
 	}
-	return strings.Join(out, " ")
+	return out
+}
+
+// shellArg is s as one word of a shell command line, quoted only if needed.
+func shellArg(s string) string {
+	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !plainIDRune(r) && r != '/' }) < 0 {
+		return s
+	}
+	return shellQuote(s)
 }
 
 // shellWord is one word of a command line: as typed, and as the program gets it.

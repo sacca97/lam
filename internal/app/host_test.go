@@ -396,7 +396,7 @@ func TestHostKeepsAClientWhoseFrameQueueFillsWithSmallFrames(t *testing.T) {
 func TestHostEnvAsksPiForOSC52(t *testing.T) {
 	t.Setenv("PI_CLIPBOARD_OSC52", "0")
 	t.Setenv("TERM", "dumb")
-	env := hostEnv(nil)
+	env := hostEnv(nil, "p1")
 	if !slices.Contains(env, "PI_CLIPBOARD_OSC52=1") || slices.Contains(env, "PI_CLIPBOARD_OSC52=0") {
 		t.Fatalf("PI_CLIPBOARD_OSC52 not forced on: %v", env)
 	}
