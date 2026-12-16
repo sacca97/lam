@@ -295,7 +295,7 @@ type attachment struct {
 	r     *bufio.Reader // the reading goroutine's own
 	tries int           // attached again with no frame since, the reader's own
 
-	wmu sync.Mutex // held while writing a frame, so one is never cut in two
+	wmu sync.Mutex // held while writing a frame or a whole multipart paste
 
 	mu         sync.Mutex // guards what follows; never held while waiting on the link
 	ready      sync.Cond  // signaled when conn is set again or the attachment closed
@@ -353,9 +353,8 @@ func (a *attachment) readFrameInto(buf *frameBuffer) (frameType, []byte, error) 
 	}
 }
 
-// reattach closes the connection the server hung up on, once the frame
-// being written is out (the server reads all a client sent before it lets
-// go), and attaches again. Writes wait meanwhile.
+// reattach closes the connection the server hung up on after the active
+// write finishes, and attaches again. Writes wait meanwhile.
 func (a *attachment) reattach() error {
 	a.wmu.Lock()
 	a.mu.Lock()
@@ -391,25 +390,9 @@ const inputChunkSize = 4096
 
 // writeInput sends one batch of input in frames small enough for the server.
 func (a *attachment) writeInput(data []byte) error {
-	return a.writeInputChunks(frameInput, data)
-}
-
-func (a *attachment) writePaste(data []byte) error {
-	if len(data) <= inputChunkSize {
-		return a.writeInput(data)
-	}
-	var size [4]byte
-	binary.BigEndian.PutUint32(size[:], uint32(len(data)))
-	if err := a.writeFrame(framePasteStart, size[:]); err != nil {
-		return err
-	}
-	return a.writeInputChunks(framePasteChunk, data)
-}
-
-func (a *attachment) writeInputChunks(typ frameType, data []byte) error {
 	for len(data) > 0 {
 		n := min(len(data), inputChunkSize)
-		if err := a.writeFrame(typ, data[:n]); err != nil {
+		if err := a.writeFrame(frameInput, data[:n]); err != nil {
 			return err
 		}
 		data = data[n:]
@@ -417,23 +400,75 @@ func (a *attachment) writeInputChunks(typ frameType, data []byte) error {
 	return nil
 }
 
+var errPasteInterrupted = errors.New("paste interrupted by a connection loss")
+
+func (a *attachment) writePaste(data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+	if len(data) <= maxFramePayload {
+		return a.writeFrame(frameInput, data)
+	}
+
+	// Keep the start and every chunk on the same connection. A failed
+	// write may have reached the server, so never replay the paste.
+	a.wmu.Lock()
+	defer a.wmu.Unlock()
+	conn := a.waitForConn()
+	if conn == nil {
+		return net.ErrClosed
+	}
+	if err := writeMultipartPaste(conn, data); err != nil {
+		// The stream may have ended in the middle of a frame.
+		_ = conn.Close()
+		return errPasteInterrupted
+	}
+	return nil
+}
+
+func writeMultipartPaste(conn net.Conn, data []byte) error {
+	var size [4]byte
+	binary.BigEndian.PutUint32(size[:], uint32(len(data)))
+	if err := writeFrame(conn, framePasteStart, size[:]); err != nil {
+		return err
+	}
+	for len(data) > 0 {
+		n := min(len(data), inputChunkSize)
+		if err := writeFrame(conn, framePasteChunk, data[:n]); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+// waitForConn returns the current connection with wmu held by the caller.
+func (a *attachment) waitForConn() net.Conn {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for a.conn == nil && !a.closed {
+		a.ready.Wait()
+	}
+	if a.closed {
+		return nil
+	}
+	return a.conn
+}
+
 // writeFrame sends a frame to the session. One the server did not take,
 // because it hung up, goes again once the reader has attached again.
 func (a *attachment) writeFrame(typ frameType, payload []byte) error {
 	for {
 		a.wmu.Lock()
-		a.mu.Lock()
-		for a.conn == nil && !a.closed {
-			a.ready.Wait()
-		}
-		conn, closed := a.conn, a.closed
-		if cols, rows, ok := parseResize(payload); ok && typ == frameResize {
-			a.cols, a.rows = cols, rows
-		}
-		a.mu.Unlock()
-		if closed {
+		conn := a.waitForConn()
+		if conn == nil {
 			a.wmu.Unlock()
 			return net.ErrClosed
+		}
+		if cols, rows, ok := parseResize(payload); ok && typ == frameResize {
+			a.mu.Lock()
+			a.cols, a.rows = cols, rows
+			a.mu.Unlock()
 		}
 		err := writeFrame(conn, typ, payload)
 		a.wmu.Unlock()

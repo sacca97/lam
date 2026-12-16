@@ -84,6 +84,55 @@ func TestGUILargeBracketedPaste(t *testing.T) {
 	}
 }
 
+func TestGUIMultipartPasteInterruptedOnReconnect(t *testing.T) {
+	client, peer := net.Pipe()
+	defer peer.Close()
+	replacement, next := net.Pipe()
+	defer next.Close()
+	for _, conn := range []net.Conn{peer, next} {
+		if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := &lamClient{dial: func(time.Duration) (net.Conn, error) { return replacement, nil }}
+	stream := newAttachment(c, "paste", client, 80, 24)
+	pane, err := startStreamPane("paste", stream, 80, 24, newDirtyFlag())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pane.close()
+
+	view := termView{pane: pane, modes: termModes{bracketed: true}}
+	if err := view.pasteBytes(bytes.Repeat([]byte("x"), maxFramePayload+1)); err != nil {
+		t.Fatal(err)
+	}
+	if typ, _, err := readFrame(peer); err != nil || typ != framePasteStart {
+		t.Fatalf("paste start got frame type %v, error %v", typ, err)
+	}
+	if typ, _, err := readFrame(peer); err != nil || typ != framePasteChunk {
+		t.Fatalf("first paste chunk got frame type %v, error %v", typ, err)
+	}
+	peer.Close()
+
+	if typ, _, err := readFrame(next); err != nil || byte(typ) != byte(reqAttach) {
+		t.Fatalf("reattach got request type %v, error %v", typ, err)
+	}
+	if err := writeFrame(next, answerOK, nil); err != nil {
+		t.Fatal(err)
+	}
+	const input = "after interruption"
+	if err := pane.writeInput([]byte(input)); err != nil {
+		t.Fatal(err)
+	}
+	typ, payload, err := readFrame(next)
+	if err != nil || typ != frameInput || string(payload) != input {
+		t.Fatalf("replacement got frame type %v, size %d, error %v", typ, len(payload), err)
+	}
+	if !pane.pasteInterrupted.Load() {
+		t.Fatal("pane did not report the interrupted paste")
+	}
+}
+
 func TestGUIRefreshDiscardsOlderResponses(t *testing.T) {
 	g := &guiApp{
 		statusSince: map[sessionRef]time.Time{}, lastStatus: map[sessionRef]string{},

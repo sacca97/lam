@@ -34,6 +34,8 @@ type embedded struct {
 	done           atomic.Bool
 	inputRejected  atomic.Bool
 	started        time.Time
+
+	pasteInterrupted atomic.Bool
 }
 
 func startEmbedded(c *lamClient, name string, cols, rows int, dirty *dirtyFlag) (*embedded, error) {
@@ -113,7 +115,7 @@ func startStreamPane(name string, stream *attachment, cols, rows int, dirty *dir
 	// Writes to a stalled link block, so the interface only queues frames; this
 	// goroutine ends when the stream is closed, which fails its write.
 	e.out = make(chan hostFrame, 1024)
-	go e.writeStream(readerDone)
+	go e.writeStream(readerDone, dirty)
 	go func() {
 		defer stop()
 		defer close(readerDone)
@@ -122,7 +124,7 @@ func startStreamPane(name string, stream *attachment, cols, rows int, dirty *dir
 	return e, nil
 }
 
-func (e *embedded) writeStream(readerDone <-chan struct{}) {
+func (e *embedded) writeStream(readerDone <-chan struct{}, dirty *dirtyFlag) {
 	for {
 		select {
 		case f := <-e.out:
@@ -136,6 +138,11 @@ func (e *embedded) writeStream(readerDone <-chan struct{}) {
 				err = e.stream.writeFrame(f.typ, f.payload)
 			}
 			e.pendingBytes.Add(-int64(len(f.payload)))
+			if errors.Is(err, errPasteInterrupted) {
+				e.pasteInterrupted.Store(true)
+				dirty.Store(true)
+				continue
+			}
 			if err != nil {
 				return
 			}

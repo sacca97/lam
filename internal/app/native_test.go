@@ -89,6 +89,27 @@ func TestReadRawFrameIntoReusesPayload(t *testing.T) {
 	}
 }
 
+func TestPasteAtWireLimitUsesOneInputFrame(t *testing.T) {
+	client, peer := net.Pipe()
+	defer peer.Close()
+	stream := newAttachment(nil, "paste", client, 80, 24)
+	defer stream.close()
+	if err := peer.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	data := bytes.Repeat([]byte("x"), maxFramePayload)
+	wrote := make(chan error, 1)
+	go func() { wrote <- stream.writePaste(data) }()
+	typ, payload, err := readFrame(peer)
+	if err != nil || typ != frameInput || !bytes.Equal(payload, data) {
+		t.Fatalf("paste got frame type %v, size %d, error %v", typ, len(payload), err)
+	}
+	if err := <-wrote; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFollowHistoryOnlyReturnsChangedSnapshots(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
 	t.Setenv("XDG_STATE_HOME", t.TempDir())

@@ -358,6 +358,9 @@ func (g *guiApp) layoutPanes(gtx layout.Context, body image.Rectangle) {
 			if gp.p.inputRejected.Swap(false) {
 				g.say("%s: %v", name.Name, errInputRejected)
 			}
+			if gp.p.pasteInterrupted.Swap(false) {
+				g.say("%s: %v", name.Name, errPasteInterrupted)
+			}
 		}
 	}
 	switch root := g.currentLayout().(type) {
