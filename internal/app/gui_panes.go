@@ -75,10 +75,22 @@ func (g *guiApp) currentLayout() paneNode {
 	if g.selected.Name == "" {
 		return nil
 	}
-	if l := g.layouts.of(g.selected); l != nil {
+	if l := g.layouts.of(g.selected); l != nil && g.allRunning(l) {
 		return l
 	}
+	// A split with a session that ended, until it is restored: the one in front alone.
 	return &paneLeaf{g.selected}
+}
+
+// allRunning reports whether every session of a split runs or is starting.
+func (g *guiApp) allRunning(l *paneSplit) bool {
+	sessions := g.allSessions()
+	for _, name := range paneNames(l) {
+		if !g.starting(name) && !slices.ContainsFunc(sessions, func(s sessionInfo) bool { return s.ref() == name }) {
+			return false
+		}
+	}
+	return true
 }
 
 // placeBeside puts name next to the selected session, taking it out of any
@@ -125,6 +137,7 @@ func (g *guiApp) pruneDividers() {
 }
 
 func (g *guiApp) saveLayouts() {
+	g.splits.Store(len(g.layouts) > 0)
 	g.layoutRevision++
 	g.settings.Layouts = g.layouts.saved()
 	saveSettings(g.settings)
@@ -589,13 +602,17 @@ func (g *guiApp) prunePanes(live map[sessionRef]bool) {
 	g.pruneLayouts(live)
 }
 
-// pruneLayouts takes the sessions that ended out of the layouts.
+// pruneLayouts takes the sessions that ended out of the layouts, except
+// those that can be restored: a split comes back with them. While it is not
+// known which can, on a machine, its sessions are kept.
 func (g *guiApp) pruneLayouts(live map[sessionRef]bool) {
-	connected := g.remoteHost()
+	g.mu.Lock()
+	restorable, known := g.restorable, g.restorableOn
+	g.mu.Unlock()
 	var drop []sessionRef
 	for _, l := range g.layouts {
 		for _, name := range paneNames(l) {
-			if !live[name] && !g.starting(name) && (name.Host == "" || name.Host == connected) {
+			if !live[name] && !g.starting(name) && known[name.Host] && !restorable[name] {
 				drop = append(drop, name)
 			}
 		}

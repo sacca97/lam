@@ -86,9 +86,13 @@ type guiApp struct {
 	remoteListErr string
 
 	// Shared with the list refresher and notification callbacks.
-	mu            sync.Mutex
-	sessions      []sessionInfo
-	listed        bool // the list was read at least once
+	mu       sync.Mutex
+	sessions []sessionInfo
+	listed   bool // the list was read at least once
+	// restorable are the sessions that ended and can be restored, on the
+	// machines in restorableOn ("" is this one); a split keeps them.
+	restorable    map[sessionRef]bool
+	restorableOn  map[string]bool
 	listErr       string
 	windowFocused bool
 	mute          bool
@@ -111,7 +115,10 @@ type guiApp struct {
 	foldedHosts map[string]bool // machines folded in the sidebar
 	focus       guiFocus
 
-	layouts        paneLayouts // the split layouts, saved in the settings
+	layouts paneLayouts // the split layouts, saved in the settings
+	// splits says some session is in a split: a refresh then also reads which
+	// sessions that ended can be restored, as a split keeps those.
+	splits         atomic.Bool
 	layoutRevision uint64
 	dividers       map[*paneSplit]*divider  // the splits' dividers under the pointer
 	panes          map[sessionRef]paneState // the sessions started or attached for drawing
@@ -233,6 +240,7 @@ func newGUIState() *guiApp {
 	}()
 	g.fb = newFallbackFonts(g.wake)
 	g.layouts = loadLayouts(g.settings.Layouts)
+	g.splits.Store(len(g.layouts) > 0)
 	return g
 }
 
@@ -323,7 +331,7 @@ func (g *guiApp) refreshSessions() (changed bool) {
 	gen := g.gen.Load()
 	link := g.link.Load()
 	g.refreshMu.Unlock()
-	return g.commitSessionRefresh(seq, gen, listSessionsOn(link))
+	return g.commitSessionRefresh(seq, gen, listSessionsOn(link, g.splits.Load()))
 }
 
 type sessionListing struct {
@@ -331,6 +339,9 @@ type sessionListing struct {
 	remoteAsked   bool  // the connected host was asked too
 	remoteErr     error // why it did not answer
 	err           error
+	// Asked for while sessions are in splits.
+	restorable   map[sessionRef]bool
+	restorableOn map[string]bool
 }
 
 func (g *guiApp) commitSessionRefresh(seq uint64, gen int64, listing sessionListing) (changed bool) {
@@ -347,6 +358,9 @@ func (g *guiApp) commitSessionRefresh(seq uint64, gen int64, listing sessionList
 		}
 		list = append(list, g.lastRemote...)
 		g.noteRemoteListing(listing)
+		g.mu.Lock()
+		g.restorable, g.restorableOn = listing.restorable, listing.restorableOn
+		g.mu.Unlock()
 	}
 	changed = g.applySessions(list, err)
 	g.noteStaleServers(g.link.Load(), err)

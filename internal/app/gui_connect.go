@@ -41,24 +41,47 @@ func (g *guiApp) clientFor(host string) (*lamClient, error) {
 }
 
 // listSessionsOn reads both machines before the refresh commits either list.
-func listSessionsOn(l *remoteLink) sessionListing {
+// With restorable it also reads which sessions that ended each can restore.
+func listSessionsOn(l *remoteLink, restorable bool) sessionListing {
 	type result struct {
-		list []sessionInfo
-		err  error
+		list     []sessionInfo
+		err      error
+		restored []manifestEntry
+		restOK   bool
 	}
 	done := make(chan result, 1)
 	if l != nil {
 		go func() {
-			list, err := l.List()
-			done <- result{list, err}
+			var r result
+			r.list, r.err = l.List()
+			if restorable && r.err == nil {
+				var err error
+				r.restored, err = l.Restorable()
+				r.restOK = err == nil
+			}
+			done <- r
 		}()
 	}
 	local, err := localClient.List()
+	listing := sessionListing{local: local, err: err}
+	if restorable {
+		listing.restorable, listing.restorableOn = map[sessionRef]bool{}, map[string]bool{"": true}
+		for _, e := range readManifest() { // the ones running are in it too
+			listing.restorable[sessionRef{Name: e.Name}] = true
+		}
+	}
 	if err != nil || l == nil {
-		return sessionListing{local: local, err: err}
+		return listing
 	}
 	res := <-done
-	return sessionListing{local: local, remote: res.list, remoteErr: res.err, remoteAsked: true}
+	listing.remote, listing.remoteErr, listing.remoteAsked = res.list, res.err, true
+	if res.restOK {
+		listing.restorableOn[l.host] = true
+		for _, e := range res.restored {
+			listing.restorable[sessionRef{Host: l.host, Name: e.Name}] = true
+		}
+	}
+	return listing
 }
 
 // stopAll stops sessions, each on its machine, and describes each failure.

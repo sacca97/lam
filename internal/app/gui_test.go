@@ -1716,3 +1716,65 @@ func TestGUIListsTheHostsSessions(t *testing.T) {
 		t.Fatalf("tip = %q", tip)
 	}
 }
+
+// A split whose sessions ended with their server, a reboot say, is kept
+// while they can be restored, shows the session in front alone meanwhile,
+// and is whole again once they are back. One stopped on purpose leaves it.
+func TestGUISplitComesBackWithItsSessions(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	names := []string{"split-a", "split-b"}
+	for _, n := range names {
+		if err := localClient.Create(n, t.TempDir(), "sleep 60"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, n := range names {
+			if _, err := localClient.Status(n); err == nil {
+				killAndWait(t, localClient, n)
+			}
+		}
+		if h, err := localClient.hello(time.Second); err == nil {
+			_ = stopProcess(h.PID) // nothing may write to the state folder as it goes
+		}
+	})
+	g := newGUIState()
+	g.settings = defaultSettings()
+	g.refreshSessions()
+	g.selected = localRef("split-a")
+	g.placeBeside(localRef("split-b"), splitRight)
+	if !g.splits.Load() {
+		t.Fatal("the split is not noted")
+	}
+	if err := stopProcess(serverPID(t)); err != nil {
+		t.Fatal(err)
+	}
+	g.refreshSessions()
+	g.pruneGone()
+	if len(g.layouts) != 1 {
+		t.Fatalf("the split was dropped with its sessions: %v", g.layouts)
+	}
+	g.selected = localRef("split-b")
+	if _, alone := g.currentLayout().(*paneLeaf); !alone {
+		t.Fatal("a split with a session missing is shown")
+	}
+	if _, failures := restoreSessions(restorableSessions()); len(failures) > 0 {
+		t.Fatal(failures)
+	}
+	g.refreshSessions()
+	g.pruneGone()
+	if got := paneNames(g.currentLayout()); len(got) != 2 {
+		t.Fatalf("after the restore the layout is %v", got)
+	}
+
+	// Stopped on purpose, a session is not restored: it leaves the split.
+	if err := localClient.Kill("split-b"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the split to go", 5*time.Second, func() bool {
+		g.refreshSessions()
+		g.pruneGone()
+		return len(g.layouts) == 0
+	})
+}
