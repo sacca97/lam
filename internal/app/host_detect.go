@@ -128,6 +128,7 @@ func (h *hostSession) look(w *paneWatch, now time.Time) paneReading {
 	fg, program := h.foreground(w, now)
 	if fg != 0 {
 		h.noteAgentForRestore(w, fg, program)
+		h.followFolder(fg)
 	}
 	r := paneReading{Program: program, Agent: paneAgent(program, meta.Command)}
 	r.Screen = h.readScreen(&w.screen, r.Agent, now)
@@ -271,6 +272,24 @@ func (h *hostSession) noteAgentForRestore(w *paneWatch, fg int, program string) 
 	if line != w.recordedCmd {
 		w.recordedCmd = line
 		manifestSetAgent(h.currentName(), line)
+	}
+}
+
+// followFolder makes the folder of the program in front, the shell after a
+// cd or the agent started there, the session's: it is named after it and
+// restored in it.
+func (h *hostSession) followFolder(fg int) {
+	dir := processWorkingDirectory(fg)
+	if dir == "" {
+		return
+	}
+	h.metaMu.Lock()
+	moved := dir != h.meta.CWD
+	h.meta.CWD = dir
+	name := h.meta.Name
+	h.metaMu.Unlock()
+	if moved {
+		manifestEdit(name, func(e *manifestEntry) { e.CWD = dir })
 	}
 }
 

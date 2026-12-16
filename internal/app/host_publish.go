@@ -8,6 +8,7 @@ package app
 // paneShown is what clients show of a session.
 type paneShown struct {
 	reading paneReading
+	cwd     string
 	title   string
 	notice  string
 	unread  bool
@@ -19,7 +20,7 @@ func (h *hostSession) publish(w *paneWatch, r paneReading) {
 	h.mu.Lock()
 	clients := len(h.clients)
 	h.mu.Unlock()
-	now := paneShown{reading: r, title: h.shownTitle(r), unread: h.unread.Load(), clients: clients}
+	now := paneShown{reading: r, cwd: h.metaSnapshot().CWD, title: h.shownTitle(r), unread: h.unread.Load(), clients: clients}
 	if n := h.notice.Load(); n != nil {
 		now.notice = n.Text
 	}

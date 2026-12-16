@@ -493,3 +493,31 @@ func BenchmarkHostBroadcast(b *testing.B) {
 		})
 	}
 }
+
+// A session is in the folder of the program in front: after a cd in its
+// shell, it is listed and restored there.
+func TestSessionFollowsItsShellsFolder(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	start, project := t.TempDir(), t.TempDir()
+	name := fmt.Sprintf("lam-cd-%d", os.Getpid())
+	if err := localClient.Create(name, start, "/bin/sh"); err != nil {
+		t.Fatal(err)
+	}
+	defer killAndWait(t, localClient, name)
+	if err := localClient.Send(name, "cd "+shellQuote(project)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the session in the project folder", 5*time.Second, func() bool {
+		s := findSession(t, localClient, name)
+		return s.CWD == project
+	})
+	waitFor(t, "the restore list to follow", 5*time.Second, func() bool {
+		for _, e := range readManifest() {
+			if e.Name == name {
+				return e.CWD == project
+			}
+		}
+		return false
+	})
+}
