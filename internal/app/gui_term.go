@@ -317,6 +317,12 @@ func (v *termView) update() {
 		clear(v.font.glyphs) // missing glyphs may have a font now
 	}
 	if dirty == gh.RenderStateDirtyFalse && !v.full && v.rows > 0 && len(v.lines) == v.rows+1 {
+		// Dirty tracks rows, not the cursor: moving it along a line (the
+		// arrow keys at a prompt) changes no cell and leaves the state
+		// clean, so the cursor is read on every frame regardless.
+		if c, err := v.rs.Cursor(); err == nil {
+			v.cursor = *c
+		}
 		return
 	}
 	v.readScreenState()
