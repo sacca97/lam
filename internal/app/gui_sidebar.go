@@ -333,12 +333,15 @@ func (g *guiApp) layoutSessionRow(gtx layout.Context, s sessionInfo, split split
 	inner := image.Rect(pad/2, gtx.Dp(1), w-pad/2, h-gtx.Dp(1))
 	dims := click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		rr := clip.UniformRRect(inner, gtx.Dp(g.th.ItemRadius))
+		bg, border := g.th.Surface, g.th.Border
 		switch {
 		case selected:
-			paint.FillShape(gtx.Ops, g.th.Selected, rr.Op(gtx.Ops))
+			bg, border = g.th.Selected, g.th.Accent
 		case hovered || menuOpen:
-			paint.FillShape(gtx.Ops, g.th.Hover, rr.Op(gtx.Ops))
+			bg = g.th.Hover
 		}
+		paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
 		pointer.CursorPointer.Add(gtx.Ops)
 		return layout.Dimensions{Size: image.Pt(w, h)}
 	})

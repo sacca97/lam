@@ -17,7 +17,7 @@ static void lamStyleWindow(uintptr_t viewRef, int dark) {
 	});
 }
 
-static CGFloat lamBarHeight = 46, lamButtonsX = 16;
+static CGFloat lamBarHeight = 40, lamButtonsX = 16;
 
 // lamPlaceButtons shows the close, minimize and zoom buttons, which an
 // undecorated Gio window hides, and centres them in a bar as tall as lam's
@@ -62,6 +62,10 @@ static void lamWindowButtons(uintptr_t viewRef, double barHeight, double x) {
 		NSValue *key = [NSValue valueWithNonretainedObject:w];
 		if ([watched containsObject:key]) return;
 		[watched addObject:key];
+		if (w.screen != nil && !(w.styleMask & NSWindowStyleMaskFullScreen)) {
+			[w setFrame:w.screen.visibleFrame display:YES];
+			lamPlaceButtons(w);
+		}
 		NSArray *names = @[NSWindowDidResizeNotification, NSWindowDidEndLiveResizeNotification,
 			NSWindowDidExitFullScreenNotification, NSWindowDidBecomeKeyNotification,
 			NSWindowDidResignKeyNotification, NSWindowDidChangeBackingPropertiesNotification];

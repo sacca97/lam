@@ -538,6 +538,7 @@ const (
 type settingRow struct {
 	section string // the heading over it, "" when it continues the group above
 	label   string
+	desc    string // short helper text under the label
 	kind    settingKind
 	value   func(g *guiApp) string // "On" or "Off" for a toggle
 	change  func(g *guiApp, step int)
@@ -547,7 +548,7 @@ func onOff(on bool) string { return map[bool]string{true: "On", false: "Off"}[on
 
 var settingRows = []settingRow{
 	{
-		"Appearance", "Theme", settingStepper,
+		"Appearance", "Theme", "Color palette for the window and terminal", settingStepper,
 		func(g *guiApp) string { return map[bool]string{true: "Dark", false: "Light"}[g.th.Dark] },
 		func(g *guiApp, _ int) {
 			g.settings.GUITheme = map[bool]string{true: "light", false: "dark"}[g.th.Dark] // the other one
@@ -555,14 +556,85 @@ var settingRows = []settingRow{
 		},
 	},
 	{
-		"", "Text size", settingStepper,
+		"", "Text size", "Terminal font size in points", settingStepper,
 		func(g *guiApp) string { return textSizeLabel(g.fontSize(), g.settings.GUIFontSize == 0) },
 		func(g *guiApp, step int) {
 			g.settings.GUIFontSize = min(max(g.fontSize()+float32(step)*0.5, minGUIFontSize), maxGUIFontSize)
 		},
 	},
 	{
-		"Notifications", "Notify when an agent finishes", settingToggle,
+		"Terminal", "Smooth scrolling", "Glide through scrollback instead of jumping in discrete steps", settingToggle,
+		func(g *guiApp) string { return onOff(!g.settings.NoSmoothScroll) },
+		func(g *guiApp, _ int) {
+			g.settings.NoSmoothScroll = !g.settings.NoSmoothScroll
+		},
+	},
+	{
+		"", "Scroll speed", "Multiplier for mouse wheel and trackpad scroll distance", settingStepper,
+		func(g *guiApp) string {
+			sp := g.settings.GUIScrollSpeed
+			if sp <= 0 {
+				return "1x (default)"
+			}
+			return fmt.Sprintf("%.2gx", sp)
+		},
+		func(g *guiApp, step int) {
+			speeds := []float32{0.5, 0.75, 1, 1.25, 1.5, 2}
+			cur := g.settings.GUIScrollSpeed
+			if cur <= 0 {
+				cur = 1
+			}
+			idx := 2
+			for i, v := range speeds {
+				if v == cur {
+					idx = i
+					break
+				}
+			}
+			idx = min(max(idx+step, 0), len(speeds)-1)
+			if speeds[idx] == 1 {
+				g.settings.GUIScrollSpeed = 0
+			} else {
+				g.settings.GUIScrollSpeed = speeds[idx]
+			}
+		},
+	},
+	{
+		"Sidebar & Layout", "Group sessions by", "Organize the sidebar by project folder or activity state", settingStepper,
+		func(g *guiApp) string {
+			if g.settings.GUIGroup == "state" {
+				return "State"
+			}
+			return "Project"
+		},
+		func(g *guiApp, _ int) {
+			if g.settings.GUIGroup == "state" {
+				g.settings.GUIGroup = ""
+			} else {
+				g.settings.GUIGroup = "state"
+			}
+		},
+	},
+	{
+		"", "Reset split layouts", "Un-split all panes without stopping running sessions", settingAction,
+		func(g *guiApp) string {
+			if len(g.layouts) == 0 {
+				return "None"
+			}
+			return fmt.Sprintf("Reset (%d)", len(g.layouts))
+		},
+		func(g *guiApp, step int) {
+			if step < 0 || len(g.layouts) == 0 {
+				return
+			}
+			g.layouts = nil
+			g.pruneDividers()
+			g.zoomed = false
+			g.saveLayouts()
+		},
+	},
+	{
+		"Notifications", "Notify when an agent finishes", "Show a desktop notification when work completes or needs input", settingToggle,
 		func(g *guiApp) string { return onOff(!g.settings.MuteNotifications) },
 		func(g *guiApp, _ int) {
 			g.settings.MuteNotifications = !g.settings.MuteNotifications
@@ -572,7 +644,7 @@ var settingRows = []settingRow{
 		},
 	},
 	{
-		"Updates", "Look for updates", settingToggle,
+		"Updates & Info", "Look for updates", "Check GitHub releases periodically in the background", settingToggle,
 		func(g *guiApp) string { return onOff(updateChecksOn(g.settings)) },
 		func(g *guiApp, _ int) {
 			s := &g.settings
@@ -588,7 +660,16 @@ var settingRows = []settingRow{
 		},
 	},
 	{
-		"", "lam " + shownVersion(), settingAction,
+		"", "Keyboard shortcuts", "View all navigation, split, and terminal shortcuts", settingAction,
+		func(*guiApp) string { return "View" },
+		func(g *guiApp, step int) {
+			if step >= 0 {
+				g.openHelp()
+			}
+		},
+	},
+	{
+		"", "lam " + shownVersion(), "Check for a newer release or install an available update", settingAction,
 		func(g *guiApp) string { return g.upd.versionStatus() },
 		func(g *guiApp, step int) {
 			switch _, ok := g.upd.available(); {
@@ -611,9 +692,9 @@ func (g *guiApp) changeSetting(row, step int) {
 }
 
 const (
-	settingRowH     = listRowH // dp
-	settingRowPitch = listRowH + 2
-	settingHeadH    = 26
+	settingRowH      = 48 // dp
+	settingHeadH     = 26
+	settingGroupGap  = 10
 )
 
 type settingsDialog struct {
@@ -636,30 +717,57 @@ func (d *settingsDialog) key(g *guiApp, _ layout.Context, ev key.Event) {
 }
 
 func (d *settingsDialog) layout(g *guiApp, gtx layout.Context) {
-	h := len(settingRows) * gtx.Dp(settingRowPitch)
-	for _, row := range settingRows {
-		if row.section != "" {
-			h += gtx.Dp(settingHeadH)
+	type group struct {
+		title string
+		start int
+		end   int
+	}
+	var groups []group
+	for i, row := range settingRows {
+		if row.section != "" || len(groups) == 0 {
+			groups = append(groups, group{title: row.section, start: i, end: i + 1})
+		} else {
+			groups[len(groups)-1].end = i + 1
 		}
+	}
+	h := 0
+	for gi, grp := range groups {
+		if gi > 0 {
+			h += gtx.Dp(settingGroupGap)
+		}
+		h += gtx.Dp(settingHeadH) + (grp.end-grp.start)*gtx.Dp(settingRowH)
 	}
 	g.layoutCard(gtx, &d.dialogFrame, card{
 		title: "Settings", cancel: "Done", dismiss: true, scrolls: true, contentH: h,
 		content: func(at image.Point, w int, view image.Rectangle) {
 			y := at.Y
-			for i, row := range settingRows {
-				if row.section != "" {
-					g.sectionLabel(gtx, image.Pt(at.X+gtx.Dp(rowInset), y+gtx.Dp(settingHeadH)/2+gtx.Dp(2)), row.section, w)
-					y += gtx.Dp(settingHeadH)
+			radius := gtx.Dp(g.th.ItemRadius + 2)
+			for gi, grp := range groups {
+				if gi > 0 {
+					y += gtx.Dp(settingGroupGap)
 				}
-				r := image.Rect(at.X, y, at.X+w, y+gtx.Dp(settingRowH))
-				if d.reveal && i == d.row && !view.Empty() {
-					// The keys moved to a row out of view: scroll it in, next frame.
-					d.scroll += revealDelta(r, view, gtx.Dp(6))
-					d.reveal = false
-					gtx.Execute(op.InvalidateCmd{})
-				}
-				d.layoutRow(g, gtx, i, row, r)
-				y += gtx.Dp(settingRowPitch)
+				g.sectionLabel(gtx, image.Pt(at.X+gtx.Dp(4), y+gtx.Dp(settingHeadH)/2+gtx.Dp(2)), grp.title, w)
+				y += gtx.Dp(settingHeadH)
+
+				cardR := image.Rect(at.X, y, at.X+w, y+(grp.end-grp.start)*gtx.Dp(settingRowH))
+				paint.FillShape(gtx.Ops, g.th.Surface, clip.UniformRRect(cardR, radius).Op(gtx.Ops))
+				func() {
+					defer clip.UniformRRect(cardR, radius).Push(gtx.Ops).Pop()
+					for i := grp.start; i < grp.end; i++ {
+						r := image.Rect(at.X, y, at.X+w, y+gtx.Dp(settingRowH))
+						if i > grp.start {
+							paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect{Min: image.Pt(at.X+gtx.Dp(rowInset), y), Max: image.Pt(at.X+w-gtx.Dp(rowInset), y+max(1, gtx.Dp(1)))}.Op())
+						}
+						if d.reveal && i == d.row && !view.Empty() {
+							d.scroll += revealDelta(r, view, gtx.Dp(6))
+							d.reveal = false
+							gtx.Execute(op.InvalidateCmd{})
+						}
+						d.layoutRow(g, gtx, i, settingRows[i], r)
+						y += gtx.Dp(settingRowH)
+					}
+				}()
+				paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: clip.UniformRRect(cardR, radius).Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
 			}
 		},
 	})
@@ -680,17 +788,27 @@ func (d *settingsDialog) layoutRow(g *guiApp, gtx layout.Context, i int, row set
 		gtx.Execute(op.InvalidateCmd{})
 	}
 	defer clickAt(gtx, c, r, func(gtx layout.Context) {
-		g.rowBackground(gtx, r.Size(), i == d.row, c.Hovered() || cPrev.Hovered() || cNext.Hovered())
+		if i == d.row {
+			paint.FillShape(gtx.Ops, g.th.Selected, clip.Rect{Max: r.Size()}.Op())
+		} else if c.Hovered() || cPrev.Hovered() || cNext.Hovered() {
+			paint.FillShape(gtx.Ops, g.th.Hover, clip.Rect{Max: r.Size()}.Op())
+		}
 		pointer.CursorPointer.Add(gtx.Ops)
 	}).Pop()
 	cy, right := r.Dy()/2, r.Dx()-gtx.Dp(rowInset)
-	g.drawTextMid(gtx, image.Pt(gtx.Dp(rowInset), cy), g.th.UISize, font.Normal, g.th.Text, row.label, r.Dx()/2)
+	labelMax := max(1, r.Dx()-gtx.Dp(150))
+	if row.desc != "" {
+		g.drawTextMid(gtx, image.Pt(gtx.Dp(rowInset), cy-gtx.Dp(8)), g.th.UISize, font.Medium, g.th.Text, row.label, labelMax)
+		g.drawTextMid(gtx, image.Pt(gtx.Dp(rowInset), cy+gtx.Dp(9)), g.th.TinySize, font.Normal, g.th.TextDim, row.desc, labelMax)
+	} else {
+		g.drawTextMid(gtx, image.Pt(gtx.Dp(rowInset), cy), g.th.UISize, font.Medium, g.th.Text, row.label, labelMax)
+	}
 	value := row.value(g)
 	switch row.kind {
 	case settingToggle:
 		g.toggleSwitch(gtx, right, cy, value == "On")
 	case settingAction:
-		g.drawTextRightMid(gtx, image.Pt(right, cy), g.th.UISize, g.th.Accent, value)
+		g.drawTextRightMid(gtx, image.Pt(right, cy), g.th.SmallSize, g.th.Accent, value)
 	case settingStepper:
 		is, padHit := iconSizeSmall(gtx), gtx.Dp(4)
 		arrow := func(c *widget.Clickable, ic iconID, r image.Rectangle) {
@@ -702,7 +820,7 @@ func (d *settingsDialog) layoutRow(g *guiApp, gtx layout.Context, i int, row set
 			drawIcon(gtx, ic, image.Pt((r.Min.X+r.Max.X)/2, cy), is, col)
 		}
 		arrow(cNext, icChevronRight, image.Rect(right-is-padHit, 0, right+padHit, r.Dy()))
-		vw := g.drawTextRightMid(gtx, image.Pt(right-is-gtx.Dp(4), cy), g.th.UISize, g.th.Text, value)
+		vw := g.drawTextRightMid(gtx, image.Pt(right-is-gtx.Dp(4), cy), g.th.SmallSize, g.th.Text, value)
 		lx := right - is - gtx.Dp(8) - vw - is
 		arrow(cPrev, icChevronLeft, image.Rect(lx-padHit, 0, lx+is+padHit, r.Dy()))
 	}

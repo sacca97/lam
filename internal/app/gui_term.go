@@ -84,9 +84,11 @@ type termView struct {
 	// Smooth scrolling: sub is how many pixels of the row above the viewport
 	// show at the top, and pending is scrolling still to animate, in pixels
 	// (positive towards the newest output).
-	sub         float32
-	pending     float32
-	scrollFrame time.Time
+	sub          float32
+	pending      float32
+	scrollFrame  time.Time
+	noSmooth     bool
+	scrollSpeed  float32
 
 	contrast *contrastCache
 	style    ghosttyStyle
@@ -1250,8 +1252,17 @@ func (v *termView) scroll(ev pointer.Event, cell image.Point) {
 	toProgram := v.modes.mouse && !shift
 	altScroll := v.modes.altScreen && v.modes.altScroll && !shift
 	if !toProgram && !altScroll {
-		// Scrollback moves by pixels, animated, so wheel steps glide too.
-		v.pending += ev.Scroll.Y
+		dy := ev.Scroll.Y
+		if v.scrollSpeed > 0 {
+			dy *= v.scrollSpeed
+		}
+		if v.noSmooth {
+			v.pending, v.scrollFrame = 0, time.Time{}
+			v.scrollPixels(dy)
+		} else {
+			// Scrollback moves by pixels, animated, so wheel steps glide too.
+			v.pending += dy
+		}
 		v.lastScroll = time.Now()
 		return
 	}

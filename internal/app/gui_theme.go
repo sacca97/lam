@@ -122,7 +122,7 @@ func darkGUITheme() guiTheme {
 		},
 		ItemH:      34,
 		ItemRadius: 7,
-		HeaderH:    46,
+		HeaderH:    40,
 		Pad:        12,
 		TermPad:    14,
 		TitleSize:  18,

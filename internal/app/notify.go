@@ -134,9 +134,10 @@ func (w *finishWatcher) quiet(ref sessionRef, t finishTrack, screenRead bool, no
 // finishNotification is the title and text for an agent that finished: the
 // session's name, then its folder, and the host when it runs over SSH.
 func finishNotification(s sessionInfo, dir, backendName string) (title, body string) {
-	title = s.Name + " finished"
+	name := displayName(s)
+	title = name + " finished"
 	if s.Activity == agentBlocked {
-		title = s.Name + " needs you"
+		title = name + " needs you"
 	}
 	body = dir
 	if host, ok := strings.CutPrefix(backendName, "ssh:"); ok {
