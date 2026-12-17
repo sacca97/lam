@@ -673,9 +673,16 @@ func (g *guiApp) layoutPaneGrip(gtx layout.Context, name sessionRef, gp *guiPane
 }
 
 func (g *guiApp) paneDropTarget(src sessionRef, pos image.Point) (sessionRef, dropZone) {
-	for ref, st := range g.panes {
-		gp, ok := st.(*guiPane)
-		if !ok || !gp.seen || ref == src {
+	root := g.currentLayout()
+	if root == nil {
+		return sessionRef{}, dropNone
+	}
+	for ref := range paneLeaves(root) {
+		if ref == src {
+			continue
+		}
+		gp := g.pane(ref)
+		if gp == nil || gp.rect.Empty() {
 			continue
 		}
 		if pos.In(gp.rect) {

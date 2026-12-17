@@ -2,8 +2,9 @@ BINARY  := lam
 MODULE  := github.com/sacca97/lam
 PREFIX  ?= $(HOME)/.local
 BINDIR  ?= $(PREFIX)/bin
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS := -s -w -X $(MODULE)/internal/app.version=$(VERSION)
+VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+SERVER_HASH ?= $(shell { ls -1 go.mod go.sum cmd/lam/*.go internal/app/*.go 2>/dev/null | grep -vE '(_test\.go|/gui[^/]*\.go)$$' | sort | xargs cat; } | (sha256sum 2>/dev/null || shasum -a 256) | awk '{print $$1}')
+LDFLAGS     := -s -w -X $(MODULE)/internal/app.version=$(VERSION) -X $(MODULE)/internal/app.serverBuildHash=$(SERVER_HASH)
 
 # libghostty-vt (terminal emulator core) is built once into $(LIBGHOSTTY) by
 # scripts/build-libghostty.sh (pinned Zig + Ghostty commit); cgo finds it via pkg-config.
@@ -66,8 +67,17 @@ install: ## Install lam: lam.app and a lam command pointing into it on macOS; la
 	@if [ -f $(HOME)/.config/systemd/user/lam-daemon.service ] || [ -f $(HOME)/Library/LaunchAgents/com.lam.daemon.plist ]; then \
 		$(BINDIR)/$(BINARY) uninstall-service; \
 	fi
-	@# The lam just installed takes the running server over, or says how to restart it.
-	@"$(BINDIR)/$(BINARY)" server --upgrade || true
+	@# Only take the running server over if server-side code actually changed.
+	@mkdir -p "$(HOME)/.cache/lam"; \
+	hash_file="$(HOME)/.cache/lam/installed-server.sha256"; \
+	new_hash="$$( { ls -1 go.mod go.sum cmd/lam/*.go internal/app/*.go 2>/dev/null | grep -vE '(_test\.go|/gui[^/]*\.go)$$' | sort | xargs cat; } | (sha256sum 2>/dev/null || shasum -a 256) | awk '{print $$1}' )"; \
+	old_hash="$$(cat "$$hash_file" 2>/dev/null || true)"; \
+	if [ "$$new_hash" != "$$old_hash" ]; then \
+		"$(BINDIR)/$(BINARY)" server --upgrade || true; \
+		printf '%s\n' "$$new_hash" > "$$hash_file"; \
+	else \
+		echo "server unchanged; skipping server --upgrade"; \
+	fi
 	@case ":$$PATH:" in *":$(BINDIR):"*) ;; *) echo "warning: $(BINDIR) is not in PATH";; esac
 
 # macapp makes lam.app so Launchpad and Spotlight find the window. Its

@@ -176,14 +176,15 @@ func autoName(s sessionInfo) string {
 }
 
 // generatedName says whether name is one lam makes up for a new session:
-// a kind (shell, a launcher) or kind-folder, with -N when it was taken.
-func generatedName(name, cwd string) bool {
+// a kind (shell, a launcher) or kind-<anything> (e.g. kind-folder, kind-N).
+// Matching any kind- prefix ensures auto-labeling stays dynamic even after
+// the session's folder or foreground agent changes.
+func generatedName(name, _ string) bool {
 	if i := strings.LastIndexByte(name, '-'); i > 0 && strings.Trim(name[i+1:], "0123456789") == "" {
 		name = name[:i]
 	}
-	folder := sessionNameSlug(filepath.Base(filepath.Clean(cwd)))
 	for _, kind := range append([]string{kindShell, launcherTerminal, kindSession}, supportedLaunchers...) {
-		if name == kind || folder != "" && name == kind+"-"+folder {
+		if name == kind || strings.HasPrefix(name, kind+"-") {
 			return true
 		}
 	}

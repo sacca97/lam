@@ -38,13 +38,18 @@ const (
 
 func serverSocket() string { return filepath.Join(socketDir(), ".server.sock") }
 
+// serverBuildHash is injected at build time from server-side Go sources so
+// GUI-only rebuilds or updates with unchanged server code skip handoff.
+var serverBuildHash = ""
+
 // serverHello says which lam a server is, so a newer one can take over.
 type serverHello struct {
-	PID      int    `json:"pid"`
-	Built    int64  `json:"built"` // modification time of its executable, unix nanoseconds
-	Version  int    `json:"handoff"`
-	Protocol int    `json:"protocol"`       // protocolVersion; 0 from a lam from before it was said
-	Home     string `json:"home,omitempty"` // the home folder of its machine, for clients on another
+	PID        int    `json:"pid"`
+	Built      int64  `json:"built"` // modification time of its executable, unix nanoseconds
+	Version    int    `json:"handoff"`
+	Protocol   int    `json:"protocol"`              // protocolVersion; 0 from a lam from before it was said
+	Home       string `json:"home,omitempty"`        // the home folder of its machine, for clients on another
+	ServerHash string `json:"server_hash,omitempty"` // hash of server-side sources at build time
 }
 
 // binaryBuilt is when the lam at path was built (installed), for telling an
@@ -314,7 +319,7 @@ func (s *lamServer) answer(req request, payload []byte) ([]byte, error) {
 	switch req {
 	case reqHello:
 		home, _ := os.UserHomeDir()
-		return json.Marshal(serverHello{PID: os.Getpid(), Built: s.built, Version: servedHandoffVersion(), Protocol: protocolVersion, Home: home})
+		return json.Marshal(serverHello{PID: os.Getpid(), Built: s.built, Version: servedHandoffVersion(), Protocol: protocolVersion, Home: home, ServerHash: serverBuildHash})
 	case reqCreate:
 		var r createRequest
 		if err := json.Unmarshal(payload, &r); err != nil {
@@ -837,6 +842,9 @@ func upgradedServer(hello serverHello) error {
 
 // serverOlder reports whether hello is from a lam built before this one.
 func serverOlder(hello serverHello) bool {
+	if serverBuildHash != "" && hello.ServerHash != "" && serverBuildHash == hello.ServerHash {
+		return false
+	}
 	self, err := selfBinary()
 	if err != nil {
 		return false
