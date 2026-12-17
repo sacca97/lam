@@ -70,28 +70,38 @@ func ftInit() bool {
 // ftFace is one font file at one size, in one weight.
 type ftFace struct {
 	face            C.FT_Face
-	bold, oblique   bool // synthesized
+	mem             unsafe.Pointer // C-allocated font bytes for FT_New_Memory_Face
+	bold, oblique   bool           // synthesized
 	ascent, descent int
 }
 
 // openFTFace opens a font at px pixels. bold asks for a bold weight: a
 // variable font moves its weight axis, any other is emboldened.
 func openFTFace(f *fontFile, px float64, bold, oblique bool) *ftFace {
-	if f == nil || f.path == "" || f.path == "builtin" || !ftInit() {
+	if f == nil || (len(f.data) == 0 && (f.path == "" || f.path == "builtin")) || !ftInit() {
 		return nil
 	}
-	cpath := C.CString(f.path)
-	defer C.free(unsafe.Pointer(cpath))
 	var face C.FT_Face
-	if C.FT_New_Face(ftLib, cpath, C.FT_Long(f.index), &face) != 0 { //nolint:gocritic // dupSubExpr: cgo checks the Go pointer with a generated `0 == 0`
-		return nil
+	var mem unsafe.Pointer
+	if len(f.data) > 0 {
+		mem = C.CBytes(f.data)
+		if C.FT_New_Memory_Face(ftLib, (*C.FT_Byte)(mem), C.FT_Long(len(f.data)), C.FT_Long(f.index), &face) != 0 { //nolint:gocritic // dupSubExpr: cgo checks the Go pointer with a generated `0 == 0`
+			C.free(mem)
+			return nil
+		}
+	} else {
+		cpath := C.CString(f.path)
+		defer C.free(unsafe.Pointer(cpath))
+		if C.FT_New_Face(ftLib, cpath, C.FT_Long(f.index), &face) != 0 { //nolint:gocritic // dupSubExpr: cgo checks the Go pointer with a generated `0 == 0`
+			return nil
+		}
 	}
-	ff := &ftFace{face: face, oblique: oblique}
+	ff := &ftFace{face: face, mem: mem, oblique: oblique}
 	if bold && C.lam_ft_set_weight(ftLib, face, 700<<16) == 0 {
 		ff.bold = true
 	}
 	if C.FT_Set_Char_Size(face, 0, C.FT_F26Dot6(math.Round(px*64)), 72, 72) != 0 {
-		C.FT_Done_Face(face)
+		ff.close()
 		return nil
 	}
 	m := face.size.metrics
@@ -106,6 +116,10 @@ func (f *ftFace) close() {
 	if f.face != nil {
 		C.FT_Done_Face(f.face)
 		f.face = nil
+	}
+	if f.mem != nil {
+		C.free(f.mem)
+		f.mem = nil
 	}
 }
 
@@ -144,6 +158,16 @@ func (f *ftFace) draw(dst *image.Alpha, r rune, x, baseline int) bool {
 	return true
 }
 
+// ftGammaLUT lifts FreeType's linear coverage alpha (gamma ~1.45) to approximate
+// CoreText-style stem darkening on 1x Linux displays, avoiding thin/washed-out text.
+var ftGammaLUT = func() [256]byte {
+	var lut [256]byte
+	for i := range 256 {
+		lut[i] = byte(math.Round(math.Pow(float64(i)/255.0, 1.0/1.45) * 255.0))
+	}
+	return lut
+}()
+
 // ftMask turns a rendered glyph into an alpha mask, or nil for a pixel
 // mode lam does not draw. Rows run bottom-up when the pitch is negative.
 func ftMask(bm C.FT_Bitmap) *image.Alpha {
@@ -153,10 +177,7 @@ func ftMask(bm C.FT_Bitmap) *image.Alpha {
 	var alpha func(row []byte, x int) byte
 	switch bm.pixel_mode {
 	case C.FT_PIXEL_MODE_GRAY:
-		if pitch >= 0 {
-			return &image.Alpha{Pix: src, Stride: pitch, Rect: image.Rect(0, 0, w, h)}
-		}
-		alpha = func(row []byte, x int) byte { return row[x] }
+		alpha = func(row []byte, x int) byte { return ftGammaLUT[row[x]] }
 	case C.FT_PIXEL_MODE_MONO:
 		alpha = func(row []byte, x int) byte { return 255 * (row[x>>3] >> (7 - x&7) & 1) }
 	case C.FT_PIXEL_MODE_BGRA:

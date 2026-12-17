@@ -35,6 +35,6 @@ internal fun Client.sessionItems(): List<SessionItem> {
     val l = sessions()
     return (0 until l.len().toInt()).map {
         val s = l.get(it.toLong())
-        SessionItem(s.name, s.folder, s.command, s.active, s.unread)
+        SessionItem(s.name, s.folder, s.command, s.active, s.unread, s.blocked)
     }
 }

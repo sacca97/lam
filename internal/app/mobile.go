@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -47,7 +48,15 @@ func MobileConnectSSH(host string, opts SSHOptions) (*MobileLink, error) {
 		conn.Close()
 		return nil, err
 	}
-	dial := func(time.Duration) (net.Conn, error) { return conn.client.Dial("unix", socket) }
+	dial := func(timeout time.Duration) (net.Conn, error) {
+		ctx := context.Background()
+		if timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+		return conn.client.DialContext(ctx, "unix", socket)
+	}
 	return &MobileLink{c: &lamClient{host: host, dial: dial}, ssh: conn}, nil
 }
 
@@ -109,11 +118,18 @@ func (l *MobileLink) CreateSession(launcher, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	name := launcherSessionName(launcher, existing)
-	if err := l.c.Create(name, cwd, command); err != nil {
-		return "", err
+	for range 64 {
+		name := launcherSessionName(launcher, existing)
+		err := l.c.Create(name, cwd, command)
+		if err == nil {
+			return name, nil
+		}
+		if !strings.Contains(err.Error(), "already exists") {
+			return "", err
+		}
+		existing = append(existing, sessionInfo{Name: name})
 	}
-	return name, nil
+	return "", fmt.Errorf("no free session name")
 }
 
 // Done is closed when the connection is lost.

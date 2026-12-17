@@ -605,6 +605,9 @@ var settingRows = []settingRow{
 func (g *guiApp) changeSetting(row, step int) {
 	settingRows[row].change(g, step)
 	saveSettings(g.settings)
+	if g.win != nil {
+		g.win.Invalidate()
+	}
 }
 
 const (
@@ -670,9 +673,11 @@ func (d *settingsDialog) layoutRow(g *guiApp, gtx layout.Context, i int, row set
 	case cPrev.Clicked(gtx):
 		d.row = i
 		g.changeSetting(i, -1)
+		gtx.Execute(op.InvalidateCmd{})
 	case cNext.Clicked(gtx), c.Clicked(gtx):
 		d.row = i
 		g.changeSetting(i, 1)
+		gtx.Execute(op.InvalidateCmd{})
 	}
 	defer clickAt(gtx, c, r, func(gtx layout.Context) {
 		g.rowBackground(gtx, r.Size(), i == d.row, c.Hovered() || cPrev.Hovered() || cNext.Hovered())

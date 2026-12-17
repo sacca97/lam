@@ -106,6 +106,7 @@ func (s *lamServer) enter() bool {
 		return false
 	}
 	s.answering++
+	s.checkIdleLocked()
 	return true
 }
 
@@ -116,6 +117,7 @@ func (s *lamServer) leave() {
 	if s.answering == 0 {
 		s.answered.Broadcast()
 	}
+	s.checkIdleLocked()
 }
 
 // runServer is the body of `lam server`.
@@ -489,7 +491,7 @@ func (s *lamServer) create(req createRequest) error {
 	}
 	s.starting[req.Name] = struct{}{}
 	s.mu.Unlock()
-	h, err := startHostSession(req.Name, req.CWD, req.Command, req.Env)
+	h, err := startHostSession(req.Name, req.CWD, req.Command, req.Env, req.Named)
 	s.mu.Lock()
 	delete(s.starting, req.Name)
 	if err == nil {
@@ -683,7 +685,7 @@ func (w *sessionWatch) listEvery() time.Duration {
 // checkIdleLocked arms the exit of a server left with no sessions, or exits
 // one that was told to stop once its last session ended.
 func (s *lamServer) checkIdleLocked() {
-	if len(s.sessions) > 0 || len(s.starting) > 0 || s.phase == serverHandingOff {
+	if len(s.sessions) > 0 || len(s.starting) > 0 || s.answering > 0 || s.phase == serverHandingOff {
 		if s.idle != nil {
 			s.idle.Stop()
 			s.idle = nil
@@ -706,7 +708,7 @@ func (s *lamServer) checkIdleLocked() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.idle = nil
-			if len(s.sessions) == 0 && len(s.starting) == 0 && s.watching == 0 && s.phase == serverServing {
+			if len(s.sessions) == 0 && len(s.starting) == 0 && s.answering == 0 && s.watching == 0 && s.phase == serverServing {
 				s.phase = serverStopping
 				s.exitLocked()
 			}
@@ -724,6 +726,9 @@ func serverIdle() time.Duration {
 // exitLocked closes the server socket, so the next client starts a new
 // server, and ends runServer.
 func (s *lamServer) exitLocked() {
+	if s.phase == serverHanded {
+		return
+	}
 	select {
 	case <-s.done:
 		return
@@ -741,10 +746,16 @@ func (s *lamServer) exitLocked() {
 // shutdown): they stay in the restore list, as with a host of their own.
 func (s *lamServer) stopAll(sig os.Signal) {
 	s.mu.Lock()
+	if s.phase == serverHanded {
+		s.mu.Unlock()
+		return
+	}
 	s.phase = serverStopping
 	list := make([]*hostSession, 0, len(s.sessions))
 	for h := range s.sessions {
-		list = append(list, h)
+		if h.currentState() != hostHanded {
+			list = append(list, h)
+		}
 	}
 	s.checkIdleLocked()
 	s.mu.Unlock()
@@ -761,18 +772,26 @@ func noServer(err error) bool {
 	return errors.As(err, &op) && op.Op == "dial"
 }
 
-// startServerProcess starts `lam server` detached, so it outlives lam.
-func startServerProcess(args ...string) error {
+// startServerProcess starts `lam server` detached, so it outlives lam, and
+// returns a channel that receives its exit error if it exits while we run.
+func startServerProcess(args ...string) (<-chan error, error) {
 	self, err := serverBinary()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	p, err := spawnDetached(self, append([]string{self, "server"}, args...))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	go func() { _, _ = p.Wait() }() // reap it if it exits while we run; it does not depend on us
-	return nil
+	done := make(chan error, 1)
+	go func() {
+		st, err := p.Wait()
+		if err == nil && !st.Success() {
+			err = fmt.Errorf("exited: %s", st)
+		}
+		done <- err
+	}() // reap it if it exits while we run; it does not depend on us
+	return done, nil
 }
 
 // ensureServer makes sure a server runs, and that it is not older than this
@@ -781,7 +800,7 @@ func startServerProcess(args ...string) error {
 func ensureServer() error {
 	hello, err := localClient.hello(300 * time.Millisecond)
 	if err != nil {
-		if err := startServerProcess(); err != nil {
+		if _, err := startServerProcess(); err != nil {
 			return err
 		}
 		wait := 2 * time.Millisecond
@@ -838,12 +857,24 @@ func upgradeServer(old serverHello) error {
 	if old.Version != handoffVersion {
 		return fmt.Errorf("the running server cannot hand its sessions over (version %d)", old.Version)
 	}
-	if err := startServerProcess("--takeover"); err != nil {
+	done, err := startServerProcess("--takeover")
+	if err != nil {
 		return err
 	}
-	for deadline := time.Now().Add(handoffTimeout + 5*time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(handoffTimeout + 5*time.Second); time.Now().Before(deadline); {
 		if hello, err := localClient.hello(200 * time.Millisecond); err == nil && hello.PID != old.PID {
 			return nil
+		}
+		select {
+		case err := <-done:
+			if hello, herr := localClient.hello(200 * time.Millisecond); herr == nil && hello.PID != old.PID {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("the new server exited before taking over: %w", err)
+			}
+			return errors.New("the new server exited before taking over")
+		case <-time.After(20 * time.Millisecond):
 		}
 	}
 	return errors.New("the new server did not take over")
@@ -864,7 +895,11 @@ func upgradeServerIfOlder() error {
 var errNoServer = errors.New("no lam server")
 
 func serverCreate(name, cwd, command string) error {
-	req, _ := json.Marshal(createRequest{Name: name, CWD: cwd, Command: command, Env: os.Environ()})
+	return serverCreateNamed(name, cwd, command, false)
+}
+
+func serverCreateNamed(name, cwd, command string, named bool) error {
+	req, _ := json.Marshal(createRequest{Name: name, CWD: cwd, Command: command, Env: os.Environ(), Named: named})
 	var lastErr error
 	for range 50 {
 		err := ensureServer()

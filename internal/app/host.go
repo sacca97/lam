@@ -340,7 +340,7 @@ func (h *hostSession) stopBySignal(sig os.Signal) {
 
 // startHostSession starts a session in this process: its command on a pty,
 // and the emulator. run then serves it until it ends.
-func startHostSession(name, cwd, command string, env []string) (*hostSession, error) {
+func startHostSession(name, cwd, command string, env []string, named bool) (*hostSession, error) {
 	cmd := exec.Command("sh", "-c", paneCommand(command))
 	cmd.Dir = cwd
 	pane := rand.Text()
@@ -360,7 +360,7 @@ func startHostSession(name, cwd, command string, env []string) (*hostSession, er
 	if cwd == "" {
 		cwd, _ = startDirectory()
 	}
-	meta := sessionMeta{Name: name, PID: cmd.Process.Pid, CWD: cwd, Command: command, Created: time.Now(), Pane: pane}
+	meta := sessionMeta{Name: name, PID: cmd.Process.Pid, CWD: cwd, Command: command, Created: time.Now(), Named: named, Pane: pane}
 	h := newHostSessionState(meta, ptmx, hostDefaultCols, hostDefaultRows)
 	if err := h.openTerminal(""); err != nil {
 		_ = cmd.Process.Kill()

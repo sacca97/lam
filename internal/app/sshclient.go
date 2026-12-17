@@ -636,9 +636,11 @@ func GenerateSSHKey(path, comment string) (string, error) {
 		return "", err
 	}
 	if err := f.Close(); err != nil {
+		os.Remove(path)
 		return "", err
 	}
 	if err := os.WriteFile(path+".pub", []byte(line+"\n"), 0o644); err != nil {
+		os.Remove(path)
 		return "", err
 	}
 	return line, nil

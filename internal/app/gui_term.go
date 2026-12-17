@@ -84,8 +84,9 @@ type termView struct {
 	// Smooth scrolling: sub is how many pixels of the row above the viewport
 	// show at the top, and pending is scrolling still to animate, in pixels
 	// (positive towards the newest output).
-	sub     float32
-	pending float32
+	sub         float32
+	pending     float32
+	scrollFrame time.Time
 
 	contrast *contrastCache
 	style    ghosttyStyle
@@ -190,7 +191,7 @@ func (v *termView) attach(p *embedded) {
 	v.enc, _ = gh.NewKeyEncoder()
 	v.kev, _ = gh.NewKeyEvent()
 	v.applyColors()
-	v.sel, v.sub, v.pending = termSelection{}, 0, 0
+	v.sel, v.sub, v.pending, v.scrollFrame = termSelection{}, 0, 0, time.Time{}
 	v.blinkStart = time.Now()
 }
 
@@ -309,13 +310,18 @@ func (v *termView) update() {
 	var dirty gh.RenderStateDirty
 	v.withTerminal(func(t *gh.Terminal) {
 		_ = v.rs.Update(t)
-		if dirty, _ = v.rs.Dirty(); dirty != gh.RenderStateDirtyFalse || v.full || v.rows == 0 {
-			v.readModes(t)
-		}
+		dirty, _ = v.rs.Dirty()
+		v.readModes(t)
 	})
 	if g := v.fb.gen.Load(); g != v.fbGen {
 		v.fbGen, v.full = g, true
 		clear(v.font.glyphs) // missing glyphs may have a font now
+	}
+	if c, err := v.rs.Colors(); err == nil {
+		if *c != v.colors {
+			v.colors = *c
+			v.full = true
+		}
 	}
 	if dirty == gh.RenderStateDirtyFalse && !v.full && v.rows > 0 && len(v.lines) == v.rows+1 {
 		// Dirty tracks rows, not the cursor: moving it along a line (the
@@ -868,13 +874,27 @@ func (v *termView) Layout(gtx layout.Context, focused bool) layout.Dimensions {
 	size := gtx.Constraints.Max
 	v.handlePointer(gtx, size)
 	if v.pending != 0 && v.font != nil {
-		step := v.pending * 0.35
-		if abs32(v.pending) < 1.5 {
+		dt := 1.0 / 60.0
+		if !v.scrollFrame.IsZero() {
+			if d := gtx.Now.Sub(v.scrollFrame).Seconds(); d > 0 && d < 0.1 {
+				dt = d
+			}
+		}
+		v.scrollFrame = gtx.Now
+		frac := float32(1 - math.Exp(-18*dt))
+		step := v.pending * frac
+		if abs32(v.pending) < 0.75 {
 			step = v.pending
 		}
 		v.pending -= step
 		v.scrollPixels(step)
-		gtx.Execute(op.InvalidateCmd{})
+		if v.pending != 0 {
+			gtx.Execute(op.InvalidateCmd{})
+		} else {
+			v.scrollFrame = time.Time{}
+		}
+	} else {
+		v.scrollFrame = time.Time{}
 	}
 	v.update()
 	paint.FillShape(gtx.Ops, rgbOf(v.colors.Background), clip.Rect{Max: size}.Op())
@@ -1240,8 +1260,12 @@ func (v *termView) scroll(ev pointer.Event, cell image.Point) {
 	if lines == 0 {
 		return
 	}
-	v.scrollAcc -= float32(lines * v.font.cellH)
 	steps := min(abs(lines), 10)
+	signedSteps := steps
+	if lines < 0 {
+		signedSteps = -steps
+	}
+	v.scrollAcc -= float32(signedSteps * v.font.cellH)
 	if toProgram {
 		button := uv.MouseWheelDown
 		if lines < 0 {
@@ -1272,7 +1296,10 @@ func (v *termView) withTerminal(f func(*gh.Terminal)) {
 
 func (v *termView) scrollLines(n int) {
 	v.sub, v.pending = 0, 0
-	v.withTerminal(func(t *gh.Terminal) { t.ScrollViewportDelta(n) })
+	v.withTerminal(func(t *gh.Terminal) {
+		t.ScrollViewportDelta(n)
+		v.scrollbar, _ = t.Scrollbar()
+	})
 	v.lastScroll = time.Now()
 }
 

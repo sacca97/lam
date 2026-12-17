@@ -19,6 +19,7 @@ import (
 var (
 	dirMu   sync.Mutex
 	dataDir string
+	keyMu   sync.Mutex
 )
 
 // SetDataDir sets the app's private directory, where the device key and
@@ -52,12 +53,25 @@ func keyPath() (string, error) {
 // PublicKey returns the device key as an authorized_keys line, creating the
 // key on first use.
 func PublicKey() (string, error) {
+	keyMu.Lock()
+	defer keyMu.Unlock()
 	path, err := keyPath()
 	if err != nil {
 		return "", err
 	}
 	if data, err := os.ReadFile(path + ".pub"); err == nil {
 		return strings.TrimSpace(string(data)), nil
+	}
+	if data, err := os.ReadFile(path); err == nil {
+		signer, err := ssh.ParsePrivateKey(data)
+		if err != nil {
+			return "", err
+		}
+		line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + " lam-android"
+		if err := os.WriteFile(path+".pub", []byte(line+"\n"), 0o644); err != nil {
+			return "", err
+		}
+		return line, nil
 	}
 	return app.GenerateSSHKey(path, "lam-android")
 }
@@ -77,6 +91,7 @@ type Session struct {
 	Folder   string
 	Command  string
 	Active   bool // producing output now
+	Blocked  bool // waiting for user input
 	Unread   bool
 	Attached int // clients attached
 }
@@ -202,7 +217,8 @@ func (c *Client) Sessions() (*SessionList, error) {
 	for _, s := range list {
 		out.items = append(out.items, &Session{
 			Name: s.Name, Folder: s.CWD, Command: s.Command,
-			Active: s.Activity == "active", Unread: s.Unread, Attached: s.Clients,
+			Active: s.Activity == "active", Blocked: s.Activity == "blocked",
+			Unread: s.Unread, Attached: s.Clients,
 		})
 	}
 	return out, nil

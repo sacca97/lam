@@ -29,7 +29,9 @@ class FinishDetector(
             seen += s.name
             if (isShell(s.command)) continue
             val since = activeSince[s.name]
-            if (s.working) {
+            if (s.blocked) {
+                quietSince.remove(s.name)
+            } else if (s.working) {
                 quietSince.remove(s.name)
                 if (since == null) activeSince[s.name] = now
             } else if (since != null) {

@@ -400,6 +400,7 @@ func (g *guiApp) sessionRowClicks(gtx layout.Context, s sessionInfo, click *widg
 		if ev.NumClicks == 2 {
 			g.openRename(s)
 		}
+		gtx.Execute(op.InvalidateCmd{})
 	}
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: (*rightClick)(click), Kinds: pointer.Press})
@@ -408,6 +409,7 @@ func (g *guiApp) sessionRowClicks(gtx layout.Context, s sessionInfo, click *widg
 		}
 		if pe, ok := ev.(pointer.Event); ok && pe.Buttons.Contain(pointer.ButtonSecondary) {
 			g.openRowMenu(s)
+			gtx.Execute(op.InvalidateCmd{})
 		}
 	}
 }
@@ -420,8 +422,12 @@ func (g *guiApp) drawRowProject(gtx layout.Context, s sessionInfo, pt image.Poin
 	if p == "" || strings.Contains(displayName(s), p) {
 		return 0
 	}
-	_, pw, _ := g.shape(gtx, g.th.TinySize, font.Normal, p, max(1, room/2))
-	g.drawTextRightMid(gtx, pt, g.th.TinySize, g.th.TextFaint, p)
+	gl, pw, _ := g.shape(gtx, g.th.TinySize, font.Normal, p, max(1, room/2))
+	if len(gl) == 0 {
+		return 0
+	}
+	asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
+	g.paintGlyphs(gtx, gl, image.Pt(pt.X-pw, pt.Y+(asc-desc)/2), g.th.TextFaint)
 	return pw + gtx.Dp(8)
 }
 
@@ -632,6 +638,9 @@ func (g *guiApp) clickMachine(host string, connected, up bool) {
 		g.link.Load().Reconnect()
 	default:
 		g.toggleHost(host)
+	}
+	if g.win != nil {
+		g.win.Invalidate()
 	}
 }
 

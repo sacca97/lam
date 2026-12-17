@@ -72,10 +72,10 @@ const (
 // one: a handoff waits for those being answered and refuses new ones as busy.
 func (r request) changesSessions() bool {
 	switch r {
-	case reqCreate, reqAttach, reqKill, reqRename, reqSend, reqClearUnread:
+	case reqCreate, reqAttach, reqKill, reqRename, reqSend, reqClearUnread, reqRestore:
 		return true
 	case reqHello, reqHandoff, reqWatch, reqList, reqHistory, reqFollowHistory, reqStatus,
-		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable:
+		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqDiscardRestorable:
 	}
 	return false
 }
@@ -103,6 +103,7 @@ type createRequest struct {
 	CWD     string   `json:"cwd"`
 	Command string   `json:"command"`
 	Env     []string `json:"env"`
+	Named   bool     `json:"named,omitempty"`
 }
 
 // attachRequest asks for a session's stream. With History the first frame
@@ -155,7 +156,11 @@ type serverRefusal string
 func (e serverRefusal) Error() string { return string(e) }
 
 // maxFramePayload bounds what a peer may make us allocate.
-const maxFramePayload = 16 << 20
+// maxHandoffPayload bounds trusted internal handoff state frames.
+const (
+	maxFramePayload   = 32 << 20
+	maxHandoffPayload = 256 << 20
+)
 
 const maxReusableFramePayload = 256 << 10
 
@@ -195,12 +200,21 @@ func readRawFrame(r io.Reader) (typ byte, payload []byte, err error) {
 	return readRawFrameInto(r, &hdr, nil)
 }
 
+func readRawFrameLimit(r io.Reader, limit uint32) (typ byte, payload []byte, err error) {
+	var hdr [5]byte
+	return readRawFrameIntoLimit(r, &hdr, nil, limit)
+}
+
 func readRawFrameInto(r io.Reader, hdr *[5]byte, buf []byte) (typ byte, payload []byte, err error) {
+	return readRawFrameIntoLimit(r, hdr, buf, maxFramePayload)
+}
+
+func readRawFrameIntoLimit(r io.Reader, hdr *[5]byte, buf []byte, limit uint32) (typ byte, payload []byte, err error) {
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return 0, nil, err
 	}
 	n := binary.BigEndian.Uint32(hdr[1:])
-	if n > maxFramePayload {
+	if n > limit {
 		return 0, nil, fmt.Errorf("frame too large: %d bytes", n)
 	}
 	if buf == nil || int(n) > cap(buf) {

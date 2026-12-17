@@ -73,10 +73,15 @@ func (s *lamServer) handOff(conn *net.UnixConn) {
 			unix.Close(fd)
 		}
 	}()
-	err := s.sendSessions(conn, list, &fds)
+	stateSent, err := s.sendSessions(conn, list, &fds)
 	if err != nil {
 		logEvent("server %d keeps its sessions: %v", os.Getpid(), err)
-		refuse(err)
+		if !stateSent {
+			refuse(err)
+		}
+		// Close conn before resuming so the new server cannot see a commit
+		// frame after we decide to keep the sessions.
+		_ = conn.Close()
 		for _, h := range list {
 			h.resume()
 		}
@@ -88,18 +93,21 @@ func (s *lamServer) handOff(conn *net.UnixConn) {
 		s.mu.Unlock()
 		return
 	}
-	// The new server has everything: stop accepting, so what comes now waits
-	// for it, let sessions that were ending finish their cleanup, and go
+	// The new server has everything: commit, stop accepting, tell it to
+	// activate, let sessions that were ending finish their cleanup, and go
 	// without touching anything else.
 	logEvent("server %d handed %d sessions over", os.Getpid(), len(list))
 	s.mu.Lock()
 	s.phase = serverHanded
 	s.mu.Unlock()
+	s.ln.SetUnlinkOnClose(false)
 	_ = s.ln.SetDeadline(time.Now())
 	if s.reports != nil {
 		s.reports.SetUnlinkOnClose(false) // the socket file is the new server's now
 		_ = s.reports.SetDeadline(time.Now())
 	}
+	_ = conn.SetWriteDeadline(time.Now().Add(handoffTimeout))
+	_ = writeFrame(conn, answerAck, nil)
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if !s.anyEnding() {
 			break
@@ -133,17 +141,18 @@ func (s *lamServer) beginHandoff() ([]*hostSession, bool) {
 }
 
 // sendSessions sends list to the new server on conn and waits for it to
-// take them.
-func (s *lamServer) sendSessions(conn *net.UnixConn, list []*hostSession, fds *[]int) error {
+// confirm it has adopted them. It reports whether answerState was already
+// written on conn.
+func (s *lamServer) sendSessions(conn *net.UnixConn, list []*hostSession, fds *[]int) (bool, error) {
 	st := handoffState{Version: handoffVersion} // ServerFD 0: the listener goes first
 	fd, err := dupFD(s.ln)
 	if err != nil {
-		return err
+		return false, err
 	}
 	*fds = append(*fds, fd)
 	if s.reports != nil {
 		if fd, err = dupFD(s.reports); err != nil {
-			return err
+			return false, err
 		}
 		st.ReportFD = len(*fds)
 		*fds = append(*fds, fd)
@@ -151,20 +160,20 @@ func (s *lamServer) sendSessions(conn *net.UnixConn, list []*hostSession, fds *[
 	for _, h := range list {
 		hs, err := h.handOver(fds)
 		if err != nil {
-			return fmt.Errorf("session %s: %w", h.currentName(), err)
+			return false, fmt.Errorf("session %s: %w", h.currentName(), err)
 		}
 		st.Sessions = append(st.Sessions, hs)
 	}
 	st.FDs = len(*fds)
 	data, err := json.Marshal(st)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := writeFrame(conn, answerState, data); err != nil {
-		return err
+		return true, err
 	}
 	if err := sendFDs(conn, *fds); err != nil {
-		return err
+		return true, err
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(handoffTimeout))
 	typ, ack, err := readRawFrame(conn)
@@ -176,7 +185,7 @@ func (s *lamServer) sendSessions(conn *net.UnixConn, list []*hostSession, fds *[
 			h.setState(hostHandingOff, hostHanded)
 		}
 	}
-	return err
+	return true, err
 }
 
 func (s *lamServer) anyEnding() bool {
@@ -343,6 +352,19 @@ func (s *lamServer) receive(conn *net.UnixConn) error {
 	if werr := writeFrame(conn, answerAck, refusal); err == nil {
 		err = werr
 	}
+	if err == nil {
+		// Wait for the old server's final commit frame before activating
+		// adopted sessions: if it timed out or aborted, it closes conn
+		// without committing and resumes the sessions itself.
+		_ = conn.SetReadDeadline(time.Now().Add(handoffTimeout))
+		typ, commit, rerr := readRawFrame(conn)
+		switch {
+		case rerr != nil:
+			err = fmt.Errorf("the running server did not commit handoff: %w", rerr)
+		case answer(typ) != answerAck || len(commit) > 0:
+			err = fmt.Errorf("the running server aborted handoff: %s", commit)
+		}
+	}
 	if err != nil {
 		for _, h := range adopted {
 			h.ptmx.Close()
@@ -396,7 +418,7 @@ func closeIf(l *net.UnixListener) {
 func readHandoffState(conn *net.UnixConn) (handoffState, []int, error) {
 	_ = conn.SetReadDeadline(time.Now().Add(handoffTimeout))
 	var st handoffState
-	typ, payload, err := readRawFrame(conn)
+	typ, payload, err := readRawFrameLimit(conn, maxHandoffPayload)
 	if err != nil {
 		return st, nil, err
 	}

@@ -95,22 +95,83 @@ func (ls paneLayouts) of(name sessionRef) *paneSplit {
 	return nil
 }
 
+// dropZone is where a dragged pane lands relative to a target pane.
+type dropZone uint8
+
+const (
+	dropNone dropZone = iota
+	dropLeft
+	dropRight
+	dropTop
+	dropBottom
+	dropSwap
+)
+
 // place puts name next to at, taking it out of any layout it was in.
 func (ls *paneLayouts) place(at, name sessionRef, dir splitDir) {
+	ls.placeEdge(at, name, dir, false)
+}
+
+func (ls *paneLayouts) placeEdge(at, name sessionRef, dir splitDir, before bool) {
 	if at.Name == "" || name.Name == "" || at == name {
 		return
 	}
 	ls.drop(name)
+	makeSplit := func(existing *paneLeaf) *paneSplit {
+		if before {
+			return &paneSplit{dir: dir, ratio: 0.5, a: &paneLeaf{name}, b: existing}
+		}
+		return &paneSplit{dir: dir, ratio: 0.5, a: existing, b: &paneLeaf{name}}
+	}
 	if l := ls.of(at); l != nil {
 		mapLeaves(l, func(l *paneLeaf) paneNode {
 			if l.ref == at {
-				return &paneSplit{dir: dir, ratio: 0.5, a: l, b: &paneLeaf{name}}
+				return makeSplit(l)
 			}
 			return l
 		})
 		return
 	}
-	*ls = append(*ls, &paneSplit{dir: dir, ratio: 0.5, a: &paneLeaf{at}, b: &paneLeaf{name}})
+	*ls = append(*ls, makeSplit(&paneLeaf{at}))
+}
+
+// move repositions name relative to target according to zone (left, right,
+// top, bottom, or swap in place).
+func (ls *paneLayouts) move(name, target sessionRef, zone dropZone) bool {
+	if name.Name == "" || target.Name == "" || name == target || zone == dropNone {
+		return false
+	}
+	switch zone {
+	case dropLeft:
+		ls.placeEdge(target, name, splitRight, true)
+	case dropRight:
+		ls.placeEdge(target, name, splitRight, false)
+	case dropTop:
+		ls.placeEdge(target, name, splitDown, true)
+	case dropBottom:
+		ls.placeEdge(target, name, splitDown, false)
+	case dropSwap:
+		l := ls.of(target)
+		if l == nil {
+			return false
+		}
+		// If name is in a different layout, drop it first? Only swap within the same layout.
+		if ls.of(name) != l {
+			return false
+		}
+		mapLeaves(l, func(leaf *paneLeaf) paneNode {
+			switch leaf.ref {
+			case name:
+				leaf.ref = target
+			case target:
+				leaf.ref = name
+			}
+			return leaf
+		})
+	default:
+		return false
+	}
+	return true
 }
 
 // drop takes sessions out of their layouts and reports whether any was in one.

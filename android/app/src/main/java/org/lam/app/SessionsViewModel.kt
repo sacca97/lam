@@ -16,6 +16,7 @@ data class SessionItem(
     val command: String,
     val working: Boolean,
     val unread: Boolean,
+    val blocked: Boolean = false,
 )
 
 data class SessionsState(

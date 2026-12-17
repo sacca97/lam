@@ -354,6 +354,7 @@ class TerminalActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (::view.isInitialized) Pool.view = view
         onScreen = currentName
     }
 

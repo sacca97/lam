@@ -116,7 +116,8 @@ func createCLISession(request cliSessionRequest) (sessionInfo, error) {
 	}
 
 	name := strings.TrimSpace(request.Name)
-	if name == "" {
+	named := name != ""
+	if !named {
 		sessions, err := listSessionsWithError()
 		if err != nil {
 			return sessionInfo{}, fmt.Errorf("list sessions: %w", err)
@@ -126,11 +127,11 @@ func createCLISession(request cliSessionRequest) (sessionInfo, error) {
 	if err := validSessionName(name); err != nil {
 		return sessionInfo{}, err
 	}
-	if err := newSession(name, cwd, command); err != nil {
+	if err := serverCreateNamed(name, cwd, command, named); err != nil {
 		return sessionInfo{}, fmt.Errorf("create session: %w", err)
 	}
 	rememberSelectedSession(name)
-	return sessionInfo{Name: name, CWD: cwd, Command: command}, nil
+	return sessionInfo{Name: name, CWD: cwd, Command: command, Named: named}, nil
 }
 
 func sessionCommand(args []string) string {

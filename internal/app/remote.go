@@ -356,12 +356,16 @@ func (l *remoteLink) forwardAfresh() error {
 // helloed asks the host's server who it is, and keeps its home folder.
 func (l *remoteLink) helloed() error {
 	hello, err := l.hello(5 * time.Second)
-	if err == nil {
-		l.mu.Lock()
-		l.home = hello.Home
-		l.mu.Unlock()
+	if err != nil {
+		return err
 	}
-	return err
+	if hello.Protocol != protocolVersion {
+		return &protocolMismatchError{remote: hello.Protocol}
+	}
+	l.mu.Lock()
+	l.home = hello.Home
+	l.mu.Unlock()
+	return nil
 }
 
 // remoteRetryDelays is the wait after each failed attempt; the last repeats.

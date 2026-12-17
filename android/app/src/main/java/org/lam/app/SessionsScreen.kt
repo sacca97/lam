@@ -165,6 +165,7 @@ fun SessionsScreen(onDisconnect: () -> Unit, vm: SessionsViewModel = viewModel()
 internal fun SessionRow(s: SessionItem, selected: Boolean = false, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val (status, color) = when {
+        s.blocked -> "needs you" to scheme.tertiary
         s.working -> "working" to scheme.primary
         s.unread -> "needs you" to scheme.tertiary
         else -> "" to scheme.onSurfaceVariant
@@ -177,7 +178,7 @@ internal fun SessionRow(s: SessionItem, selected: Boolean = false, onClick: () -
         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(10.dp).clip(CircleShape)
-                    .background(if (s.working || s.unread) color else scheme.outlineVariant),
+                    .background(if (s.blocked || s.working || s.unread) color else scheme.outlineVariant),
             )
             Column(Modifier.padding(start = 14.dp)) {
                 Text(s.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (selected) scheme.primary else scheme.onSurface)

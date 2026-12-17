@@ -40,8 +40,18 @@ func writeAll(w io.Writer, data []byte) error {
 // nothing written instead of blocking, and a large paste would be cut off. The
 // write is retried while the reader catches up, for up to ptyWriteStall.
 func writePTY(w io.Writer, data []byte) error {
+	type writeDeadliner interface {
+		SetWriteDeadline(time.Time) error
+	}
+	dw, hasDeadline := w.(writeDeadliner)
+	if hasDeadline {
+		defer func() { _ = dw.SetWriteDeadline(time.Time{}) }()
+	}
 	deadline := time.Now().Add(ptyWriteStall)
 	for len(data) > 0 {
+		if hasDeadline {
+			_ = dw.SetWriteDeadline(deadline)
+		}
 		n, err := w.Write(data)
 		if n > 0 {
 			data = data[n:]

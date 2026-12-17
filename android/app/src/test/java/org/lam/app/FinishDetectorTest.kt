@@ -4,7 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class FinishDetectorTest {
-    private fun s(working: Boolean, command: String = "claude") = SessionItem("a", "/p", command, working, false)
+    private fun s(working: Boolean, command: String = "claude", blocked: Boolean = false) =
+        SessionItem("a", "/p", command, working, false, blocked)
     private val sec = 1000L
 
     @Test fun finishesAfterLongWorkAndQuiet() {
@@ -50,5 +51,12 @@ class FinishDetectorTest {
         for (i in 0..3) { d.update(listOf(s(true)), t); t += 10 * sec }
         t += 120 * sec // the phone slept
         for (i in 0..5) { assertEquals(0, d.update(listOf(s(false)), t).size); t += 10 * sec }
+    }
+
+    @Test fun blockedDoesNotFinish() {
+        val d = FinishDetector()
+        var t = 100 * sec
+        for (i in 0..3) { d.update(listOf(s(true)), t); t += 10 * sec } // 30 s of work
+        for (i in 0..5) { assertEquals(0, d.update(listOf(s(false, blocked = true)), t).size); t += 10 * sec }
     }
 }

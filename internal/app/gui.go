@@ -124,6 +124,7 @@ type guiApp struct {
 	splits         atomic.Bool
 	layoutRevision uint64
 	dividers       map[*paneSplit]*divider  // the splits' dividers under the pointer
+	paneDrag       paneDragState            // in-progress split pane drag-to-move
 	panes          map[sessionRef]paneState // the sessions started or attached for drawing
 	zoomed         bool                     // the selected pane fills the main area
 	probe          *termView                // measures the grid of a pane not attached yet
@@ -683,6 +684,9 @@ func (g *guiApp) selectSession(name sessionRef) {
 		rememberSelectedSessionAsync(name.Name)
 	}
 	go g.clearUnread(name)
+	if g.win != nil {
+		g.win.Invalidate()
+	}
 }
 
 func (g *guiApp) stepSession(step int) {
@@ -714,6 +718,9 @@ func (g *guiApp) toggleHost(host string) {
 	}
 	slices.Sort(g.settings.FoldedHosts)
 	saveSettings(g.settings)
+	if g.win != nil {
+		g.win.Invalidate()
+	}
 }
 
 // ensureShell starts a shell when the machine has no sessions at all, so the
@@ -1126,6 +1133,7 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 	if _, split := g.currentLayout().(*paneSplit); split {
 		if btn(clickID{name: "zoom"}, "Zoom  "+keyZoom.String(), false, icon(map[bool]iconID{false: icZoomIn, true: icZoomOut}[g.zoomed])) {
 			g.zoomed = !g.zoomed
+			gtx.Execute(op.InvalidateCmd{})
 		}
 	}
 	if btn(clickID{name: "rename"}, "Rename  "+keyRename.String(), false, icon(icPencil)) {
@@ -1430,6 +1438,9 @@ func (g *guiApp) groupByState() bool { return g.settings.GUIGroup == "state" }
 func (g *guiApp) setGroupByState(on bool) {
 	g.settings.GUIGroup = map[bool]string{true: "state"}[on]
 	saveSettings(g.settings)
+	if g.win != nil {
+		g.win.Invalidate()
+	}
 }
 
 // sidebarRows lists the sessions shown as herdr's window lists its spaces:
@@ -1523,7 +1534,7 @@ func (g *guiApp) sidebarUnits(list []sessionInfo, host string) []sidebarUnit {
 		u := sidebarUnit{start: len(b.members)}
 		if l := b.layoutOf[list[i].ref()]; l != nil {
 			for name := range paneLeaves(l) {
-				if j, ok := b.index[name]; ok && !b.placed[j] {
+				if j, ok := b.index[name]; ok && !b.placed[j] && list[j].Host == host {
 					b.placed[j] = true
 					b.members = append(b.members, j)
 				}

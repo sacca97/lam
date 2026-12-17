@@ -5,6 +5,7 @@ package app
 import (
 	"errors"
 	"image"
+	"image/color"
 	"slices"
 	"time"
 
@@ -46,6 +47,15 @@ type divider struct {
 	hover, drag bool
 }
 
+// paneDragState tracks a split pane being dragged to another edge or swapped.
+type paneDragState struct {
+	active bool
+	src    sessionRef
+	pos    image.Point
+	target sessionRef
+	zone   dropZone
+}
+
 // guiPane is a session attached for drawing.
 type guiPane struct {
 	p           *embedded
@@ -54,6 +64,7 @@ type guiPane struct {
 	hiddenSince time.Time       // zero while the pane is visible
 	endedAt     time.Time       // when its stream ended, for a session of this machine
 	rect        image.Rectangle // where it was drawn last frame, in main-area coordinates
+	gripHover   bool            // pointer is on this pane's top drag handle
 }
 
 func (*guiPane) isPaneState() {}
@@ -104,6 +115,17 @@ func (g *guiApp) placeBeside(name sessionRef, dir splitDir) {
 	g.zoomed = false
 	g.saveLayouts()
 	g.selectSession(name)
+}
+
+// movePane repositions src relative to target (left, right, top, bottom, or swap).
+func (g *guiApp) movePane(src, target sessionRef, zone dropZone) {
+	if !g.layouts.move(src, target, zone) {
+		return
+	}
+	g.pruneDividers()
+	g.zoomed = false
+	g.saveLayouts()
+	g.selectSession(src)
 }
 
 // dropFromLayouts takes a session out of the split it is in; it keeps running.
@@ -225,10 +247,16 @@ func (g *guiApp) closePane(s sessionInfo) {
 	if s.agent() == noAgent && s.Activity != agentWorking {
 		g.forgetPane(s.ref())
 		go func() {
-			if c, err := g.clientFor(s.Host); err == nil {
-				_ = c.Kill(s.Name)
+			c, err := g.clientFor(s.Host)
+			if err == nil {
+				err = c.killIdentity(s)
 			}
-			g.onUI(func() { g.refreshAsync() })
+			g.onUI(func() {
+				if err != nil {
+					g.say("Stop %s: %v", displayName(s), err)
+				}
+				g.refreshAsync()
+			})
 		}()
 		return
 	}
@@ -383,6 +411,7 @@ func (g *guiApp) layoutPanes(gtx layout.Context, body image.Rectangle) {
 			paint.FillShape(gtx.Ops, g.th.Sidebar, clip.Rect(body).Op())
 			gap := gtx.Dp(paneGap)
 			g.layoutNode(gtx, root, image.Rect(body.Min.X+gap, body.Min.Y+gap, body.Max.X-gap, body.Max.Y-gap))
+			g.drawPaneDropOverlay(gtx)
 			break
 		}
 		g.layoutLeaf(gtx, g.selected, body, false)
@@ -562,6 +591,162 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name sessionRef, r image.Rectang
 		gp.p.resize(cols, rows)
 	}
 	g.drawView(gtx, gp.view, inner, focused && g.focus == focusMain)
+	if multi {
+		g.layoutPaneGrip(gtx, name, gp, full)
+	}
+}
+
+// layoutPaneGrip draws a subtle top-center drag handle on a split pane so the
+// user can drag it onto another pane's left, right, top, bottom, or center (swap).
+func (g *guiApp) layoutPaneGrip(gtx layout.Context, name sessionRef, gp *guiPane, cardR image.Rectangle) {
+	w := min(gtx.Dp(56), max(gtx.Dp(20), cardR.Dx()/3))
+	h := max(gtx.Dp(10), 10)
+	cx := cardR.Min.X + cardR.Dx()/2
+	handle := image.Rect(cx-w/2, cardR.Min.Y, cx+w/2, min(cardR.Max.Y, cardR.Min.Y+h))
+
+	for {
+		ev, ok := gtx.Event(pointer.Filter{
+			Target: &gp.gripHover,
+			Kinds:  pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel | pointer.Enter | pointer.Leave,
+		})
+		if !ok {
+			break
+		}
+		pe, ok := ev.(pointer.Event)
+		if !ok {
+			continue
+		}
+		switch pe.Kind {
+		case pointer.Enter:
+			gp.gripHover = true
+		case pointer.Leave:
+			if !g.paneDrag.active || g.paneDrag.src != name {
+				gp.gripHover = false
+			}
+		case pointer.Press:
+			gp.gripHover = true
+			g.paneDrag = paneDragState{
+				active: true,
+				src:    name,
+				pos:    pe.Position.Round(),
+			}
+		case pointer.Drag:
+			if g.paneDrag.active && g.paneDrag.src == name {
+				g.paneDrag.pos = pe.Position.Round()
+				g.paneDrag.target, g.paneDrag.zone = g.paneDropTarget(name, g.paneDrag.pos)
+			}
+		case pointer.Release:
+			if g.paneDrag.active && g.paneDrag.src == name {
+				target, zone := g.paneDrag.target, g.paneDrag.zone
+				g.paneDrag = paneDragState{}
+				gp.gripHover = false
+				if target.Name != "" && zone != dropNone {
+					g.movePane(name, target, zone)
+				}
+			}
+		case pointer.Cancel:
+			if g.paneDrag.active && g.paneDrag.src == name {
+				g.paneDrag = paneDragState{}
+				gp.gripHover = false
+			}
+		case pointer.Move, pointer.Scroll:
+		}
+		gtx.Execute(op.InvalidateCmd{})
+	}
+
+	dragging := g.paneDrag.active && g.paneDrag.src == name
+	pillW := gtx.Dp(28)
+	pillH := max(2, gtx.Dp(3))
+	pillCol := g.th.Border
+	if gp.gripHover || dragging {
+		pillW = gtx.Dp(40)
+		pillCol = g.th.Accent
+	}
+	pill := image.Rect(cx-pillW/2, cardR.Min.Y+gtx.Dp(3), cx+pillW/2, cardR.Min.Y+gtx.Dp(3)+pillH)
+	paint.FillShape(gtx.Ops, pillCol, clip.UniformRRect(pill, pillH/2).Op(gtx.Ops))
+
+	cursor := pointer.CursorGrab
+	if dragging {
+		cursor = pointer.CursorGrabbing
+	}
+	edgeHandle(gtx, handle, &gp.gripHover, cursor)
+}
+
+func (g *guiApp) paneDropTarget(src sessionRef, pos image.Point) (sessionRef, dropZone) {
+	for ref, st := range g.panes {
+		gp, ok := st.(*guiPane)
+		if !ok || !gp.seen || ref == src {
+			continue
+		}
+		if pos.In(gp.rect) {
+			return ref, dropZoneFor(gp.rect, pos)
+		}
+	}
+	return sessionRef{}, dropNone
+}
+
+func dropZoneFor(r image.Rectangle, p image.Point) dropZone {
+	w, h := float32(r.Dx()), float32(r.Dy())
+	if w <= 0 || h <= 0 {
+		return dropNone
+	}
+	rx := float32(p.X-r.Min.X) / w
+	ry := float32(p.Y-r.Min.Y) / h
+	const edge = 0.28
+	dLeft, dRight := rx, 1-rx
+	dTop, dBottom := ry, 1-ry
+	minD := min(min(dLeft, dRight), min(dTop, dBottom))
+	if minD > edge {
+		return dropSwap
+	}
+	switch minD {
+	case dTop:
+		return dropTop
+	case dBottom:
+		return dropBottom
+	case dLeft:
+		return dropLeft
+	default:
+		return dropRight
+	}
+}
+
+func dropZoneRect(r image.Rectangle, zone dropZone) image.Rectangle {
+	midX := r.Min.X + r.Dx()/2
+	midY := r.Min.Y + r.Dy()/2
+	switch zone {
+	case dropLeft:
+		return image.Rect(r.Min.X, r.Min.Y, midX, r.Max.Y)
+	case dropRight:
+		return image.Rect(midX, r.Min.Y, r.Max.X, r.Max.Y)
+	case dropTop:
+		return image.Rect(r.Min.X, r.Min.Y, r.Max.X, midY)
+	case dropBottom:
+		return image.Rect(r.Min.X, midY, r.Max.X, r.Max.Y)
+	case dropSwap:
+		return r
+	default:
+		return image.Rectangle{}
+	}
+}
+
+func (g *guiApp) drawPaneDropOverlay(gtx layout.Context) {
+	if !g.paneDrag.active || g.paneDrag.target.Name == "" || g.paneDrag.zone == dropNone {
+		return
+	}
+	gp := g.pane(g.paneDrag.target)
+	if gp == nil || !gp.seen {
+		return
+	}
+	r := dropZoneRect(gp.rect, g.paneDrag.zone)
+	if r.Empty() {
+		return
+	}
+	radius := gtx.Dp(4)
+	fill := color.NRGBA{R: g.th.Accent.R, G: g.th.Accent.G, B: g.th.Accent.B, A: 48}
+	paint.FillShape(gtx.Ops, fill, clip.UniformRRect(r, radius).Op(gtx.Ops))
+	bw := float32(max(2, gtx.Dp(2)))
+	paint.FillShape(gtx.Ops, g.th.Accent, clip.Stroke{Path: clip.UniformRRect(r, radius).Path(gtx.Ops), Width: bw}.Op())
 }
 
 // measureView is the view that measures a session's grid in font tf: its

@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/opentype"
@@ -101,7 +102,8 @@ var macFallbackFonts = []string{
 type fontFile struct {
 	f     *sfnt.Font
 	path  string
-	index int // within a collection
+	index int    // within a collection
+	data  []byte // in-memory font bytes for bundled fonts
 }
 
 var (
@@ -151,7 +153,7 @@ func bundledFont(name string) *fontFile {
 	if err != nil {
 		return nil
 	}
-	return &fontFile{f: f, path: "lam:" + name}
+	return &fontFile{f: f, path: "lam:" + name, data: data}
 }
 
 // jetBrainsMono is the bundled terminal font in each style, parsed once.
@@ -506,9 +508,9 @@ func (t *termFont) rasterize(text string, style uint8, span int) *glyphMask {
 	if m := boxGlyph(runes[0], w, h, t.thin); m != nil {
 		return &glyphMask{mask: m}
 	}
-	face := t.faces[style]
-	if !face.has(runes[0]) {
-		if face = t.fallbackFor(runes[0], w, style); face == nil {
+	baseFace := t.faces[style]
+	if !baseFace.has(runes[0]) {
+		if baseFace = t.fallbackFor(runes[0], w, style); baseFace == nil {
 			return nil
 		}
 	}
@@ -516,11 +518,37 @@ func (t *termFont) rasterize(text string, style uint8, span int) *glyphMask {
 	pad := t.cellW / 2
 	dst := image.NewAlpha(image.Rect(0, 0, w+2*pad, h))
 	drawn := false
+	x := float64(pad)
 	for i, r := range runes {
-		if i > 0 && (r == 0x200d || (r >= 0xfe00 && r <= 0xfe0f)) {
-			break // joiners and variation selectors: the base glyph stands in
+		if i > 0 {
+			if r == 0x200d {
+				break // joiners: the base glyph stands in
+			}
+			if r >= 0xfe00 && r <= 0xfe0f {
+				continue // variation selectors: skip so trailing marks (e.g. U+20E3) still draw
+			}
 		}
-		drawn = face.draw(dst, r, pad, t.baseline) || drawn
+		face := baseFace
+		if i > 0 && !face.has(r) {
+			if fb := t.fallbackFor(r, w, style); fb != nil {
+				face = fb
+			} else {
+				continue
+			}
+		}
+		combining := unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r)
+		drawX := int(math.Round(x))
+		if i > 0 && combining {
+			drawX = pad
+		}
+		if face.draw(dst, r, drawX, t.baseline) {
+			drawn = true
+			if !combining {
+				if adv, ok := face.advance(r); ok && adv > 0 {
+					x += adv
+				}
+			}
+		}
 	}
 	if !drawn {
 		return nil

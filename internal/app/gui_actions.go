@@ -143,8 +143,9 @@ func onView(f func(v *termView, gtx layout.Context)) func(*guiApp, layout.Contex
 
 func textSize(delta float32) func(*guiApp, layout.Context, key.Event) {
 	return do(func(g *guiApp) {
-		g.settings.GUIFontSize = 0 // back to the default size
-		if delta != 0 {
+		if delta == 0 {
+			g.settings.GUIFontSize = 0 // back to the default size
+		} else {
 			g.settings.GUIFontSize = min(max(g.fontSize()+delta, minGUIFontSize), maxGUIFontSize)
 		}
 		saveSettings(g.settings)

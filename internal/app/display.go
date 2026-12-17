@@ -125,18 +125,20 @@ func displayName(s sessionInfo) string {
 // that would share a name on one machine.
 func labelSessions(list []sessionInfo) {
 	groups := map[string][]int{}
+	taken := map[string]bool{}
 	for i := range list {
 		base := autoName(list[i])
 		if base == "" {
 			list[i].Label = list[i].Name
+			taken[list[i].Host+"\x00"+list[i].Label] = true
 			continue
 		}
 		list[i].Label = base
 		key := list[i].Host + "\x00" + base
 		groups[key] = append(groups[key], i)
 	}
-	for _, idx := range groups {
-		if len(idx) < 2 {
+	for key, idx := range groups {
+		if len(idx) < 2 && !taken[key] {
 			continue
 		}
 		slices.SortFunc(idx, func(a, b int) int {
@@ -145,8 +147,16 @@ func labelSessions(list []sessionInfo) {
 			}
 			return strings.Compare(list[a].Name, list[b].Name)
 		})
-		for n, i := range idx {
-			list[i].Label = fmt.Sprintf("%s-%d", list[i].Label, n+1)
+		n := 1
+		for _, i := range idx {
+			for {
+				candidate := fmt.Sprintf("%s-%d", list[i].Label, n)
+				n++
+				if !taken[list[i].Host+"\x00"+candidate] {
+					list[i].Label = candidate
+					break
+				}
+			}
 		}
 	}
 }

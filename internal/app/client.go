@@ -72,7 +72,11 @@ func (c *lamClient) askOnce(req request, payload []byte, timeout time.Duration) 
 		return nil, err
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(max(timeout, 10*time.Second)))
+	d := max(timeout, 10*time.Second)
+	if err := conn.SetDeadline(time.Now().Add(d)); err != nil {
+		timer := time.AfterFunc(d, func() { _ = conn.Close() })
+		defer timer.Stop()
+	}
 	if err := writeFrame(conn, req, payload); err != nil {
 		return nil, err
 	}
@@ -93,18 +97,6 @@ func (c *lamClient) ask(req request, payload []byte, timeout time.Duration) ([]b
 		resp, err = whileBusy(try)
 	}
 	return resp, err
-}
-
-// staleOr is err, or the staleServerError that explains why this machine's
-// server hung up.
-func (c *lamClient) staleOr(err error) error {
-	if !c.local() || !errors.Is(err, io.EOF) {
-		return err
-	}
-	if stale := upgradeServerIfOlder(); stale != nil {
-		return stale
-	}
-	return err
 }
 
 // whileBusy calls try again while the server is busy handing its sessions
@@ -277,7 +269,15 @@ func (c *lamClient) ClearUnread(name string) error {
 // With history the first frame holds the scrollback too, so a pane shows
 // the session's history however long it was away.
 func (c *lamClient) Attach(name string, cols, rows int, history bool) (net.Conn, error) {
-	return whileBusy(func() (net.Conn, error) { return c.attachOnce(name, cols, rows, history) })
+	try := func() (net.Conn, error) { return c.attachOnce(name, cols, rows, history) }
+	conn, err := whileBusy(try)
+	if c.local() && errors.Is(err, io.EOF) {
+		if stale := upgradeServerIfOlder(); stale != nil {
+			return nil, stale
+		}
+		conn, err = whileBusy(try)
+	}
+	return conn, err
 }
 
 func (c *lamClient) attachOnce(name string, cols, rows int, history bool) (net.Conn, error) {
@@ -289,7 +289,11 @@ func (c *lamClient) attachOnce(name string, cols, rows int, history bool) (net.C
 		return nil, err
 	}
 	req, _ := json.Marshal(attachRequest{Name: name, Cols: max(1, cols), Rows: max(1, rows), History: history})
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	const attachDeadline = 10 * time.Second
+	if err := conn.SetDeadline(time.Now().Add(attachDeadline)); err != nil {
+		timer := time.AfterFunc(attachDeadline, func() { _ = conn.Close() })
+		defer timer.Stop()
+	}
 	if err = writeFrame(conn, reqAttach, req); err == nil {
 		_, err = readAnswer(conn)
 	}
@@ -298,7 +302,7 @@ func (c *lamClient) attachOnce(name string, cols, rows int, history bool) (net.C
 		if errors.Is(err, errNoSession) {
 			err = noSession(name)
 		}
-		return nil, c.staleOr(err)
+		return nil, err
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return conn, nil
@@ -732,11 +736,22 @@ func envFilter(env []string, names ...string) []string {
 func commandName(cmdline string) string {
 	cmdline = strings.TrimSpace(cmdline)
 	if rest, ok := strings.CutPrefix(cmdline, "sh -c "); ok {
-		cmdline = strings.Trim(strings.TrimSpace(rest), `'"`)
+		cmdline = stripOuterQuotes(strings.TrimSpace(rest))
 	}
 	fields := strings.Fields(cmdline)
 	if len(fields) == 0 {
 		return ""
 	}
-	return filepath.Base(fields[0])
+	cmd := stripOuterQuotes(fields[0])
+	if cmd == "" {
+		return ""
+	}
+	return filepath.Base(cmd)
+}
+
+func stripOuterQuotes(s string) string {
+	if len(s) >= 2 && (s[0] == '\'' || s[0] == '"') && s[len(s)-1] == s[0] {
+		return s[1 : len(s)-1]
+	}
+	return s
 }

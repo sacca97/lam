@@ -137,7 +137,7 @@ func (s *lamServer) serveReports(ln *net.UnixListener) {
 func (s *lamServer) answerReport(conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(reportWait))
-	line, err := bufio.NewReader(io.LimitReader(conn, reportLineMax)).ReadSlice('\n')
+	line, err := bufio.NewReaderSize(io.LimitReader(conn, reportLineMax), reportLineMax).ReadSlice('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return
 	}
