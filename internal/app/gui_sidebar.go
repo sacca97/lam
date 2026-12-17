@@ -330,9 +330,23 @@ func (g *guiApp) layoutSessionRow(gtx layout.Context, s sessionInfo, split split
 	hovered := click.Hovered()
 	m, ok := g.overlay.(*menu)
 	menuOpen := ok && m.row == s.ref()
-	inner := image.Rect(pad/2, gtx.Dp(1), w-pad/2, h-gtx.Dp(1))
+	gap := gtx.Dp(2)
+	top, bottom := gap, h-gap
+	rad := gtx.Dp(g.th.ItemRadius)
+	rr := clip.RRect{Rect: image.Rect(pad/2, top, w-pad/2, bottom), NE: rad, NW: rad, SE: rad, SW: rad}
+	switch split {
+	case splitFirst:
+		rr.Rect.Max.Y = h
+		rr.SE, rr.SW = 0, 0
+	case splitMiddle:
+		rr.Rect.Min.Y, rr.Rect.Max.Y = 0, h
+		rr.NE, rr.NW, rr.SE, rr.SW = 0, 0, 0, 0
+	case splitLast:
+		rr.Rect.Min.Y = 0
+		rr.NE, rr.NW = 0, 0
+	}
+	inner := rr.Rect
 	dims := click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		rr := clip.UniformRRect(inner, gtx.Dp(g.th.ItemRadius))
 		bg, border := g.th.Surface, g.th.Border
 		switch {
 		case selected:
@@ -341,15 +355,30 @@ func (g *guiApp) layoutSessionRow(gtx layout.Context, s sessionInfo, split split
 			bg = g.th.Hover
 		}
 		paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
+		if split != splitNone {
+			// Subtle left accent rail uniting panes in the same split card.
+			func() {
+				defer rr.Push(gtx.Ops).Pop()
+				railCol := g.th.TextFaint
+				if selected {
+					railCol = g.th.Accent
+				}
+				railW := max(2, gtx.Dp(3))
+				paint.FillShape(gtx.Ops, railCol, clip.Rect(image.Rect(inner.Min.X, inner.Min.Y, inner.Min.X+railW, inner.Max.Y)).Op())
+			}()
+		}
 		paint.FillShape(gtx.Ops, border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+		if split == splitFirst || split == splitMiddle {
+			divH := max(1, gtx.Dp(1))
+			paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect(image.Rect(inner.Min.X+gtx.Dp(8), h-divH, inner.Max.X-gtx.Dp(8), h)).Op())
+		}
 		pointer.CursorPointer.Add(gtx.Ops)
 		return layout.Dimensions{Size: image.Pt(w, h)}
 	})
-	cy := h / 2
+	cy := (inner.Min.Y + inner.Max.Y) / 2
 	x := pad/2 + gtx.Dp(10)
 	if split != splitNone {
-		g.splitConnector(gtx, x+gtx.Dp(2), h, split)
-		x += gtx.Dp(12)
+		x += gtx.Dp(4)
 	}
 	iconSize := gtx.Dp(18)
 	tile := image.Rect(x, cy-iconSize/2, x+iconSize, cy-iconSize/2+iconSize)
