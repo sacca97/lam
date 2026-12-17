@@ -461,7 +461,8 @@ func (g *guiApp) setTheme(name string) {
 }
 
 func (g *guiApp) run() error {
-	g.win.Option(app.Title("lam"), app.Size(1240, 780), app.MinSize(560, 340))
+	// It opens filling the screen; 1240×780 is the size it goes back to.
+	g.win.Option(app.Title("lam"), app.Size(1240, 780), app.MinSize(560, 340), app.Maximized.Option())
 	if guiOwnTitleBar || guiMac {
 		// On macOS this keeps the native buttons, moved into the sidebar's top
 		// row (see gui_style_darwin.go), and drops the bar they sat in.
