@@ -148,6 +148,7 @@ func (s *lamServer) answerReport(conn net.Conn) {
 	if c, ok := r.conversation(); ok {
 		if h := s.findPane(r.Params.Pane); h != nil {
 			h.noteAgentSession(c, r.Params.Seq)
+			manifestFlush() // answered once it is written, with no lock held
 		}
 	}
 	reply, err := json.Marshal(struct {
@@ -164,9 +165,15 @@ func (s *lamServer) findPane(pane string) *hostSession {
 	if pane == "" {
 		return nil
 	}
+	// The sessions are listed under the server's lock and read outside it:
+	// a session's lock may be held for a while, and the server's must not.
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	hosts := make([]*hostSession, 0, len(s.sessions))
 	for h := range s.sessions {
+		hosts = append(hosts, h)
+	}
+	s.mu.Unlock()
+	for _, h := range hosts {
 		if h.metaSnapshot().Pane == pane {
 			return h
 		}

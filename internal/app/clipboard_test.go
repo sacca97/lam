@@ -1,9 +1,13 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestCopyToSystemClipboardUsesAvailableClientClipboard(t *testing.T) {
@@ -26,5 +30,51 @@ func TestCopyToSystemClipboardUsesAvailableClientClipboard(t *testing.T) {
 	}
 	if string(got) != text {
 		t.Fatalf("clipboard text = %q, want %q", got, text)
+	}
+}
+
+// A burst of copies runs one command at a time and ends with the last.
+func TestClipboardWriterKeepsTheLastCopy(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	running, overlapped := atomic.Int32{}, atomic.Bool{}
+	started, release := make(chan struct{}), make(chan struct{})
+	c := clipboardWriter{copy: func(s string) bool {
+		if running.Add(1) > 1 {
+			overlapped.Store(true)
+		}
+		defer running.Add(-1)
+		if s == "first" {
+			close(started)
+			<-release // the burst arrives while the first copy runs
+		}
+		mu.Lock()
+		got = append(got, s)
+		mu.Unlock()
+		return true
+	}}
+	c.write("first")
+	<-started
+	for i := range 50 {
+		c.write(fmt.Sprint("copy ", i))
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c.mu.Lock()
+		done := !c.running
+		c.mu.Unlock()
+		if done || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if overlapped.Load() {
+		t.Fatal("two clipboard commands ran at once")
+	}
+	if len(got) != 2 || got[0] != "first" || got[1] != "copy 49" {
+		t.Fatalf("copies run = %q, want the first and the last", got)
 	}
 }

@@ -167,8 +167,12 @@ var jetBrainsMono = sync.OnceValue(func() [4]*fontFile {
 // hung dconf or fontconfig must not stall the window or pile up processes.
 const fontToolTimeout = 5 * time.Second
 
-// fontLookups limits the fc-match processes running at once.
-var fontLookups = make(chan struct{}, 3)
+// fontLookupWorkers is how many characters are looked up at once, each with
+// up to two fc-match processes; fontLookupsWaiting is how many wait.
+const (
+	fontLookupWorkers  = 3
+	fontLookupsWaiting = 256
+)
 
 func fontTool(name string, args ...string) ([]byte, error) {
 	return cachedFontTool(name, args...)
@@ -589,16 +593,23 @@ func slant(src *image.Alpha, baseline int) *image.Alpha {
 // fallbackFonts finds a font for characters the terminal font lacks (CJK,
 // symbols). Looking one up runs fontconfig, so it happens in the background;
 // gen counts finished lookups so the view knows to draw those cells again.
+//
+// A few workers do the lookups, newest request first: what is on screen now
+// comes before what scrolled away. Past fontLookupsWaiting the oldest waiting
+// request is dropped; a character still shown is asked for again.
 type fallbackFonts struct {
 	mu      sync.Mutex
 	byRune  map[rune]*fontFile // nil: none found
-	pending map[rune]bool
+	pending map[rune]bool      // waiting or being looked up
+	waiting []rune             // oldest first; taken from the end
+	workers int
 	gen     atomic.Uint64
 	notify  func()
+	lookup  func(rune) *fontFile
 }
 
 func newFallbackFonts(notify func()) *fallbackFonts {
-	return &fallbackFonts{byRune: map[rune]*fontFile{}, pending: map[rune]bool{}, notify: notify}
+	return &fallbackFonts{byRune: map[rune]*fontFile{}, pending: map[rune]bool{}, notify: notify, lookup: lookupFallbackFont}
 }
 
 // file is the font file that has r, or nil while it is looked up or when no
@@ -609,15 +620,54 @@ func (fb *fallbackFonts) file(r rune) *fontFile {
 	f, known := fb.byRune[r]
 	if !known && !fb.pending[r] {
 		fb.pending[r] = true
-		go fb.lookup(r)
+		if len(fb.waiting) >= fontLookupsWaiting {
+			delete(fb.pending, fb.waiting[0])
+			fb.waiting = fb.waiting[1:]
+		}
+		fb.waiting = append(fb.waiting, r)
+		if fb.workers < fontLookupWorkers {
+			fb.workers++
+			go fb.work()
+		}
 	}
 	return f
 }
 
-func (fb *fallbackFonts) lookup(r rune) {
-	// A screen of unfamiliar characters asks for hundreds of fonts at once.
-	fontLookups <- struct{}{}
-	defer func() { <-fontLookups }()
+// work looks up waiting characters until none is left.
+func (fb *fallbackFonts) work() {
+	for {
+		fb.mu.Lock()
+		if len(fb.waiting) == 0 {
+			fb.workers--
+			fb.mu.Unlock()
+			return
+		}
+		r := fb.waiting[len(fb.waiting)-1]
+		fb.waiting = fb.waiting[:len(fb.waiting)-1]
+		fb.mu.Unlock()
+		fb.found(r, fb.lookup(r))
+	}
+}
+
+// found records the font for r, and has the cells drawn again if there is one.
+func (fb *fallbackFonts) found(r rune, found *fontFile) {
+	fb.mu.Lock()
+	if len(fb.byRune) >= 4096 {
+		clear(fb.byRune)
+	}
+	fb.byRune[r] = found
+	delete(fb.pending, r)
+	fb.mu.Unlock()
+	if found != nil {
+		fb.gen.Add(1)
+		if fb.notify != nil {
+			fb.notify()
+		}
+	}
+}
+
+// lookupFallbackFont is an installed font that has r, or nil.
+func lookupFallbackFont(r rune) *fontFile {
 	var found *fontFile
 	candidates := []string{}
 	if path, index, _ := fcMatch("monospace:charset=" + strconv.FormatInt(int64(r), 16)); path != "" {
@@ -647,19 +697,7 @@ func (fb *fallbackFonts) lookup(r rune) {
 			break
 		}
 	}
-	fb.mu.Lock()
-	if len(fb.byRune) >= 4096 {
-		clear(fb.byRune)
-	}
-	fb.byRune[r] = found
-	delete(fb.pending, r)
-	fb.mu.Unlock()
-	if found != nil {
-		fb.gen.Add(1)
-		if fb.notify != nil {
-			fb.notify()
-		}
-	}
+	return found
 }
 
 // boxGlyph draws box drawing, block, braille and powerline characters from

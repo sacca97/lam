@@ -58,6 +58,7 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 	pad := gtx.Dp(g.th.Pad)
 	g.mu.Lock()
 	listErr := g.listErr
+	g.rowHold = g.holdName
 	g.mu.Unlock()
 
 	// The top row, as tall as the header beside it, drags the window; on macOS
@@ -475,10 +476,18 @@ func (g *guiApp) splitConnector(gtx layout.Context, x, h int, mark splitMark) {
 	paint.FillShape(gtx.Ops, g.th.TextFaint, clip.Rect(image.Rect(x, cy, x+gtx.Dp(6), cy+lw)).Op())
 }
 
+// rowPhase is the state a row shows. It reads the held session as the frame
+// began (snapshotHold) rather than locking once per row.
 func (g *guiApp) rowPhase(s sessionInfo) sessionPhase {
+	return s.shownPhase(g.rowHold)
+}
+
+// snapshotHold notes the held session for this frame's rows. A refresh that
+// changes it asks for another frame, and selecting one updates it at once.
+func (g *guiApp) snapshotHold() {
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	return s.shownPhase(g.holdName)
+	g.rowHold = g.holdName
+	g.mu.Unlock()
 }
 
 // phaseColor is a state's colour, as herdr gives it: working yellow, blocked

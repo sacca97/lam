@@ -73,6 +73,7 @@ type termView struct {
 	hoverBar       bool
 	blinkStart     time.Time
 	gbuf           []byte
+	graphemes      map[string]string // the non-ASCII cell texts seen, interned
 	onPress        func()            // a click in the pane: it takes the keyboard
 	onLink         func(string) bool // a Ctrl or Cmd click on a link: reports whether it opened
 	onPasteError   func(error)
@@ -571,7 +572,17 @@ func (v *termView) readCellText(c *termCell) bool {
 	case len(v.gbuf) == 1 && v.gbuf[0] < 0x80:
 		c.text = asciiText[v.gbuf[0]]
 	case len(v.gbuf) > 0:
-		c.text = string(v.gbuf)
+		// Kept once per distinct text: a screen of CJK or box drawing
+		// would otherwise make a string per cell on every redraw.
+		t, ok := v.graphemes[string(v.gbuf)] // looking up does not allocate
+		if !ok {
+			if v.graphemes == nil || len(v.graphemes) >= 4096 {
+				v.graphemes = make(map[string]string)
+			}
+			t = string(v.gbuf)
+			v.graphemes[t] = t
+		}
+		c.text = t
 		return true
 	}
 	return false

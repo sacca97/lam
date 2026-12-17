@@ -156,3 +156,21 @@ func TestRestoreResumesTheAgentSeenInThePane(t *testing.T) {
 		t.Fatalf("the agent in the shell comes back as %q", got)
 	}
 }
+
+// An edit queued under a lock lands before one made after it: a rename and
+// then a forget of the new name leave nothing behind.
+func TestManifestEditsLandInOrder(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	manifestRecord(manifestEntry{Name: "old", CWD: "/", Command: "sh"})
+	manifestRename("old", "new") // queued, not waited for
+	manifestSetAgentSession("new", agentSession{Agent: claudeAgent, ID: "x"})
+	manifestForget("new")
+	if got := readManifest(); len(got) != 0 {
+		t.Fatalf("manifest = %+v, want empty", got)
+	}
+	manifestRecord(manifestEntry{Name: "a", CWD: "/", Command: "sh"})
+	manifestRename("a", "b")
+	if got := readManifest(); len(got) != 1 || got[0].Name != "b" {
+		t.Fatalf("manifest = %+v, want the renamed entry", got)
+	}
+}

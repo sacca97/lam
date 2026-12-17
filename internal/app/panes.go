@@ -2,6 +2,7 @@ package app
 
 import (
 	"image"
+	"iter"
 	"slices"
 )
 
@@ -43,6 +44,22 @@ func paneNames(n paneNode) []sessionRef {
 	return nil
 }
 
+// paneLeaves yields the sessions of a layout, in reading order, without
+// building a list: the window walks its layouts on every frame.
+func paneLeaves(n paneNode) iter.Seq[sessionRef] {
+	return func(yield func(sessionRef) bool) { walkLeaves(n, yield) }
+}
+
+func walkLeaves(n paneNode, yield func(sessionRef) bool) bool {
+	switch n := n.(type) {
+	case *paneLeaf:
+		return yield(n.ref)
+	case *paneSplit:
+		return walkLeaves(n.a, yield) && walkLeaves(n.b, yield)
+	}
+	return true
+}
+
 // mapLeaves puts f's answer for each leaf in its place; a split one of
 // whose sides becomes nil is replaced by the other side. Splits are changed
 // in place, so they keep their identity.
@@ -71,7 +88,7 @@ type paneLayouts []*paneSplit
 // of is the layout a session is in, or nil.
 func (ls paneLayouts) of(name sessionRef) *paneSplit {
 	for _, l := range ls {
-		if slices.Contains(paneNames(l), name) {
+		if !walkLeaves(l, func(r sessionRef) bool { return r != name }) {
 			return l
 		}
 	}

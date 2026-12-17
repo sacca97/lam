@@ -211,6 +211,7 @@ func (d *paletteDialog) key(g *guiApp, gtx layout.Context, ev key.Event) {
 }
 
 func (d *paletteDialog) layout(g *guiApp, gtx layout.Context) {
+	g.snapshotHold()
 	if g.dialogScrim(gtx, &d.dialogFrame) {
 		g.closeDialog()
 		return

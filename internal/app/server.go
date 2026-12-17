@@ -125,6 +125,7 @@ func runServer(takeover bool) error {
 	}
 	s := newLamServer()
 	defer s.awake.Release()
+	defer manifestFlush() // what the sessions queued, before the process goes
 	if self, err := selfBinary(); err == nil {
 		s.built = binaryBuilt(self)
 	}
@@ -325,7 +326,9 @@ func (s *lamServer) answer(req request, payload []byte) ([]byte, error) {
 		if err := json.Unmarshal(payload, &r); err != nil {
 			return nil, err
 		}
-		return nil, s.rename(r.Name, r.NewName)
+		err := s.rename(r.Name, r.NewName)
+		manifestFlush() // answered once the restore list has the new name, with no lock held
+		return nil, err
 	case reqSend:
 		var r sendRequest
 		if err := json.Unmarshal(payload, &r); err != nil {

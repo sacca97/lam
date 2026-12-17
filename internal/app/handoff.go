@@ -106,6 +106,7 @@ func (s *lamServer) handOff(conn *net.UnixConn) {
 		}
 	}
 	s.awake.Release()
+	manifestFlush() // what the sessions queued, before the process goes
 	s.exit(0)
 }
 

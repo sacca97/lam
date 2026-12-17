@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -176,10 +177,11 @@ func writeFrame[T ~byte](w io.Writer, typ T, payload []byte) error {
 		copy(buf[5:], payload)
 		return writeAll(w, buf[:5+len(payload)])
 	}
-	if err := writeAll(w, hdr[:]); err != nil {
-		return err
-	}
-	return writeAll(w, payload)
+	// One writev on a socket rather than a write for the header and one for
+	// the payload; on any other writer, the two writes as before.
+	bufs := net.Buffers{hdr[:], payload}
+	_, err := bufs.WriteTo(w)
+	return err
 }
 
 // readFrame reads a frame of a session's stream.

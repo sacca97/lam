@@ -611,7 +611,7 @@ func (g *guiApp) pruneLayouts(live map[sessionRef]bool) {
 	g.mu.Unlock()
 	var drop []sessionRef
 	for _, l := range g.layouts {
-		for _, name := range paneNames(l) {
+		for name := range paneLeaves(l) {
 			if !live[name] && !g.starting(name) && known[name.Host] && !restorable[name] {
 				drop = append(drop, name)
 			}

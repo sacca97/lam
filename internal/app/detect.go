@@ -143,11 +143,21 @@ func (g *detectGate) compile() error {
 	return nil
 }
 
+// cachedRegion is a region's text, with its lowercase and its lines worked
+// out on first use: many rules only look at the title or a needle.
 type cachedRegion struct {
 	text     string
 	lower    string
 	lines    []string
+	hasLower bool
 	hasLines bool
+}
+
+func (r *cachedRegion) lowered() string {
+	if !r.hasLower {
+		r.lower, r.hasLower = strings.ToLower(r.text), true
+	}
+	return r.lower
 }
 
 // matches is herdr's compiled_gate_matches: every needle, every regex, a line
@@ -171,7 +181,7 @@ func (g *detectGate) matches(r *cachedRegion) bool {
 // and has a line for every line regex.
 func (g *detectGate) matchesText(r *cachedRegion) bool {
 	for _, needle := range g.Contains {
-		if !strings.Contains(r.lower, needle) {
+		if !strings.Contains(r.lowered(), needle) {
 			return false
 		}
 	}
@@ -209,8 +219,12 @@ func detectAgentState(agent agentKind, in detectInput) agentDetection {
 	if err != nil || !ok {
 		return agentDetection{}
 	}
-	screenLines, screenOffsets := detectLineOffsets(in.Screen)
-	regions := make(map[string]*cachedRegion)
+	// The screen is split into lines once, and only for a region that needs
+	// them: the title, the progress and the whole screen do not.
+	var screenLines []string
+	var screenOffsets []int
+	split := false
+	regions := make(map[string]*cachedRegion, 4)
 	var best *detectRule
 	for i := range rules {
 		r := &rules[i]
@@ -219,8 +233,15 @@ func detectAgentState(agent agentKind, in detectInput) agentDetection {
 		}
 		reg, ok := regions[r.Region]
 		if !ok {
-			text := detectRegionWithLines(in, r.Region, screenLines, screenOffsets)
-			reg = &cachedRegion{text: text, lower: strings.ToLower(text)}
+			whole := regionIsWhole(r.Region)
+			if !split && !whole {
+				screenLines, screenOffsets = detectLineOffsets(in.Screen)
+				split = true
+			}
+			reg = &cachedRegion{text: detectRegionWithLines(in, r.Region, screenLines, screenOffsets)}
+			if split && strings.TrimSpace(r.Region) == "whole_recent" {
+				reg.lines, reg.hasLines = screenLines, true
+			}
 			regions[r.Region] = reg
 		}
 		if r.matches(reg) {
@@ -299,6 +320,16 @@ func untilLineOffset(text string, offsets []int, i int) string {
 func detectRegion(in detectInput, spec string) string {
 	lines, offsets := detectLineOffsets(in.Screen)
 	return detectRegionWithLines(in, spec, lines, offsets)
+}
+
+// regionIsWhole reports whether the region spec names a text that needs no
+// splitting of the screen into lines.
+func regionIsWhole(spec string) bool {
+	switch strings.TrimSpace(spec) {
+	case "osc_title", "osc_progress", "whole_recent":
+		return true
+	}
+	return false
 }
 
 func detectRegionWithLines(in detectInput, spec string, lines []string, offsets []int) string {

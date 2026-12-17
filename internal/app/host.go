@@ -61,6 +61,32 @@ const (
 type hostFrame struct {
 	typ     frameType
 	payload []byte
+	buf     *outputBuf // payload's pooled buffer, for output; nil otherwise
+}
+
+// outputBuf is a pooled copy of a chunk of output, shared by the clients it
+// is sent to and returned to the pool when the last one has written or
+// dropped it.
+type outputBuf struct {
+	b    []byte
+	refs atomic.Int32
+}
+
+var outputBufs = sync.Pool{New: func() any { return &outputBuf{b: make([]byte, 0, 32<<10)} }}
+
+func newOutputBuf(data []byte) *outputBuf {
+	ob := outputBufs.Get().(*outputBuf)
+	ob.b = append(ob.b[:0], data...)
+	ob.refs.Store(1) // the sender's, until it has offered it to every client
+	return ob
+}
+
+func (ob *outputBuf) release() {
+	if ob != nil && ob.refs.Add(-1) == 0 {
+		if cap(ob.b) <= 64<<10 { // an unusually large chunk is not kept
+			outputBufs.Put(ob)
+		}
+	}
 }
 
 // hostClient is one attached lam attach process.
@@ -84,11 +110,15 @@ func frameSize(f hostFrame) int64 { return int64(5 + len(f.payload)) }
 
 // send queues a frame without blocking. It reports false if the queue is full.
 func (c *hostClient) send(f hostFrame) bool {
+	if f.buf != nil {
+		f.buf.refs.Add(1)
+	}
 	select {
 	case c.out <- f:
 		c.pending.Add(frameSize(f))
 		return true
 	default:
+		f.buf.release()
 		return false
 	}
 }
@@ -99,6 +129,7 @@ func (c *hostClient) drain() {
 		select {
 		case f := <-c.out:
 			c.pending.Add(-frameSize(f))
+			f.buf.release()
 		default:
 			return
 		}
@@ -140,7 +171,9 @@ func (c *hostClient) writeLoop() {
 			}
 		case f := <-c.out:
 			c.pending.Add(-frameSize(f))
-			if writeFrame(c.conn, f.typ, f.payload) != nil {
+			err := writeFrame(c.conn, f.typ, f.payload)
+			f.buf.release()
+			if err != nil {
 				return
 			}
 			rejected = c.inputRejected // the initial screen goes first
@@ -524,7 +557,9 @@ func (h *hostSession) broadcastLocked(data []byte) {
 		cl.rateBytes += len(data)
 		if !cl.stale && cl.pending.Load() <= hostLagBytes && cl.rateBytes <= hostFloodBytes {
 			if output == nil {
-				output = &hostFrame{typ: frameOutput, payload: append([]byte(nil), data...)}
+				ob := newOutputBuf(data)
+				defer ob.release() // the sender's hold
+				output = &hostFrame{typ: frameOutput, payload: ob.b, buf: ob}
 			}
 			// Many small frames (the echo of a large paste) can fill the queue
 			// while few bytes are pending: that is lag too, not a dead client.

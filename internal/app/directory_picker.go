@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,11 +61,16 @@ func completeSessionDirs(input, base string) ([]string, error) {
 		if partial == "" && !strings.HasPrefix(input, ".") && strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
-		info, err := os.Stat(filepath.Join(parent, entry.Name()))
-		if err != nil {
-			continue
-		}
-		if !info.IsDir() {
+		// The entry's type comes with the listing; only a link is followed,
+		// to see whether it leads to a folder.
+		switch {
+		case entry.IsDir():
+		case entry.Type()&fs.ModeSymlink != 0:
+			info, err := os.Stat(filepath.Join(parent, entry.Name()))
+			if err != nil || !info.IsDir() {
+				continue
+			}
+		default:
 			continue
 		}
 		matches = append(matches, prefix+entry.Name()+separator)

@@ -61,7 +61,7 @@ const (
 type guiApp struct {
 	watch       *sessionWatch // this machine's server, telling when its sessions change
 	copyMu      sync.Mutex
-	copyQueue   []string // text programs copied with OSC 52, for the next frame
+	copyText    *string // the last text a program copied with OSC 52, for the next frame
 	copyHooked  bool
 	th          guiTheme
 	win         *app.Window // set before the application starts its workers
@@ -110,6 +110,9 @@ type guiApp struct {
 	filter      string
 	filterCache sessionFilter
 	title       string // the window title now set
+	titleName   string // and the session and unread count it was made from
+	titleUnread int
+	liveBuf     map[sessionRef]bool // pruneGone's, reused
 	toasts      []toast
 	filterEd    textField       // the search field's editor; filter is its text
 	foldedHosts map[string]bool // machines folded in the sidebar
@@ -144,6 +147,7 @@ type guiApp struct {
 	sideShown  bool       // whether the sidebar is drawn in the current frame
 	sideHost   string     // the machine whose sessions the sidebar lists; "" is this one
 	holdName   sessionRef // a session read by selecting it stays under Unread until another is selected
+	rowHold    sessionRef // holdName as this frame's rows show it (UI goroutine only)
 	sideTag    bool       // sidebar edge drag
 	dragging   int        // 0 none, 1 sidebar edge
 	lastEdge   time.Time
@@ -581,15 +585,26 @@ func (g *guiApp) selectedInfo() (sessionInfo, bool) {
 // updateTitle names the window after the session in front, with how many
 // sessions wait unread, so the taskbar says so while lam is in the background.
 func (g *guiApp) updateTitle() {
-	title := "lam"
-	if s, ok := g.selectedInfo(); ok {
-		title += " · " + displayName(s)
-	}
-	unread := 0
-	for _, s := range g.allSessions() {
+	g.mu.Lock()
+	list := g.sessions
+	g.mu.Unlock()
+	name, unread := "", 0
+	query := normalizeSessionQuery(g.filter)
+	for _, s := range list {
 		if s.Unread {
 			unread++
 		}
+		if s.ref() == g.selected && (query == "" || searchFields(s).matches(query)) {
+			name = displayName(s)
+		}
+	}
+	if name == g.titleName && unread == g.titleUnread && g.title != "" {
+		return // the title is made again only when it changes
+	}
+	g.titleName, g.titleUnread = name, unread
+	title := "lam"
+	if name != "" {
+		title += " · " + name
 	}
 	if unread > 0 {
 		title = fmt.Sprintf("(%d) %s", unread, title)
@@ -662,6 +677,7 @@ func (g *guiApp) selectSession(name sessionRef) {
 		}
 	}
 	g.holdName = hold
+	g.rowHold = hold
 	g.mu.Unlock()
 	if name.Host == "" {
 		rememberSelectedSessionAsync(name.Name)
@@ -1461,8 +1477,10 @@ type rowBuffers struct {
 	states   []stateRow
 	sessions []sessionRow
 	units    []sidebarUnit
-	members  []int  // the sessions of the units, as indexes in the list
-	placed   []bool // per session in the list: in a unit already
+	members  []int              // the sessions of the units, as indexes in the list
+	placed   []bool             // per session in the list: in a unit already
+	index    map[sessionRef]int // where each session is in the list
+	layoutOf map[sessionRef]*paneSplit
 	buckets  [len(sessionPhaseNames)][]sidebarUnit
 }
 
@@ -1480,15 +1498,32 @@ func (g *guiApp) sidebarUnits(list []sessionInfo, host string) []sidebarUnit {
 	}
 	b.placed = b.placed[:len(list)]
 	clear(b.placed)
+	if b.index == nil {
+		b.index = make(map[sessionRef]int, len(list))
+	}
+	clear(b.index)
+	for i := range list {
+		b.index[list[i].ref()] = i
+	}
+	if b.layoutOf == nil {
+		b.layoutOf = make(map[sessionRef]*paneSplit)
+	}
+	clear(b.layoutOf)
+	for _, l := range g.layouts {
+		for name := range paneLeaves(l) {
+			if _, seen := b.layoutOf[name]; !seen { // as layouts.of: the first
+				b.layoutOf[name] = l
+			}
+		}
+	}
 	for i := range list {
 		if list[i].Host != host || b.placed[i] {
 			continue
 		}
 		u := sidebarUnit{start: len(b.members)}
-		if l := g.layouts.of(list[i].ref()); l != nil {
-			for _, name := range paneNames(l) {
-				j := slices.IndexFunc(list, func(s sessionInfo) bool { return s.ref() == name })
-				if j >= 0 && !b.placed[j] {
+		if l := b.layoutOf[list[i].ref()]; l != nil {
+			for name := range paneLeaves(l) {
+				if j, ok := b.index[name]; ok && !b.placed[j] {
 					b.placed[j] = true
 					b.members = append(b.members, j)
 				}
@@ -1723,7 +1758,11 @@ func (g *guiApp) pruneGone() {
 	if !ok {
 		return
 	}
-	live := make(map[sessionRef]bool, len(list))
+	if g.liveBuf == nil {
+		g.liveBuf = make(map[sessionRef]bool, len(list))
+	}
+	live := g.liveBuf // kept between frames: this runs on every one
+	clear(live)
 	for _, s := range list {
 		live[s.ref()] = true
 	}
@@ -1751,18 +1790,18 @@ func (g *guiApp) flushProgramCopies(gtx layout.Context) {
 		g.copyHooked = true
 		hook := func(text string) {
 			g.copyMu.Lock()
-			g.copyQueue = append(g.copyQueue, text)
+			g.copyText = &text // of copies between two frames, the last wins
 			g.copyMu.Unlock()
 			g.wake()
 		}
 		programCopyHook.Store(&hook)
 	}
 	g.copyMu.Lock()
-	queue := g.copyQueue
-	g.copyQueue = nil
+	text := g.copyText
+	g.copyText = nil
 	g.copyMu.Unlock()
-	for _, text := range queue {
-		gtx.Execute(clipboard.WriteCmd{Type: mimeText, Data: io.NopCloser(strings.NewReader(text))})
+	if text != nil {
+		gtx.Execute(clipboard.WriteCmd{Type: mimeText, Data: io.NopCloser(strings.NewReader(*text))})
 		gtx.Execute(op.InvalidateCmd{}) // see copySelection
 	}
 }

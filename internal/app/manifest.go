@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -33,7 +34,13 @@ func manifestPath() string { return filepath.Join(stateDir(), "sessions.json") }
 // which is scratch space and never restored.
 func managedTerminalName(name string) bool { return strings.HasPrefix(name, "term-") }
 
+// readManifest is the manifest with every edit this process queued written.
 func readManifest() []manifestEntry {
+	manifestFlush()
+	return readManifestFile()
+}
+
+func readManifestFile() []manifestEntry {
 	data, err := os.ReadFile(manifestPath())
 	if err != nil {
 		return nil
@@ -45,9 +52,88 @@ func readManifest() []manifestEntry {
 	return entries
 }
 
-// updateManifest applies fn to the manifest under an exclusive lock, since
-// every session host writes to it.
+// manifestWrites applies this process's manifest edits one batch at a time,
+// in the order they were queued. Queuing is cheap, so it can be done under
+// the server's and a session's locks, where the edit is decided, without
+// holding them across the file lock, the read and the fsync: a slow disk
+// would stall every request. The order of the queue is the order of the
+// locks, so a rename and a forget of one session land as they happened.
+var manifestWrites struct {
+	mu      sync.Mutex
+	queue   []manifestWrite
+	running bool
+	idle    *sync.Cond
+}
+
+type manifestWrite struct {
+	fn   func([]manifestEntry) []manifestEntry
+	done chan error // nil: nobody waits
+}
+
+func init() { manifestWrites.idle = sync.NewCond(&manifestWrites.mu) }
+
+// manifestQueue queues fn and returns at once; done, if not nil, is sent
+// the result of the write that applied it.
+func manifestQueue(fn func([]manifestEntry) []manifestEntry, done chan error) {
+	w := &manifestWrites
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.queue = append(w.queue, manifestWrite{fn: fn, done: done})
+	if !w.running {
+		w.running = true
+		go manifestWriter()
+	}
+}
+
+func manifestWriter() {
+	w := &manifestWrites
+	for {
+		w.mu.Lock()
+		batch := w.queue
+		w.queue = nil
+		if len(batch) == 0 {
+			w.running = false
+			w.idle.Broadcast()
+			w.mu.Unlock()
+			return
+		}
+		w.mu.Unlock()
+		err := writeManifest(func(entries []manifestEntry) []manifestEntry {
+			for _, m := range batch {
+				entries = m.fn(entries)
+			}
+			return entries
+		})
+		for _, m := range batch {
+			if m.done != nil {
+				m.done <- err
+			}
+		}
+	}
+}
+
+// manifestFlush waits until every edit queued so far is written. A process
+// flushes before it reads the manifest and before it exits.
+func manifestFlush() {
+	w := &manifestWrites
+	w.mu.Lock()
+	for w.running {
+		w.idle.Wait()
+	}
+	w.mu.Unlock()
+}
+
+// updateManifest applies fn to the manifest and waits until it is written,
+// after every edit queued before it.
 func updateManifest(fn func([]manifestEntry) []manifestEntry) error {
+	done := make(chan error, 1)
+	manifestQueue(fn, done)
+	return <-done
+}
+
+// writeManifest applies fn to the manifest under an exclusive lock, since
+// every session host writes to it.
+func writeManifest(fn func([]manifestEntry) []manifestEntry) error {
 	if err := os.MkdirAll(stateDir(), 0o755); err != nil {
 		return err
 	}
@@ -61,7 +147,7 @@ func updateManifest(fn func([]manifestEntry) []manifestEntry) error {
 	}
 	// Closing lock releases the lock.
 
-	entries := fn(readManifest())
+	entries := fn(readManifestFile())
 	data, err := json.MarshalIndent(entries, "", "  ")
 	if err != nil {
 		return err
@@ -98,20 +184,31 @@ func manifestSetAgent(name, agent string) {
 
 // manifestSetAgentSession notes the conversation of the agent in a
 // session's pane.
+// It is queued without waiting: the session's lock is held.
 func manifestSetAgentSession(name string, s agentSession) {
-	manifestEdit(name, func(e *manifestEntry) { e.AgentSession = &s })
+	manifestEditLater(name, func(e *manifestEntry) { e.AgentSession = &s })
 }
 
 // manifestEdit applies edit to the entry of the session called name.
 func manifestEdit(name string, edit func(*manifestEntry)) {
-	_ = updateManifest(func(entries []manifestEntry) []manifestEntry {
+	_ = updateManifest(manifestEditFn(name, edit))
+}
+
+// manifestEditLater is manifestEdit without waiting for the write: for a
+// caller holding a lock.
+func manifestEditLater(name string, edit func(*manifestEntry)) {
+	manifestQueue(manifestEditFn(name, edit), nil)
+}
+
+func manifestEditFn(name string, edit func(*manifestEntry)) func([]manifestEntry) []manifestEntry {
+	return func(entries []manifestEntry) []manifestEntry {
 		for i := range entries {
 			if entries[i].Name == name {
 				edit(&entries[i])
 			}
 		}
 		return entries
-	})
+	}
 }
 
 // restoreCommand is what a restored session runs: the agent last seen in
@@ -144,8 +241,10 @@ func manifestForget(names ...string) {
 	})
 }
 
+// manifestRename queues the rename without waiting: it is decided under
+// the server's lock.
 func manifestRename(oldName, newName string) {
-	manifestEdit(oldName, func(e *manifestEntry) { e.Name = newName })
+	manifestEditLater(oldName, func(e *manifestEntry) { e.Name = newName })
 }
 
 // restorableSessions are manifest entries with no live session, oldest first.

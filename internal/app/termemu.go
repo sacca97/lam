@@ -141,19 +141,35 @@ func (e *termEmu) Write(p []byte) {
 // a private-mode sequence (CSI ?), a soft reset (CSI ! p) or a full reset
 // (ESC c). Checking first keeps the common case, plain output, cheap.
 func (e *termEmu) mayChangeModes(p []byte) bool {
-	changed := false
-	if bytes.IndexByte(p, 0x1b) >= 0 { // no escape, no sequence in this chunk
-		changed = bytes.Contains(p, []byte("\x1b[?")) || bytes.Contains(p, []byte("\x1b[!p")) || bytes.Contains(p, []byte("\x1bc"))
-	}
+	changed := hasModeSequence(p)
 	if !changed && len(e.tail) > 0 { // a sequence split across two writes
 		var joined [7]byte // the 3 kept bytes and the first 4 of p
 		n := copy(joined[:], e.tail)
 		n += copy(joined[n:], p[:min(len(p), 4)])
-		j := joined[:n]
-		changed = bytes.Contains(j, []byte("\x1b[?")) || bytes.Contains(j, []byte("\x1b[!p")) || bytes.Contains(j, []byte("\x1bc"))
+		changed = hasModeSequence(joined[:n])
 	}
 	e.tail = append(e.tail[:0], p[max(0, len(p)-3):]...)
 	return changed
+}
+
+// hasModeSequence reports whether p holds CSI ?, CSI ! p or ESC c, in one
+// pass from escape to escape.
+func hasModeSequence(p []byte) bool {
+	for {
+		i := bytes.IndexByte(p, 0x1b)
+		if i < 0 {
+			return false
+		}
+		p = p[i+1:]
+		switch {
+		case len(p) >= 1 && p[0] == 'c':
+			return true
+		case len(p) >= 2 && p[0] == '[' && p[1] == '?':
+			return true
+		case len(p) >= 3 && p[0] == '[' && p[1] == '!' && p[2] == 'p':
+			return true
+		}
+	}
 }
 
 // syncModesLocked reports tracked modes that changed during the last write.

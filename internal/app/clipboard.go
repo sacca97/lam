@@ -5,14 +5,63 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// programCopyHook, when set, also receives what a program copies with OSC 52.
-// The window uses it to write the clipboard through its own toolkit, which is
-// what a mouse-selection copy does and is known to work on every system.
+// programCopyHook, when set, receives what a program copies with OSC 52
+// instead of the clipboard commands. The window uses it to write the
+// clipboard through its own toolkit, which is what a mouse-selection copy
+// does and is known to work on every system.
 var programCopyHook atomic.Pointer[func(text string)]
+
+// programCopy hands what a program copied to the window, or else to the
+// clipboard commands.
+func programCopy(text string) {
+	if hook := programCopyHook.Load(); hook != nil {
+		(*hook)(text)
+		return
+	}
+	systemClipboard.write(text)
+}
+
+// clipboardWriter runs the clipboard commands one copy at a time, and of the
+// copies made meanwhile only the last: a program that copies in a burst
+// starts no burst of commands, and an older copy never lands last.
+type clipboardWriter struct {
+	mu      sync.Mutex
+	next    *string
+	running bool
+	copy    func(string) bool
+}
+
+var systemClipboard = clipboardWriter{copy: copyToSystemClipboard}
+
+func (c *clipboardWriter) write(text string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.next = &text
+	if !c.running {
+		c.running = true
+		go c.run()
+	}
+}
+
+func (c *clipboardWriter) run() {
+	for {
+		c.mu.Lock()
+		text := c.next
+		c.next = nil
+		if text == nil {
+			c.running = false
+			c.mu.Unlock()
+			return
+		}
+		c.mu.Unlock()
+		c.copy(*text)
+	}
+}
 
 type clipboardCommand struct {
 	name string

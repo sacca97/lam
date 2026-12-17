@@ -78,12 +78,7 @@ func newEmbedded(name string, cols, rows int, dirty *dirtyFlag, send func([]byte
 		},
 		// The emulator swallows clipboard writes; hand them to the machine
 		// running the UI, which is where the user is.
-		ClipboardWrite: func(text string) {
-			if hook := programCopyHook.Load(); hook != nil {
-				(*hook)(text)
-			}
-			go copyToSystemClipboard(text)
-		},
+		ClipboardWrite: programCopy,
 		ModeChanged: func(mode ansi.Mode, enabled bool) {
 			if mode == ansi.ModeBracketedPaste {
 				e.bracketedPaste.Store(enabled)

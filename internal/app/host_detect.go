@@ -75,6 +75,8 @@ type paneWatch struct {
 	fgPID       int
 	fgName      string
 	fgAt        time.Time
+	cwdPID      int        // whose folder was read last,
+	cwdGen      uint64     // at which output
 	shown       *paneShown // what clients were last told
 }
 
@@ -137,7 +139,7 @@ func (h *hostSession) look(w *paneWatch, now time.Time) paneReading {
 	if fg != 0 {
 		h.noteAgentForRestore(w, fg, program)
 		h.noteAgyConversation(w, fg, program, now)
-		h.followFolder(fg)
+		h.followFolder(w, fg)
 	}
 	r := paneReading{Program: program, Agent: paneAgent(program, meta.Command)}
 	r.Screen = h.readScreen(&w.screen, r.Agent, now)
@@ -320,7 +322,15 @@ func agyConversation(paths []string) string {
 // followFolder makes the folder of the program in front, the shell after a
 // cd or the agent started there, the session's: it is named after it and
 // restored in it.
-func (h *hostSession) followFolder(fg int) {
+//
+// The folder is read again only when the program in front or the screen
+// changed: a cd at a prompt prints the next prompt.
+func (h *hostSession) followFolder(w *paneWatch, fg int) {
+	gen := h.termGen.Load()
+	if fg == w.cwdPID && gen == w.cwdGen {
+		return
+	}
+	w.cwdPID, w.cwdGen = fg, gen
 	dir := processWorkingDirectory(fg)
 	if dir == "" {
 		return
