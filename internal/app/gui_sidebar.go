@@ -97,10 +97,7 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 			g.revealSel = false
 			g.revealSelected(rows)
 		}
-		g.list.Layout(lg, len(rows)+1, func(gtx layout.Context, i int) layout.Dimensions {
-			if i == len(rows) {
-				return g.layoutAddMachine(gtx, pad)
-			}
+		g.list.Layout(lg, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
 			return g.layoutRow(gtx, rows[i], pad)
 		})
 	}()
@@ -144,37 +141,42 @@ func (g *guiApp) layoutSideFooter(gtx layout.Context, r image.Rectangle, pad int
 		}
 		right -= w + gtx.Dp(6)
 	}
-	// The machine: this computer or the host connected.
-	host := g.tabHost()
-	label, ic := g.hostLabel(), icMonitor
+	// Bottom-left: connect to a machine (or switch/disconnect when connected).
+	host := g.remoteHost()
+	label, ic := "Connect machine", icPlus
 	if host != "" {
 		label, ic = host, icServer
 	}
 	is := iconSizeSmall(gtx)
-	_, lw, _ := g.shape(gtx, g.th.SmallSize, font.Normal, label, max(1, right-pad-is*3))
-	mr := image.Rect(pad/2, cy-b/2, min(right, pad/2+gtx.Dp(8)+is+gtx.Dp(10)+lw+gtx.Dp(8)+is+gtx.Dp(8)), cy-b/2+b)
+	_, lw, _ := g.shape(gtx, g.th.SmallSize, font.Medium, label, max(1, right-pad-is*3))
+	mr := image.Rect(pad/2, cy-b/2, min(right, pad/2+gtx.Dp(10)+is+gtx.Dp(8)+lw+gtx.Dp(12)), cy-b/2+b)
 	c := g.clickable(clickID{name: "machine-pick"})
 	if c.Clicked(gtx) {
 		g.openConnect()
 	}
 	clickArea(gtx, c, mr, func(gtx layout.Context) {
+		bg := g.th.Surface
 		if c.Hovered() {
-			paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(image.Rectangle{Max: mr.Size()}, gtx.Dp(g.th.ItemRadius)).Op(gtx.Ops))
+			bg = g.th.Hover
 		}
+		paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rectangle{Max: mr.Size()}, gtx.Dp(g.th.ItemRadius)).Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: clip.UniformRRect(image.Rectangle{Max: mr.Size()}, gtx.Dp(g.th.ItemRadius)).Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
 		pointer.CursorPointer.Add(gtx.Ops)
 	})
 	if c.Hovered() {
-		g.tooltip(gtx, mr, "Machines: connect, switch or disconnect  "+keyConnect.String())
+		g.tooltip(gtx, mr, "Connect or switch machine  "+keyConnect.String())
 	}
 	func() {
 		defer clip.Rect(mr).Push(gtx.Ops).Pop()
-		x := mr.Min.X + gtx.Dp(8)
-		drawIcon(gtx, ic, image.Pt(x+is/2, cy), is, g.th.TextDim)
-		x += is + gtx.Dp(10)
-		labelMax := max(0, mr.Max.X-x-is-gtx.Dp(16))
-		g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Normal, g.th.TextDim, label, labelMax)
-		cx := min(x+lw+gtx.Dp(8)+is/2, mr.Max.X-gtx.Dp(8)-is/2)
-		drawIcon(gtx, icChevronDown, image.Pt(cx, cy), is, g.th.TextFaint)
+		x := mr.Min.X + gtx.Dp(10)
+		icCol := g.th.TextDim
+		if host != "" {
+			icCol = g.th.Accent
+		}
+		drawIcon(gtx, ic, image.Pt(x+is/2, cy), is, icCol)
+		x += is + gtx.Dp(8)
+		labelMax := max(0, mr.Max.X-x-gtx.Dp(10))
+		g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Medium, g.th.Text, label, labelMax)
 	}()
 }
 

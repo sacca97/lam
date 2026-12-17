@@ -14,6 +14,8 @@ import (
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 )
 
 // Connecting to another machine: the host is reached with your ssh
@@ -138,21 +140,51 @@ func (g *guiApp) connectTo(host string) *connectDialog {
 }
 
 func (d *connectDialog) layout(g *guiApp, gtx layout.Context) {
-	ok, hint := "Connect", "user@host, or a name from ~/.ssh/config"
+	ok, hint := "Connect", "user@host, or a ~/.ssh/config alias"
 	if d.dialing {
 		ok, hint = "", "Connecting…"
 	}
-	var body []string
-	if host := g.remoteHost(); host != "" {
-		body = []string{"Connected to " + host + ". Leave it empty to disconnect."}
+	host := g.remoteHost()
+	bannerH := 0
+	if host != "" {
+		bannerH = gtx.Dp(48)
 	}
+	labelH := gtx.Dp(20)
+	fieldH := gtx.Dp(38)
+	totalH := bannerH + labelH + fieldH + gtx.Dp(8) + d.savedHostsHeight(g, gtx)
+
 	g.layoutCard(gtx, &d.dialogFrame, card{
-		title: "Connect to a host", ok: ok, cancel: "Cancel", body: body, note: d.err,
-		contentH: gtx.Dp(44) + d.savedHostsHeight(g, gtx),
+		title: "Connect to a machine", ok: ok, cancel: "Close", note: d.err,
+		contentH: totalH,
 		onOK:     func() { d.confirm(g) },
 		content: func(at image.Point, w int, _ image.Rectangle) {
-			g.drawField(gtx, image.Rect(at.X, at.Y, at.X+w, at.Y+gtx.Dp(36)), &d.field, hint, d.dialing)
-			d.layoutSavedHosts(g, gtx, at.X, at.Y+gtx.Dp(44), w)
+			y := at.Y
+			if host != "" {
+				br := image.Rect(at.X, y, at.X+w, y+gtx.Dp(38))
+				paint.FillShape(gtx.Ops, g.th.Surface, clip.UniformRRect(br, gtx.Dp(g.th.ItemRadius)).Op(gtx.Ops))
+				paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: clip.UniformRRect(br, gtx.Dp(g.th.ItemRadius)).Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+				cy := (br.Min.Y + br.Max.Y) / 2
+				dotR := gtx.Dp(4)
+				dot := image.Rect(br.Min.X+gtx.Dp(12)-dotR, cy-dotR, br.Min.X+gtx.Dp(12)+dotR, cy+dotR)
+				paint.FillShape(gtx.Ops, g.th.Accent, clip.UniformRRect(dot, dotR).Op(gtx.Ops))
+				if !d.dialing {
+					dw, hit := g.button(gtx, clickID{name: "disconnect-host"}, "Disconnect", image.Pt(br.Max.X-gtx.Dp(6), cy), true, btnSecondary)
+					if hit {
+						g.closeDialog()
+						g.switchLink(nil)
+						return
+					}
+					g.drawTextMid(gtx, image.Pt(br.Min.X+gtx.Dp(24), cy), g.th.SmallSize, font.Medium, g.th.Text, "Connected to "+host, max(1, br.Dx()-dw-gtx.Dp(38)))
+				} else {
+					g.drawTextMid(gtx, image.Pt(br.Min.X+gtx.Dp(24), cy), g.th.SmallSize, font.Medium, g.th.Text, "Connected to "+host, max(1, br.Dx()-gtx.Dp(32)))
+				}
+				y += bannerH
+			}
+			g.drawTextMid(gtx, image.Pt(at.X+gtx.Dp(2), y+gtx.Dp(8)), g.th.TinySize, font.Medium, g.th.TextDim, "SSH host", w)
+			y += labelH
+			g.drawField(gtx, image.Rect(at.X, y, at.X+w, y+fieldH), &d.field, hint, d.dialing)
+			y += fieldH + gtx.Dp(8)
+			d.layoutSavedHosts(g, gtx, at.X, y, w)
 		},
 	})
 }
