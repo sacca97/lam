@@ -163,6 +163,7 @@ func (g *guiApp) saveLayouts() {
 	g.layoutRevision++
 	g.settings.Layouts = g.layouts.saved()
 	saveSettings(g.settings)
+	g.pushLayouts()
 }
 
 // splitPane starts a shell in the folder the selected pane is in now and
@@ -352,26 +353,23 @@ func (g *guiApp) paneFor(s sessionInfo, cols, rows int) *guiPane {
 	if err != nil {
 		return g.attached(s, nil, err)
 	}
-	if s.Host != "" {
-		// Over the network the attach takes a round trip: it runs aside, and
-		// the pane fills in when it is done, so the window never waits.
-		g.panes[ref] = &paneAttaching{}
-		go func() {
-			p, err := startEmbedded(c, s.Name, cols, rows, g.dirty)
-			g.onUI(func() {
-				if _, still := g.panes[ref].(*paneAttaching); !still { // the host was left meanwhile
-					if p != nil {
-						p.close()
-					}
-					return
+	// The attach takes a round trip, over the network or to a busy (or
+	// restarting) server here: it runs aside, and the pane fills in when
+	// it is done, so the window never waits.
+	g.panes[ref] = &paneAttaching{}
+	go func() {
+		p, err := startEmbedded(c, s.Name, cols, rows, g.dirty)
+		g.onUI(func() {
+			if _, still := g.panes[ref].(*paneAttaching); !still { // dropped meanwhile
+				if p != nil {
+					p.close()
 				}
-				g.attached(s, p, err)
-			})
-		}()
-		return nil
-	}
-	p, err := startEmbedded(c, s.Name, cols, rows, g.dirty)
-	return g.attached(s, p, err)
+				return
+			}
+			g.attached(s, p, err)
+		})
+	}()
+	return nil
 }
 
 // keepPane is whether an attached pane still shows its session. When the

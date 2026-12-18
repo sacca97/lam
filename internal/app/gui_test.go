@@ -531,6 +531,28 @@ func (d *guiDriver) frame() {
 	}
 	d.g.layout(gtx)
 	d.router.Frame(&d.ops)
+	// Panes attach aside; a window would draw again once they did.
+	if d.attaching() {
+		for deadline := time.Now().Add(5 * time.Second); d.attaching() && time.Now().Before(deadline); {
+			time.Sleep(2 * time.Millisecond)
+			d.g.uiMu.Lock()
+			queued := len(d.g.uiTasks) > 0
+			d.g.uiMu.Unlock()
+			if queued {
+				d.g.runUITasks()
+			}
+		}
+		d.frame()
+	}
+}
+
+func (d *guiDriver) attaching() bool {
+	for _, st := range d.g.panes {
+		if _, ok := st.(*paneAttaching); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // TestGUITypingReachesTheSession types into a throwaway session (isolated
@@ -1914,5 +1936,148 @@ func TestGUIRowDropStaysOnOneMachine(t *testing.T) {
 	}
 	if got := g.rowDropTarget(localRef("me"), image.Pt(10, 40)); got != localRef("near") {
 		t.Fatalf("target = %v, want near", got)
+	}
+}
+
+// The splits a machine keeps replace the window's for that machine, and only
+// those; a list read while a write of the window's own is pending, or asked
+// for before it was answered, does not undo it.
+func TestGUITakesTheSplitsAMachineKeeps(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	g := newTestApp(t, testPane(t, 100, 30))
+	g.sync.on = true
+	box := func(name string) sessionRef { return sessionRef{Host: "box", Name: name} }
+	g.layouts.place(localRef("claude-api"), localRef("codex-api"), splitRight)
+	g.layouts.place(box("a"), box("b"), splitDown)
+
+	kept := layoutsState{Known: true, Layouts: []*savedPane{{Dir: splitRight, Ratio: 0.3,
+		A: &savedPane{sessionRef: sessionRef{Name: "shell-lam"}},
+		B: &savedPane{sessionRef: sessionRef{Name: "opencode-notes"}}}}}
+
+	g.sync.writing = map[string]int{"": 1}
+	g.applyMachineLayouts("", kept, 7)
+	if g.layouts.of(localRef("shell-lam")) != nil {
+		t.Fatal("taken while the window's own write was pending")
+	}
+	g.sync.writing[""] = 0
+	g.sync.wrote = map[string]uint64{"": 7}
+	g.applyMachineLayouts("", kept, 7)
+	if g.layouts.of(localRef("shell-lam")) != nil {
+		t.Fatal("taken from a list asked for before the write was answered")
+	}
+
+	g.applyMachineLayouts("", kept, 8)
+	l := g.layouts.of(localRef("shell-lam"))
+	if l == nil || g.layouts.of(localRef("opencode-notes")) != l || l.ratio != 0.3 {
+		t.Fatalf("the machine's split is not shown: %v", g.layouts)
+	}
+	if g.layouts.of(localRef("claude-api")) != nil {
+		t.Fatal("the window's old split of this machine is still there")
+	}
+	if g.layouts.of(box("a")) == nil {
+		t.Fatal("the split of the other machine went too")
+	}
+}
+
+// Ctrl+Insert copies and Shift+Insert pastes, as in other terminals: they are
+// what Omarchy's Super+C and Super+V send (Cmd+C and Cmd+V on a Mac keyboard).
+func TestGUIInsertKeysCopyAndPaste(t *testing.T) {
+	first := func(ev key.Event) int {
+		for i, a := range guiActions {
+			if a.run != nil && slices.ContainsFunc(a.keys, func(c chord) bool { return c.matches(ev) }) {
+				return i
+			}
+		}
+		return -1
+	}
+	for _, c := range []struct {
+		ev   key.Event
+		like key.Name
+	}{
+		{key.Event{Name: key.NameInsert, Modifiers: key.ModCtrl}, "C"},
+		{key.Event{Name: key.NameInsert, Modifiers: key.ModShift}, "V"},
+	} {
+		got, want := first(c.ev), first(key.Event{Name: c.like, Modifiers: appKey(c.like).mods})
+		if got < 0 || got != want {
+			t.Errorf("%v %v runs action %d, want %d (%q)", c.ev.Modifiers, c.ev.Name, got, want, guiActions[max(want, 0)].help)
+		}
+	}
+	if _, ok := ghosttyKeys[key.NameInsert]; !ok {
+		t.Error("a plain Insert does not reach the program")
+	}
+}
+
+// TestGUIStallWritesTheStacks: a window loop stuck past stallLimit leaves a
+// file saying where every goroutine was.
+func TestGUIStallWritesTheStacks(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", dir)
+	var s stallWatch
+	s.busySince.Store(time.Now().Add(-2 * stallLimit).UnixNano())
+	done := make(chan struct{})
+	go s.watch(done)
+	defer close(done)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		found, _ := filepath.Glob(filepath.Join(stateDir(), "stall-*.txt"))
+		if len(found) == 1 {
+			data, err := os.ReadFile(found[0])
+			if err != nil || !strings.Contains(string(data), "goroutine") {
+				t.Fatalf("stall report: %q, %v", data, err)
+			}
+			return
+		}
+	}
+	t.Fatal("no stall report written")
+}
+
+// TestGUIWheelWaitsForTheProgram: wheel steps for a program that scrolls
+// itself go once it answered the last ones, so a touchpad glide cannot queue
+// a long run of redraws on a slow link.
+func TestGUIWheelWaitsForTheProgram(t *testing.T) {
+	e := testPane(t, 80, 24)
+	sent := make(chan []byte, 64)
+	e.send = func(b []byte) { sent <- append([]byte(nil), b...) }
+	g := newTestApp(t, e)
+	e.em.Write([]byte("\x1b[?1000h\x1b[?1006h"))
+	v := g.focusedPane().view
+	v.setFont(newTermFont(14, g.fb))
+	v.update()
+	ch := float32(v.font.cellH)
+	now := time.Now()
+	gtx := layout.Context{Ops: new(op.Ops), Now: now}
+	wheel := func(dy float32) {
+		v.scroll(gtx, pointer.Event{Kind: pointer.Scroll, Scroll: f32.Pt(0, dy)}, image.Pt(1, 1))
+	}
+	count := func() (n int) {
+		for {
+			select {
+			case <-sent:
+				n++
+			case <-time.After(100 * time.Millisecond):
+				return n
+			}
+		}
+	}
+	wheel(2 * ch)
+	if n := count(); n != 2 {
+		t.Fatalf("first scroll sent %d steps, want 2", n)
+	}
+	for range 50 { // a glide, before the program redrew
+		wheel(ch)
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("sent %d steps before the program answered", n)
+	}
+	e.outputs.Add(1) // the program redrew
+	v.flushWheel(gtx)
+	if n := count(); n != maxWheelSteps {
+		t.Fatalf("after the answer sent %d steps, want the %d held", n, maxWheelSteps)
+	}
+	// No answer at all: it goes on after wheelAnswerWait.
+	wheel(ch)
+	gtx.Now = now.Add(wheelAnswerWait)
+	v.flushWheel(gtx)
+	if n := count(); n != 1 {
+		t.Fatalf("after waiting sent %d steps, want 1", n)
 	}
 }

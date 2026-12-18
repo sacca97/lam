@@ -119,7 +119,8 @@ type guiApp struct {
 	foldedHosts map[string]bool // machines folded in the sidebar
 	focus       guiFocus
 
-	layouts paneLayouts // the split layouts, saved in the settings
+	layouts paneLayouts // the split layouts, kept by each machine (layouts_store.go)
+	sync    layoutSync  // what each machine was last told or said of them
 	// splits says some session is in a split: a refresh then also reads which
 	// sessions that ended can be restored, as a split keeps those.
 	splits         atomic.Bool
@@ -263,6 +264,7 @@ func newGUIState() *guiApp {
 // newGUIApp builds the application on this machine's sessions.
 func newGUIApp() *guiApp {
 	g := newGUIState()
+	g.sync.on = true // the machines keep the splits
 	g.win = new(app.Window)
 	if dir, err := startDirectory(); err == nil {
 		g.launchDir = dir
@@ -350,6 +352,8 @@ type sessionListing struct {
 	// Asked for while sessions are in splits.
 	restorable   map[sessionRef]bool
 	restorableOn map[string]bool
+	// Each machine's splits, from the machines that keep them.
+	layouts map[string]layoutsState
 }
 
 func (g *guiApp) commitSessionRefresh(seq uint64, gen int64, listing sessionListing) (changed bool) {
@@ -369,6 +373,9 @@ func (g *guiApp) commitSessionRefresh(seq uint64, gen int64, listing sessionList
 		g.mu.Lock()
 		g.restorable, g.restorableOn = listing.restorable, listing.restorableOn
 		g.mu.Unlock()
+		for host, st := range listing.layouts {
+			g.onUI(func() { g.applyMachineLayouts(host, st, seq) })
+		}
 	}
 	changed = g.applySessions(list, err)
 	g.noteStaleServers(g.link.Load(), err)
@@ -498,9 +505,13 @@ func (g *guiApp) run() error {
 		case <-finished:
 		}
 	}()
+	var stall stallWatch
+	go stall.watch(finished)
 	var ops op.Ops
 	for {
+		stall.idle()
 		ev := g.win.Event()
+		stall.busy()
 		g.platformEvent(ev)
 		switch e := ev.(type) { //nolint:exhaustive // other events can wake UI tasks without drawing
 		case app.DestroyEvent:
@@ -1285,7 +1296,8 @@ func (g *guiApp) keyPress(gtx layout.Context, ev key.Event) {
 	if ev.State != key.Press {
 		return
 	}
-	pasteKey := ev.Name == "V" && ev.Modifiers&(key.ModCtrl|key.ModCommand) != 0
+	pasteKey := ev.Name == "V" && ev.Modifiers&(key.ModCtrl|key.ModCommand) != 0 ||
+		ev.Name == key.NameInsert && ev.Modifiers&chordMods == key.ModShift
 	inDialog := g.dlg() != nil
 	switch {
 	case pasteKey && (inDialog || g.focus == focusFilter):

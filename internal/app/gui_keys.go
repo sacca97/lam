@@ -29,7 +29,7 @@ var ghosttyKeys = func() map[key.Name]ghosttyKey {
 		key.NameEscape: {gh.KeyEscape, 0}, key.NameDeleteBackward: {gh.KeyBackspace, 0}, key.NameDeleteForward: {gh.KeyDelete, 0},
 		key.NameUpArrow: {gh.KeyArrowUp, 0}, key.NameDownArrow: {gh.KeyArrowDown, 0}, key.NameLeftArrow: {gh.KeyArrowLeft, 0},
 		key.NameRightArrow: {gh.KeyArrowRight, 0}, key.NameHome: {gh.KeyHome, 0}, key.NameEnd: {gh.KeyEnd, 0},
-		key.NamePageUp: {gh.KeyPageUp, 0}, key.NamePageDown: {gh.KeyPageDown, 0},
+		key.NamePageUp: {gh.KeyPageUp, 0}, key.NamePageDown: {gh.KeyPageDown, 0}, key.NameInsert: {gh.KeyInsert, 0},
 	}
 	for i := range 26 {
 		m[key.Name(rune('A'+i))] = ghosttyKey{gh.KeyA + gh.Key(i), rune('a' + i)}

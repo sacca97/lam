@@ -379,3 +379,63 @@ func TestSessionNameFollowsItsAgent(t *testing.T) {
 		t.Fatalf("after a rename: %q, want shell", got)
 	}
 }
+
+// The server keeps its machine's splits: a window saves them, any window
+// reads them back, the watchers hear of the change, and a session renamed
+// stays in its split.
+func TestServerKeepsTheSplits(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	b := localClient
+	for _, name := range []string{"left", "right"} {
+		if err := b.Create(name, t.TempDir(), "sleep 60"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { killAndWait(t, b, name) })
+	}
+	if st, _ := b.Layouts(); st.Known {
+		t.Fatal("a machine that never kept splits says it has")
+	}
+	w := newSessionWatch()
+	events := w.events
+	select {
+	case <-events: // the watch is set up
+	case <-time.After(5 * time.Second):
+		t.Fatal("no first event")
+	}
+	for drained := false; !drained; {
+		select {
+		case <-events:
+		case <-time.After(100 * time.Millisecond):
+			drained = true
+		}
+	}
+
+	// Saved with the host a window knows the machine by: kept without it.
+	split := []*savedPane{{Dir: splitRight, Ratio: 0.4,
+		A: &savedPane{sessionRef: sessionRef{Host: "box", Name: "left"}},
+		B: &savedPane{sessionRef: sessionRef{Host: "box", Name: "right"}}}}
+	if err := b.SetLayouts(split); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-events:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watchers were not told the splits changed")
+	}
+	got, err := b.Layouts()
+	if err != nil || !got.Known || len(got.Layouts) != 1 {
+		t.Fatalf("read back %+v, %v", got, err)
+	}
+	if l := got.Layouts[0]; l.Ratio != 0.4 || l.A.Name != "left" || l.A.Host != "" || l.B.Name != "right" {
+		t.Fatalf("read back %+v / %+v / %+v", l, l.A, l.B)
+	}
+
+	if err := b.Rename("right", "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { killAndWait(t, b, "renamed") })
+	if got, _ := b.Layouts(); got.Layouts[0].B.Name != "renamed" {
+		t.Fatalf("after the rename the split has %q", got.Layouts[0].B.Name)
+	}
+}

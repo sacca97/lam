@@ -593,7 +593,8 @@ func (h *hostSession) answer(req request) ([]byte, error) {
 	case reqClearUnread:
 		h.unread.Store(false)
 	case reqHello, reqHandoff, reqWatch, reqCreate, reqList, reqAttach, reqRename, reqSend, reqFollowHistory,
-		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable:
+		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable,
+		reqLayouts, reqSetLayouts:
 		return nil, fmt.Errorf("request %d is not about one session", req)
 	}
 	return nil, nil

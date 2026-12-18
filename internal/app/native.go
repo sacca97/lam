@@ -66,6 +66,8 @@ const (
 	reqRestore           request = 44 // []string, the names -> restoreResult
 	reqDiscardRestorable request = 45 // []string, the names
 	reqFollowHistory     request = 46 // historyRequest -> version line and plain text when changed
+	reqLayouts           request = 47 // -> layoutsState, the machine's splits
+	reqSetLayouts        request = 48 // []savedPane, all the machine's splits
 )
 
 // changesSessions reports whether the request changes a session or starts
@@ -75,7 +77,7 @@ func (r request) changesSessions() bool {
 	case reqCreate, reqAttach, reqKill, reqRename, reqSend, reqClearUnread, reqRestore:
 		return true
 	case reqHello, reqHandoff, reqWatch, reqList, reqHistory, reqFollowHistory, reqStatus,
-		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqDiscardRestorable:
+		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqDiscardRestorable, reqLayouts, reqSetLayouts:
 	}
 	return false
 }

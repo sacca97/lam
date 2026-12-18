@@ -67,6 +67,7 @@ type termView struct {
 	tag            bool // pointer and clipboard events
 	ptrFilters     []event.Filter
 	scrollAcc      float32
+	wheel          wheelState // scrolling a program does: see flushWheel
 	lastScroll     time.Time
 	sel            termSelection
 	gesture        termGesture // what the press in progress does; nil when none
@@ -875,6 +876,9 @@ func fillRGBA(img *image.RGBA, r image.Rectangle, c color.NRGBA) {
 func (v *termView) Layout(gtx layout.Context, focused bool) layout.Dimensions {
 	size := gtx.Constraints.Max
 	v.handlePointer(gtx, size)
+	if v.scrollAcc != 0 {
+		v.flushWheel(gtx) // steps held back until the program answered
+	}
 	if v.pending != 0 && v.font != nil {
 		dt := 1.0 / 60.0
 		if !v.scrollFrame.IsZero() {
@@ -1142,7 +1146,7 @@ func (v *termView) pointerEvent(gtx layout.Context, ev pointer.Event, size image
 	case pointer.Move, pointer.Leave:
 		v.hover(gtx, ev, cell, size)
 	case pointer.Scroll:
-		v.scroll(ev, cell)
+		v.scroll(gtx, ev, cell)
 	case pointer.Press:
 		v.press(gtx, ev, size)
 	case pointer.Drag:
@@ -1247,7 +1251,7 @@ func (v *termView) dragScrollbar(y float32, track, thumb image.Rectangle) {
 // scroll handles a wheel or trackpad scroll: the program gets it when it
 // tracks the mouse, a full-screen program without mouse support gets arrow
 // keys (alternate scroll), and otherwise the view moves through scrollback.
-func (v *termView) scroll(ev pointer.Event, cell image.Point) {
+func (v *termView) scroll(gtx layout.Context, ev pointer.Event, cell image.Point) {
 	shift := ev.Modifiers.Contain(key.ModShift)
 	toProgram := v.modes.mouse && !shift
 	altScroll := v.modes.altScreen && v.modes.altScroll && !shift
@@ -1266,24 +1270,62 @@ func (v *termView) scroll(ev pointer.Event, cell image.Point) {
 		v.lastScroll = time.Now()
 		return
 	}
-	v.scrollAcc += ev.Scroll.Y
+	// What has not been sent yet is kept to a few steps: a touchpad's
+	// glide must not queue a long run of redraws on a slow link.
+	limit := float32(maxWheelSteps * v.font.cellH)
+	v.scrollAcc = min(max(v.scrollAcc+ev.Scroll.Y, -limit), limit)
+	v.wheel.cell, v.wheel.mods, v.wheel.toProgram = cell, ev.Modifiers, toProgram
+	v.flushWheel(gtx)
+}
+
+// maxWheelSteps is the most wheel steps sent to a program at once.
+const maxWheelSteps = 10
+
+// wheelAnswerWait is how long the wheel waits for the program to answer the
+// steps sent before it sends more anyway.
+const wheelAnswerWait = 250 * time.Millisecond
+
+type wheelState struct {
+	cell      image.Point
+	mods      key.Modifiers
+	toProgram bool      // as mouse reports; otherwise as arrow keys
+	sent      time.Time // when steps were last sent; zero once answered
+	outputs   uint64    // the pane's output count then
+}
+
+// flushWheel sends the wheel steps gathered to the program (a full-screen
+// one scrolls itself), once it answered the steps sent before: each step
+// redraws its screen, and over a slow link steps sent at the rate a
+// touchpad makes them pile up into seconds of lag.
+func (v *termView) flushWheel(gtx layout.Context) {
+	if v.pane == nil || v.font == nil {
+		return
+	}
 	lines := int(v.scrollAcc / float32(v.font.cellH))
 	if lines == 0 {
 		return
 	}
-	steps := min(abs(lines), 10)
+	outputs := v.pane.outputs.Load()
+	if !v.wheel.sent.IsZero() && outputs == v.wheel.outputs {
+		if wait := v.wheel.sent.Add(wheelAnswerWait); gtx.Now.Before(wait) {
+			gtx.Execute(op.InvalidateCmd{At: wait}) // in case no answer comes
+			return
+		}
+	}
+	steps := min(abs(lines), maxWheelSteps)
 	signedSteps := steps
 	if lines < 0 {
 		signedSteps = -steps
 	}
 	v.scrollAcc -= float32(signedSteps * v.font.cellH)
-	if toProgram {
+	v.wheel.sent, v.wheel.outputs = gtx.Now, outputs
+	if v.wheel.toProgram {
 		button := uv.MouseWheelDown
 		if lines < 0 {
 			button = uv.MouseWheelUp
 		}
 		for range steps {
-			v.pane.sendMouse(uv.MouseClickEvent{X: cell.X, Y: cell.Y, Button: button, Mod: mouseMods(ev.Modifiers)})
+			v.pane.sendMouse(uv.MouseClickEvent{X: v.wheel.cell.X, Y: v.wheel.cell.Y, Button: button, Mod: mouseMods(v.wheel.mods)})
 		}
 		return
 	}

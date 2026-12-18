@@ -50,12 +50,19 @@ func listSessionsOn(l *remoteLink, restorable bool) sessionListing {
 		err      error
 		restored []manifestEntry
 		restOK   bool
+		layouts  layoutsState
+		layOK    bool
 	}
 	done := make(chan result, 1)
 	if l != nil {
 		go func() {
 			var r result
 			r.list, r.err = l.List()
+			if r.err == nil {
+				var err error
+				r.layouts, err = l.Layouts()
+				r.layOK = err == nil // an older server keeps none
+			}
 			if restorable && r.err == nil {
 				var err error
 				r.restored, err = l.Restorable()
@@ -65,7 +72,10 @@ func listSessionsOn(l *remoteLink, restorable bool) sessionListing {
 		}()
 	}
 	local, err := localClient.List()
-	listing := sessionListing{local: local, err: err}
+	listing := sessionListing{local: local, err: err, layouts: map[string]layoutsState{}}
+	if err == nil {
+		listing.layouts[""] = readLayoutsFile()
+	}
 	if restorable {
 		listing.restorable, listing.restorableOn = map[sessionRef]bool{}, map[string]bool{"": true}
 		for _, e := range readManifest() { // the ones running are in it too
@@ -77,6 +87,9 @@ func listSessionsOn(l *remoteLink, restorable bool) sessionListing {
 	}
 	res := <-done
 	listing.remote, listing.remoteErr, listing.remoteAsked = res.list, res.err, true
+	if res.layOK {
+		listing.layouts[l.host] = res.layouts
+	}
 	if res.restOK {
 		listing.restorableOn[l.host] = true
 		for _, e := range res.restored {

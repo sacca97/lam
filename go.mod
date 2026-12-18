@@ -5,7 +5,7 @@ go 1.26.0
 require golang.org/x/term v0.47.0
 
 require (
-	gioui.org v0.10.3
+	gioui.org v0.10.4-0.20261216103207-e415f0533582
 	github.com/kevinburke/ssh_config v1.6.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/image v0.47.0

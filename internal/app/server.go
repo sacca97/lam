@@ -282,7 +282,8 @@ func (s *lamServer) handle(conn *net.UnixConn) {
 		_ = conn.SetDeadline(time.Time{})
 		s.watch(conn)
 	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqFollowHistory, reqSend, reqStatus, reqClearUnread,
-		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable:
+		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable,
+		reqLayouts, reqSetLayouts:
 		s.respond(conn, req, payload)
 	}
 	conn.Close()
@@ -335,6 +336,9 @@ func (s *lamServer) answer(req request, payload []byte) ([]byte, error) {
 		}
 		err := s.rename(r.Name, r.NewName)
 		manifestFlush() // answered once the restore list has the new name, with no lock held
+		if err == nil {
+			renameInLayouts(r.Name, r.NewName) // a split keeps the session
+		}
 		return nil, err
 	case reqSend:
 		var r sendRequest
@@ -355,6 +359,18 @@ func (s *lamServer) answer(req request, payload []byte) ([]byte, error) {
 		return h.answer(req)
 	case reqFollowHistory:
 		return s.followHistory(payload)
+	case reqLayouts:
+		return json.Marshal(readLayoutsFile())
+	case reqSetLayouts:
+		var ls []*savedPane
+		if err := json.Unmarshal(payload, &ls); err != nil {
+			return nil, err
+		}
+		if err := writeLayoutsFile(ls); err != nil {
+			return nil, err
+		}
+		s.notify() // the other windows on this machine's sessions show them
+		return nil, nil
 	case reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable:
 		return answerAboutMachine(req, payload)
 	case reqAttach, reqHandoff, reqWatch:
@@ -408,7 +424,7 @@ func answerAboutMachine(req request, payload []byte) ([]byte, error) {
 		restored, failures := restoreNamed(names)
 		return json.Marshal(restoreResult{Restored: restored, Failures: failures})
 	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqFollowHistory, reqSend, reqStatus, reqClearUnread,
-		reqAttach, reqHandoff, reqWatch:
+		reqAttach, reqHandoff, reqWatch, reqLayouts, reqSetLayouts:
 	}
 	return nil, fmt.Errorf("request %d is not about the machine", req)
 }

@@ -18,6 +18,9 @@ import (
 // paneRestartHold is how long a pane that ended is kept before attaching again.
 const paneRestartHold = 3 * time.Second
 
+// emWriteChunk is how much output is parsed under the terminal's lock at once.
+const emWriteChunk = 16 << 10
+
 type embedded struct {
 	name           string
 	identity       string
@@ -36,6 +39,7 @@ type embedded struct {
 	started        time.Time
 
 	pasteInterrupted atomic.Bool
+	outputs          atomic.Uint64 // output frames parsed, so the window can tell its wheel was answered
 }
 
 func startEmbedded(c *lamClient, name string, cols, rows int, dirty *dirtyFlag) (*embedded, error) {
@@ -161,9 +165,16 @@ func (e *embedded) readStream(dirty *dirtyFlag) {
 			e.inputRejected.Store(true)
 			dirty.Store(true)
 		case frameSnapshot, frameOutput:
-			e.terminalMu.Lock()
-			e.em.Write(payload)
-			e.terminalMu.Unlock()
+			// A frame can be megabytes; parsed in pieces, the window, which
+			// reads the screen on every frame, never waits on more than one.
+			for len(payload) > 0 {
+				n := min(len(payload), emWriteChunk)
+				e.terminalMu.Lock()
+				e.em.Write(payload[:n])
+				e.terminalMu.Unlock()
+				payload = payload[n:]
+			}
+			e.outputs.Add(1)
 			dirty.Store(true)
 		case frameInput, frameResize, framePasteStart, framePasteChunk: // client frames
 		}

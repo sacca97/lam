@@ -191,8 +191,10 @@ var guiActions = []guiAction{
 		run: do(func(g *guiApp) { g.focus = focusFilter; g.setHideSide(false) }),
 	},
 	{help: "Connect to a host over SSH", label: "Connect to a host", icon: icServer, keys: []chord{keyConnect}, run: do((*guiApp).openConnect)},
-	{help: "Copy, paste", target: forView, keys: []chord{appKey("C")}, run: onView((*termView).copySelection)},
-	{help: "Copy, paste", target: forView, keys: []chord{appKey("V")}, run: onView((*termView).paste)},
+	// Ctrl+Insert and Shift+Insert too, as in other terminals: Omarchy's
+	// Super+C and Super+V (Cmd+C and Cmd+V on a Mac keyboard) send them.
+	{help: "Copy, paste", target: forView, keys: []chord{appKey("C"), {key.ModCtrl, key.NameInsert}}, run: onView((*termView).copySelection)},
+	{help: "Copy, paste", target: forView, keys: []chord{appKey("V"), {key.ModShift, key.NameInsert}}, run: onView((*termView).paste)},
 	{help: "Copy the selection, or paste", keys: []chord{{0, "Right click"}}},
 	{
 		help: "Scroll the history", target: forView, keys: []chord{{key.ModShift, key.NamePageUp}},
