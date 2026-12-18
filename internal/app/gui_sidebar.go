@@ -343,30 +343,40 @@ func (g *guiApp) layoutSessionRow(gtx layout.Context, s sessionInfo, split split
 	menuOpen := ok && m.row == s.ref()
 	gap := gtx.Dp(1)
 	// A row is flat: filled when selected, lighter when hovered. The sessions
-	// of one split share a soft container, the row in it inset a little.
+	// of one split are a card: filled, outlined, with air above and below it,
+	// each row inset in it.
+	top, bottom := 0, 0
+	if split == splitFirst {
+		top = gtx.Dp(sp1)
+	}
+	if split == splitLast {
+		bottom = gtx.Dp(sp1)
+	}
+	h += top + bottom
 	inner := image.Rect(pad/2, gap, w-pad/2, h-gap)
 	dims := click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		if split != splitNone {
-			rad := gtx.Dp(radMd)
-			group := clip.RRect{Rect: image.Rect(pad/2, 0, w-pad/2, h), NE: rad, NW: rad, SE: rad, SW: rad}
-			switch split {
-			case splitFirst:
-				group.Rect.Min.Y = gap
-				group.SE, group.SW = 0, 0
-			case splitMiddle:
-				group.NE, group.NW, group.SE, group.SW = 0, 0, 0, 0
-			case splitLast:
-				group.Rect.Max.Y = h - gap
-				group.NE, group.NW = 0, 0
-			case splitNone:
+			// The card's part in this row: the whole card's shape, reaching
+			// past the row where the card goes on, cut to the row.
+			rad, past := gtx.Dp(radMd), gtx.Dp(radMd)*2
+			card := image.Rect(pad/2, -past, w-pad/2, h+past)
+			if split == splitFirst {
+				card.Min.Y = top
 			}
-			paint.FillShape(gtx.Ops, g.th.Surface, group.Op(gtx.Ops))
-			inner = image.Rect(pad/2+gtx.Dp(3), gtx.Dp(3), w-pad/2-gtx.Dp(3), h-gtx.Dp(3))
-			if split == splitMiddle || split == splitLast {
-				inner.Min.Y = gtx.Dp(1)
+			if split == splitLast {
+				card.Max.Y = h - bottom
 			}
-			if split == splitFirst || split == splitMiddle {
-				inner.Max.Y = h - gtx.Dp(1)
+			rr := clip.UniformRRect(card, rad)
+			cut := clip.Rect{Max: image.Pt(w, h)}.Push(gtx.Ops)
+			paint.FillShape(gtx.Ops, g.th.Surface, rr.Op(gtx.Ops))
+			paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+			cut.Pop()
+			inner = image.Rect(pad/2+gtx.Dp(4), top+gtx.Dp(1), w-pad/2-gtx.Dp(4), h-bottom-gtx.Dp(1))
+			if split == splitFirst {
+				inner.Min.Y = top + gtx.Dp(4)
+			}
+			if split == splitLast {
+				inner.Max.Y = h - bottom - gtx.Dp(4)
 			}
 		}
 		rr := clip.UniformRRect(inner, gtx.Dp(radSm))
