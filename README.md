@@ -198,7 +198,7 @@ Releases are built on your machine, because lam links libghostty through cgo, an
 by pushing a tag, with no `gh` login:
 
 ```sh
-make release TAG=v0.2.0     # builds Linux x86_64, cross-builds Linux arm64 and macOS arm64 with Zig
+make release TAG=v0.2.0     # builds Linux x86_64, cross-builds Linux arm64 (with its window) and macOS arm64
 git push origin v0.2.0
 ```
 
