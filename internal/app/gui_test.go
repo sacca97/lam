@@ -1828,3 +1828,91 @@ func TestGUISettingsFirstKeyOnlyMarksTheRow(t *testing.T) {
 		t.Fatalf("Down after the row was marked went to row %d", sd.row)
 	}
 }
+
+// A session row dragged onto another in the sidebar joins it in a split,
+// whatever folder either is in; a press without a move is only a click.
+func TestGUIDragARowOntoAnotherSplitsThem(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t)) // no real server is asked
+	g := newTestApp(t, testPane(t, 100, 30))
+	for _, s := range g.sessions { // every made-up session has a terminal: none is attached
+		if g.pane(s.ref()) == nil {
+			e := testPane(t, 60, 20)
+			e.name, e.identity = s.Name, sessionIdentity(s)
+			g.adoptPane(s.ref(), e)
+		}
+	}
+	g.listed = false // the sessions are made up: nothing is pruned
+	d := &guiDriver{t: t, g: g}
+	d.frame()
+	d.frame()
+	centre := func(name string) f32.Point {
+		for _, r := range g.rowRects {
+			if r.ref == localRef(name) {
+				c := r.r.Min.Add(r.r.Max).Div(2)
+				return f32.Pt(float32(c.X), float32(c.Y))
+			}
+		}
+		t.Fatalf("no row for %s in %v", name, g.rowRects)
+		return f32.Point{}
+	}
+	press := func(at f32.Point, kind pointer.Kind) {
+		d.router.Queue(pointer.Event{Kind: kind, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: at})
+		d.frame()
+	}
+
+	from := centre("shell-lam")
+	press(from, pointer.Press)
+	press(from, pointer.Release)
+	if g.layouts.of(localRef("shell-lam")) != nil {
+		t.Fatal("a click split the session")
+	}
+
+	to := centre("opencode-notes")
+	press(from, pointer.Press)
+	press(from.Add(f32.Pt(0, 10)), pointer.Move)
+	press(to, pointer.Move)
+	if !g.rowDrag.active || g.rowDrag.target != localRef("opencode-notes") {
+		t.Fatalf("while dragging: %+v", g.rowDrag)
+	}
+	press(to, pointer.Release)
+	l := g.layouts.of(localRef("opencode-notes"))
+	if l == nil || g.layouts.of(localRef("shell-lam")) != l {
+		t.Fatalf("not split together: %v", g.layouts)
+	}
+	if got := paneNames(l); !slices.Equal(got, []sessionRef{localRef("opencode-notes"), localRef("shell-lam")}) {
+		t.Fatalf("split order %v", got)
+	}
+	if g.selected != localRef("shell-lam") || g.rowDrag.pressed.Name != "" {
+		t.Fatalf("after the drop: selected %v, drag %+v", g.selected, g.rowDrag)
+	}
+
+	// Dragged onto a session already in another split, it moves into that one.
+	g.layouts.place(localRef("claude-api"), localRef("codex-api"), splitRight)
+	d.frame()
+	press(centre("shell-lam"), pointer.Press)
+	press(centre("shell-lam").Add(f32.Pt(0, 10)), pointer.Move)
+	press(centre("codex-api"), pointer.Move)
+	press(centre("codex-api"), pointer.Release)
+	if l := g.layouts.of(localRef("codex-api")); l == nil || g.layouts.of(localRef("shell-lam")) != l || len(paneNames(l)) != 3 {
+		t.Fatalf("not moved into the other split: %v", g.layouts)
+	}
+	if g.layouts.of(localRef("opencode-notes")) != nil {
+		t.Fatal("the split it left still has opencode-notes in it")
+	}
+}
+
+// Only a session of the same machine is somewhere to drop a row.
+func TestGUIRowDropStaysOnOneMachine(t *testing.T) {
+	g := newTestApp(t, testPane(t, 100, 30))
+	g.rowRects = []rowRect{
+		{sessionRef{Host: "box", Name: "far"}, image.Rect(0, 0, 100, 30)},
+		{localRef("near"), image.Rect(0, 30, 100, 60)},
+	}
+	if got := g.rowDropTarget(localRef("me"), image.Pt(10, 10)); got.Name != "" {
+		t.Fatalf("a session of another machine is a target: %v", got)
+	}
+	if got := g.rowDropTarget(localRef("me"), image.Pt(10, 40)); got != localRef("near") {
+		t.Fatalf("target = %v, want near", got)
+	}
+}

@@ -154,7 +154,9 @@ type guiApp struct {
 	dragging   int        // 0 none, 1 sidebar edge
 	lastEdge   time.Time
 	pressTag   bool
-	lastPress  image.Point // window position of the last pointer press
+	rowDrag    rowDragState // a session row dragged onto another (gui_rowdrag.go)
+	rowRects   []rowRect    // where the session rows were drawn last frame
+	lastPress  image.Point  // window position of the last pointer press
 
 	// The tooltip waiting to show: its text, since when, and the frame it was
 	// last asked for; tipDelay is how long the pointer rests before it shows.
@@ -832,17 +834,25 @@ func (g *guiApp) layout(gtx layout.Context) {
 	g.ensureShell()
 	size := gtx.Constraints.Max
 
-	// Every press anywhere: where context menus open, and outside clicks close them.
+	// Every press anywhere: where context menus open, and outside clicks
+	// close them; what follows a press on a session row may drag it.
 	for {
-		ev, ok := gtx.Event(pointer.Filter{Target: &g.pressTag, Kinds: pointer.Press})
+		ev, ok := gtx.Event(pointer.Filter{Target: &g.pressTag, Kinds: pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel})
 		if !ok {
 			break
 		}
-		if pe, ok := ev.(pointer.Event); ok {
-			g.lastPress = image.Pt(int(pe.Position.X), int(pe.Position.Y))
-			if m, ok := g.overlay.(*menu); ok && !g.lastPress.In(m.rect.Add(m.at)) {
-				g.overlay = nil // a press outside the menu closes it
-			}
+		pe, ok := ev.(pointer.Event)
+		if !ok {
+			continue
+		}
+		if pe.Kind != pointer.Press {
+			g.rowDragEvent(gtx, pe)
+			continue
+		}
+		g.rowDrag = rowDragState{} // a row pressed says so as it is laid out
+		g.lastPress = image.Pt(int(pe.Position.X), int(pe.Position.Y))
+		if m, ok := g.overlay.(*menu); ok && !g.lastPress.In(m.rect.Add(m.at)) {
+			g.overlay = nil // a press outside the menu closes it
 		}
 	}
 
@@ -880,6 +890,7 @@ func (g *guiApp) layout(gtx layout.Context) {
 		d.layout(g, gtx)
 		stop()
 	}
+	g.layoutRowDrag(gtx)
 	g.handleDrags(gtx)
 	// Watch presses without taking them from what is under the pointer.
 	// Pass-through must be set before the area exists, or the area blocks.

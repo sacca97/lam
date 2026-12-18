@@ -97,8 +97,17 @@ func (g *guiApp) layoutSidebar(gtx layout.Context) {
 			g.revealSel = false
 			g.revealSelected(rows)
 		}
+		// Where each session row lands in the window, for dropping one onto
+		// another: the list lays its rows out in order from the first shown.
+		g.rowRects = g.rowRects[:0]
+		y := listArea.Min.Y - g.list.Position.Offset
 		g.list.Layout(lg, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
-			return g.layoutRow(gtx, rows[i], pad)
+			dims := g.layoutRow(gtx, rows[i], pad)
+			if r, ok := rows[i].(*sessionRow); ok {
+				g.rowRects = append(g.rowRects, rowRect{r.s.ref(), image.Rect(listArea.Min.X, y, listArea.Max.X, y+dims.Size.Y)})
+			}
+			y += dims.Size.Y
+			return dims
 		})
 	}()
 
@@ -387,8 +396,12 @@ func (g *guiApp) layoutSessionRow(gtx layout.Context, s sessionInfo, split split
 		switch {
 		case selected:
 			paint.FillShape(gtx.Ops, g.th.Selected, rr.Op(gtx.Ops))
-		case hovered || menuOpen:
+		case (hovered && !g.rowDrag.active) || menuOpen:
 			paint.FillShape(gtx.Ops, hover, rr.Op(gtx.Ops))
+		}
+		if g.rowDrag.active && g.rowDrag.target == s.ref() {
+			// The row a dragged session would join.
+			paint.FillShape(gtx.Ops, g.th.Accent, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(2, gtx.Dp(1.5)))}.Op())
 		}
 		pointer.CursorPointer.Add(gtx.Ops)
 		return layout.Dimensions{Size: image.Pt(w, h)}
@@ -444,9 +457,14 @@ func (g *guiApp) sessionRowClicks(gtx layout.Context, s sessionInfo, click *widg
 		if !ok {
 			return
 		}
-		if pe, ok := ev.(pointer.Event); ok && pe.Buttons.Contain(pointer.ButtonSecondary) {
+		pe, ok := ev.(pointer.Event)
+		switch {
+		case !ok:
+		case pe.Buttons.Contain(pointer.ButtonSecondary):
 			g.openRowMenu(s)
 			gtx.Execute(op.InvalidateCmd{})
+		case pe.Buttons.Contain(pointer.ButtonPrimary):
+			g.rowPressed(s.ref()) // it may be dragged onto another row
 		}
 	}
 }
