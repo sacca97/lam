@@ -11,7 +11,7 @@ curl -fsSL https://raw.githubusercontent.com/sacca97/lam/main/install.sh | bash
 ```
 
 This downloads the latest [GitHub release](https://github.com/sacca97/lam/releases) for your
-OS and architecture (Linux x86_64 and macOS arm64), verifies its SHA-256 digest, and installs it to
+OS and architecture (Linux x86_64 and arm64, macOS arm64), verifies its SHA-256 digest, and installs it to
 `~/.local/bin` without `sudo`. Set `LAM_VERSION=v0.2.0` to pick a release or `PREFIX=/usr/local`
 to install elsewhere, for example `curl -fsSL … | PREFIX=/usr/local bash`. Later, `lam update`
 upgrades it. If you would rather read the script first, download `install.sh` and run it.
@@ -198,14 +198,14 @@ Releases are built on your machine, because lam links libghostty through cgo, an
 by pushing a tag, with no `gh` login:
 
 ```sh
-make release TAG=v0.2.0     # builds Linux x86_64 and cross-builds macOS arm64 with Zig
+make release TAG=v0.2.0     # builds Linux x86_64, cross-builds Linux arm64 and macOS arm64 with Zig
 git push origin v0.2.0
 ```
 
-`make release` (from a clean tree) commits `release/lam-linux-amd64` and
-`release/lam-darwin-arm64` to a commit that only the tag points at, so `main` never carries
+`make release` (from a clean tree) commits `release/lam-linux-amd64`,
+`release/lam-linux-arm64` and `release/lam-darwin-arm64` to a commit that only the tag points at, so `main` never carries
 binaries and the source tarball leaves them out (`.gitattributes`). The `release` workflow
-(`.github/workflows/release.yml`) creates the GitHub release with those two executables; GitHub
+(`.github/workflows/release.yml`) creates the GitHub release with those executables; GitHub
 adds the source tarball. `lam update` and `install.sh` download the `lam-<os>-<arch>` that matches
 the system they run on and check it against the SHA-256 GitHub records for the asset. Nothing is
 compiled in CI. Development builds (not an exact tag) are never compared by version.

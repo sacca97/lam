@@ -5,13 +5,15 @@
 #   git push origin v0.2.0
 #
 # What a release holds (on Linux x86_64, which builds all of it):
-#   lam-linux-amd64, lam-darwin-arm64         the command line tool, static: runs anywhere, headless too
+#   lam-linux-amd64, lam-linux-arm64,
+#   lam-darwin-arm64                           the command line tool: runs anywhere, headless too
 #   lam-linux-amd64-desktop                    the same with the desktop window for Linux (installs as lam)
 #   lam-app-darwin-arm64.tar.gz                lam.app, the desktop window for macOS
 #   lam-android.apk                            the Android app (arm64)
 #
 # lam links libghostty through cgo, so it is built here: natively for this
-# machine and, on Linux x86_64, for macOS arm64 with Zig (scripts/cross-darwin.sh).
+# machine and, on Linux x86_64, for Linux arm64 and macOS arm64 with Zig
+# (scripts/cross-linux-arm64.sh, scripts/cross-darwin.sh).
 # lam.app needs Apple's SDK (MACOS_SDK, default ~/.cache/lam/MacOSX.sdk, see
 # scripts/cross-darwin-gui.sh); the APK needs the Android SDK and NDK
 # (scripts/build-android.sh) and is signed with a key kept in
@@ -52,6 +54,9 @@ make gui VERSION="$tag"
 files+=("lam-$(go env GOOS)-$(go env GOARCH)-desktop")
 cp lam-gui "$out/${files[1]}"
 if [ "$(go env GOOS)/$(go env GOARCH)" = linux/amd64 ]; then
+    VERSION="$tag" scripts/cross-linux-arm64.sh "$out/lam-linux-arm64"
+    files+=("lam-linux-arm64")
+
     VERSION="$tag" scripts/cross-darwin.sh "$out/lam-darwin"
     mv "$out/lam-darwin" "$out/lam-darwin-arm64"
     files+=("lam-darwin-arm64")
