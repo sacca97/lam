@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/sacca97/lam/main/install.sh | bash
 
 This downloads the latest [GitHub release](https://github.com/sacca97/lam/releases) for your
 OS and architecture (Linux x86_64 and arm64, macOS arm64), verifies its SHA-256 digest, and installs it to
-`~/.local/bin` without `sudo`. Set `LAM_VERSION=v0.2.0` to pick a release or `PREFIX=/usr/local`
+`~/.local/bin` without `sudo`. On Linux it installs the build with the window; for the terminal-only build (a server or headless box) run it with `bash -s -- --no-gui` (or `LAM_DESKTOP=0`). Set `LAM_VERSION=v0.2.0` to pick a release or `PREFIX=/usr/local`
 to install elsewhere, for example `curl -fsSL … | PREFIX=/usr/local bash`. Later, `lam update`
 upgrades it. If you would rather read the script first, download `install.sh` and run it.
 

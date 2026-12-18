@@ -7,9 +7,26 @@
 # SHA-256 and installs it to ~/.local/bin. Run from a checkout (./install.sh), it
 # builds from source with `make install` instead.
 #
+# On Linux it installs the build with the window; for the terminal-only build
+# (a server, a headless box) pass --no-gui:
+#
+#   curl -fsSL https://raw.githubusercontent.com/sacca97/lam/main/install.sh | bash -s -- --no-gui
+#
 #   LAM_VERSION=v0.2.0   install that release instead of the latest
 #   PREFIX=/usr/local    install under PREFIX/bin (default ~/.local)
+#   LAM_DESKTOP=0        the same as --no-gui
 set -euo pipefail
+
+desktop="${LAM_DESKTOP:-1}"
+args=()
+for arg in "$@"; do
+    case "$arg" in
+        --no-gui|--cli) desktop=0 ;;
+        --gui) desktop=1 ;;
+        *) args+=("$arg") ;;
+    esac
+done
+set -- ${args[@]+"${args[@]}"}
 
 prefix="${PREFIX:-${HOME}/.local}"
 repo="sacca97/lam"
@@ -68,10 +85,20 @@ fi
 
 base="${LAM_RELEASE_BASE:-https://github.com/$repo/releases/download}/$tag"
 name="lam-${os}-${arch}"
+# On Linux, the build with the window unless --no-gui (macOS gets the command
+# line tool; its window is lam.app).
+if [ "$os" = linux ] && [ "$desktop" = 1 ]; then
+    assets="$(curl -fsSL "${LAM_API_BASE:-https://api.github.com/repos/$repo/releases}/tags/$tag" 2>/dev/null)" || assets=""
+    if printf '%s' "$assets" | grep -q "\"name\": *\"$name-desktop\""; then
+        name="$name-desktop"
+    else
+        echo "  Release $tag has no window build for $os/$arch; installing the terminal one."
+    fi
+fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-echo "  Downloading lam $tag for $os/$arch..."
+echo "  Downloading lam $tag for $os/$arch ($name)..."
 curl -fsSL -o "$tmp/lam" "$base/$name" || { echo "  No $os/$arch build in release $tag." >&2; exit 1; }
 
 # GitHub records a SHA-256 digest for each release asset; check it when it is there.

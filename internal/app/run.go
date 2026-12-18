@@ -116,7 +116,7 @@ func sshWindowCmd(args []string) int {
 		return exitWith(2, "usage: lam ssh <host>")
 	}
 	if !launchGUI("gui", sshSubcommand, args[0]) {
-		return exitWith(1, noWindowHere)
+		return exitWith(1, noWindowMessage())
 	}
 	fmt.Fprintf(os.Stderr, "opened %s in a window\n", args[0])
 	return 0
@@ -151,7 +151,7 @@ func openWindow(args []string) int {
 		}
 	}
 	if !launchGUI("gui") {
-		return exitWith(1, noWindowHere)
+		return exitWith(1, noWindowMessage())
 	}
 	return 0
 }
@@ -172,9 +172,23 @@ func exitWith(code int, msg string) int {
 
 // noWindowHere is what lam says where it cannot open its window: in an SSH
 // login, on a machine without a desktop, or in a build without the window.
-const noWindowHere = "lam: no window can open here (no display, or lam was built without its window).\n" +
+const noWindowHere = "lam: no window can open here: there is no display.\n" +
 	"From a machine with a desktop, `lam ssh HOST` shows this machine's sessions; here,\n" +
 	"`lam ls`, `lam attach SESSION` and `lam start` work in the terminal."
+
+// noWindowBuilt is for a desktop where this lam has no window built in.
+const noWindowBuilt = "lam: this lam was built without its window.\n" +
+	"Install the build with the window:\n" +
+	"  curl -fsSL https://raw.githubusercontent.com/sacca97/lam/main/install.sh | LAM_DESKTOP=1 bash\n" +
+	"or from source, `make install`. Meanwhile `lam ls`, `lam attach SESSION` and `lam start` work in the terminal."
+
+// noWindowMessage says why the window did not open.
+func noWindowMessage() string {
+	if haveDisplay() && guiExecutable() == "" && macAppBundle() == "" {
+		return noWindowBuilt
+	}
+	return noWindowHere
+}
 
 func printHelp() {
 	fmt.Println("Usage: lam [dir] [flags]   (opens the window)")
