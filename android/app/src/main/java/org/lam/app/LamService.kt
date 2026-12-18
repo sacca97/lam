@@ -95,11 +95,11 @@ class LamService : Service() {
 
     private fun finished(s: SessionItem) {
         if (TerminalActivity.onScreen == s.name) return
-        val open = Intent(this, TerminalActivity::class.java).putExtra("name", s.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val open = Intent(this, TerminalActivity::class.java).putExtra("name", s.name).putExtra("label", s.label).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val tap = PendingIntent.getActivity(this, s.name.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = NotificationCompat.Builder(this, CHANNEL_DONE)
             .setSmallIcon(R.drawable.ic_stat_lam)
-            .setContentTitle("${s.name} finished")
+            .setContentTitle("${s.label} finished")
             .setContentText(project(s.folder).ifEmpty { Conn.label })
             .setContentIntent(tap)
             .setAutoCancel(true)

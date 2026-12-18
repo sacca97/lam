@@ -18,6 +18,7 @@ import (
 // MobileSession is one session of the remote host.
 type MobileSession struct {
 	Name     string
+	Label    string // what the window calls it (folder-agent): see labelSessions
 	CWD      string
 	Command  string
 	Activity string // "active" while the session is producing output
@@ -66,9 +67,11 @@ func (l *MobileLink) Sessions() ([]MobileSession, error) {
 	if err != nil {
 		return nil, err
 	}
+	labelSessions(list)
+	slices.SortStableFunc(list, sessionsByName)
 	out := make([]MobileSession, 0, len(list))
 	for _, s := range list {
-		out = append(out, MobileSession{Name: s.Name, CWD: s.CWD, Command: s.Command, Activity: s.Activity.String(), Unread: s.Unread, Clients: s.Clients})
+		out = append(out, MobileSession{Name: s.Name, Label: displayName(s), CWD: s.CWD, Command: s.Command, Activity: s.Activity.String(), Unread: s.Unread, Clients: s.Clients})
 	}
 	return out, nil
 }

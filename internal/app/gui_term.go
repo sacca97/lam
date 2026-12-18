@@ -8,6 +8,8 @@ import (
 	"image/color"
 	"io"
 	"math"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -85,11 +87,11 @@ type termView struct {
 	// Smooth scrolling: sub is how many pixels of the row above the viewport
 	// show at the top, and pending is scrolling still to animate, in pixels
 	// (positive towards the newest output).
-	sub          float32
-	pending      float32
-	scrollFrame  time.Time
-	noSmooth     bool
-	scrollSpeed  float32
+	sub         float32
+	pending     float32
+	scrollFrame time.Time
+	noSmooth    bool
+	scrollSpeed float32
 
 	contrast *contrastCache
 	style    ghosttyStyle
@@ -1251,7 +1253,16 @@ func (v *termView) dragScrollbar(y float32, track, thumb image.Rectangle) {
 // scroll handles a wheel or trackpad scroll: the program gets it when it
 // tracks the mouse, a full-screen program without mouse support gets arrow
 // keys (alternate scroll), and otherwise the view moves through scrollback.
+// waylandScroll: Gio gives Wayland's scroll distances in the compositor's
+// logical pixels, everything else in the window's pixels (macOS scales them
+// itself). On a HiDPI screen, a MacBook's under Omarchy, scrolling moved a
+// fraction of the way the fingers did.
+var waylandScroll = runtime.GOOS == "linux" && os.Getenv("WAYLAND_DISPLAY") != ""
+
 func (v *termView) scroll(gtx layout.Context, ev pointer.Event, cell image.Point) {
+	if waylandScroll && gtx.Metric.PxPerDp > 1 {
+		ev.Scroll = ev.Scroll.Mul(gtx.Metric.PxPerDp)
+	}
 	shift := ev.Modifiers.Contain(key.ModShift)
 	toProgram := v.modes.mouse && !shift
 	altScroll := v.modes.altScreen && v.modes.altScroll && !shift

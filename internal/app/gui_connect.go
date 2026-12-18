@@ -57,16 +57,20 @@ func listSessionsOn(l *remoteLink, restorable bool) sessionListing {
 	if l != nil {
 		go func() {
 			var r result
+			// Which can be restored is read before which run: one restored
+			// in between is then in one of the two, not dropped from its split
+			// as ended.
+			if restorable {
+				var err error
+				r.restored, err = l.Restorable()
+				r.restOK = err == nil
+			}
 			r.list, r.err = l.List()
+			r.restOK = r.restOK && r.err == nil
 			if r.err == nil {
 				var err error
 				r.layouts, err = l.Layouts()
 				r.layOK = err == nil // an older server keeps none
-			}
-			if restorable && r.err == nil {
-				var err error
-				r.restored, err = l.Restorable()
-				r.restOK = err == nil
 			}
 			done <- r
 		}()

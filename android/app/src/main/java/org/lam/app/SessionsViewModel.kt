@@ -17,6 +17,8 @@ data class SessionItem(
     val working: Boolean,
     val unread: Boolean,
     val blocked: Boolean = false,
+    /** What the desktop calls it (folder-agent); name is what attaches. */
+    val label: String = name,
 )
 
 data class SessionsState(

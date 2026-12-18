@@ -88,6 +88,7 @@ type HostPrompt interface {
 // Session is one session on the host.
 type Session struct {
 	Name     string
+	Label    string // the name to show (folder-agent); Name is what attaches
 	Folder   string
 	Command  string
 	Active   bool // producing output now
@@ -216,7 +217,7 @@ func (c *Client) Sessions() (*SessionList, error) {
 	out := &SessionList{}
 	for _, s := range list {
 		out.items = append(out.items, &Session{
-			Name: s.Name, Folder: s.CWD, Command: s.Command,
+			Name: s.Name, Label: s.Label, Folder: s.CWD, Command: s.Command,
 			Active: s.Activity == "active", Blocked: s.Activity == "blocked",
 			Unread: s.Unread, Attached: s.Clients,
 		})

@@ -206,3 +206,15 @@ func sessionLess(a, b sessionInfo) bool {
 	}
 	return a.Name < b.Name
 }
+
+// sessionsByName orders sessions by machine, then by the name they show:
+// with names that start with their folder, those of one folder are together.
+func sessionsByName(a, b sessionInfo) int {
+	if c := strings.Compare(a.Host, b.Host); c != 0 {
+		return c
+	}
+	if c := strings.Compare(strings.ToLower(displayName(a)), strings.ToLower(displayName(b))); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Name, b.Name)
+}

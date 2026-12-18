@@ -140,7 +140,7 @@ fun SessionsScreen(onDisconnect: () -> Unit, vm: SessionsViewModel = viewModel()
                     }
                     items(items, key = { it.name }) { s ->
                         SessionRow(s) {
-                            context.startActivity(Intent(context, TerminalActivity::class.java).putExtra("name", s.name))
+                            context.startActivity(Intent(context, TerminalActivity::class.java).putExtra("name", s.name).putExtra("label", s.label))
                         }
                     }
                 }
@@ -181,7 +181,7 @@ internal fun SessionRow(s: SessionItem, selected: Boolean = false, onClick: () -
                     .background(if (s.blocked || s.working || s.unread) color else scheme.outlineVariant),
             )
             Column(Modifier.padding(start = 14.dp)) {
-                Text(s.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (selected) scheme.primary else scheme.onSurface)
+                Text(s.label, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (selected) scheme.primary else scheme.onSurface)
                 Row {
                     Text(provider(s.command), fontSize = 12.sp, color = scheme.onSurfaceVariant)
                     if (status.isNotEmpty()) Text("  ·  $status", fontSize = 12.sp, color = color, fontWeight = FontWeight.Medium)

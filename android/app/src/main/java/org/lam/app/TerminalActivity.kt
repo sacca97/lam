@@ -76,6 +76,8 @@ class TerminalActivity : ComponentActivity() {
     private lateinit var ime: LamTerminalView
     private var current: Held? = null
     private var currentName by mutableStateOf("")
+    /** The name shown until the list is read: the one the screen was opened with. */
+    private var currentLabel by mutableStateOf("")
     private var pending by mutableStateOf("")
     private var caret by mutableStateOf(0)
     private var lineMode by mutableStateOf(true)
@@ -166,7 +168,7 @@ class TerminalActivity : ComponentActivity() {
                         items(state.sessions, key = { it.name }) { s ->
                             SessionRow(s, selected = s.name == currentName) {
                                 scope.launch { drawer.close() }
-                                if (s.name != currentName) switchTo(s.name)
+                                if (s.name != currentName) switchTo(s.name, s.label)
                             }
                         }
                     }
@@ -174,7 +176,7 @@ class TerminalActivity : ComponentActivity() {
             },
         ) {
             Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
-                TopBar { scope.launch { drawer.open() } }
+                TopBar(state.sessions.firstOrNull { it.name == currentName }?.label ?: currentLabel) { scope.launch { drawer.open() } }
                 Box(Modifier.weight(1f)) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
@@ -211,11 +213,11 @@ class TerminalActivity : ComponentActivity() {
 
     /** The session's name, the keyboard, and the session list: it opens from here, not from an edge swipe (that is the back gesture). */
     @Composable
-    private fun TopBar(openSessions: () -> Unit) {
+    private fun TopBar(label: String, openSessions: () -> Unit) {
         Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth().height(52.dp)) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    currentName,
+                    label,
                     modifier = Modifier.weight(1f).padding(start = 14.dp),
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 17.sp,
@@ -263,11 +265,12 @@ class TerminalActivity : ComponentActivity() {
         }
     }
 
-    private fun switchTo(name: String) {
+    private fun switchTo(name: String, label: String = intent.getStringExtra("label") ?: name) {
         ime.clearPending() // what was typed was for the session just left
         val h = Pool.get(name)
         current = h
         currentName = name
+        currentLabel = label
         onScreen = name
         view.attachSession(h.remote.session)
         view.onScreenUpdated()
@@ -349,7 +352,7 @@ class TerminalActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.getStringExtra("name")?.let { if (it != currentName) switchTo(it) }
+        intent.getStringExtra("name")?.let { if (it != currentName) switchTo(it, intent.getStringExtra("label") ?: it) }
     }
 
     override fun onStart() {
