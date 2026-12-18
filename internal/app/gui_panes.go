@@ -264,18 +264,71 @@ func (g *guiApp) closePane(s sessionInfo) {
 }
 
 // forgetPane takes a session that is going away out of its layout, giving the
-// keyboard to a pane next to it.
+// keyboard to another pane in the same split or the next session on the same host.
 func (g *guiApp) forgetPane(name sessionRef) {
 	if g.selected == name {
-		for _, other := range paneNames(g.currentLayout()) {
-			if other != name {
-				g.selectSession(other)
-				break
-			}
-		}
+		g.selectReplacement(name, nil)
 	}
 	g.dropFromLayouts(name)
 	g.dropPane(name)
+}
+
+// selectReplacement moves selection off gone: first to another live pane in
+// the same split, otherwise to the immediate next session on the same host
+// (or previous if gone was last on that host).
+func (g *guiApp) selectReplacement(gone sessionRef, live map[sessionRef]bool) {
+	sessions := g.allSessions()
+	isAlive := func(ref sessionRef) bool {
+		if ref == gone {
+			return false
+		}
+		if live != nil {
+			return live[ref] || g.starting(ref)
+		}
+		return g.starting(ref) || slices.ContainsFunc(sessions, func(s sessionInfo) bool { return s.ref() == ref })
+	}
+	if l := g.layouts.of(gone); l != nil {
+		for _, other := range paneNames(l) {
+			if isAlive(other) {
+				g.selectSession(other)
+				return
+			}
+		}
+	}
+	// Collect same-host sessions in sidebar order, keeping track of gone's index.
+	var sameHost []sessionRef
+	goneIdx := -1
+	for _, s := range sessions {
+		if s.Host != gone.Host {
+			continue
+		}
+		ref := s.ref()
+		if ref == gone {
+			goneIdx = len(sameHost)
+			continue
+		}
+		if isAlive(ref) {
+			sameHost = append(sameHost, ref)
+		}
+	}
+	if len(sameHost) > 0 {
+		idx := goneIdx
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= len(sameHost) {
+			idx = len(sameHost) - 1
+		}
+		g.selectSession(sameHost[idx])
+		return
+	}
+	// No sessions left on the same host; fall back to any remaining live session.
+	for _, s := range sessions {
+		if ref := s.ref(); isAlive(ref) {
+			g.selectSession(ref)
+			return
+		}
+	}
 }
 
 // paneFor is the attached pane of a session, attached on demand.
@@ -404,7 +457,14 @@ func (g *guiApp) layoutPanes(gtx layout.Context, body image.Rectangle) {
 			}
 		}
 	}
-	switch root := g.currentLayout().(type) {
+	// No room (no session shown): no pane is laid out. A leaf laid out in an
+	// empty rectangle would get a few pixels (image.Rect puts the padding
+	// the right way round) and shrink its terminal to match.
+	root := g.currentLayout()
+	if body.Empty() {
+		root = nil
+	}
+	switch root := root.(type) {
 	case *paneSplit:
 		if !g.zoomed {
 			// Split panes are cards on the sidebar's ground, a gap apart.
@@ -550,7 +610,7 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name sessionRef, r image.Rectang
 		windowFocused := g.windowFocused
 		g.mu.Unlock()
 		keys := focused && windowFocused && g.dlg() == nil && g.focus != focusFilter
-		radius, cardR := gtx.Dp(4), r
+		radius, cardR := gtx.Dp(radSm), r
 		card := clip.UniformRRect(cardR, radius)
 		paint.FillShape(gtx.Ops, g.th.TermBg, card.Op(gtx.Ops))
 		border, bw := g.th.Border, float32(max(1, gtx.Dp(1)))
@@ -659,7 +719,7 @@ func (g *guiApp) layoutPaneGrip(gtx layout.Context, name sessionRef, gp *guiPane
 	dragging := g.paneDrag.active && g.paneDrag.src == name
 	pillW := gtx.Dp(28)
 	pillH := max(2, gtx.Dp(3))
-	pillCol := g.th.Border
+	pillCol := g.th.Divider
 	if gp.gripHover || dragging {
 		pillW = gtx.Dp(40)
 		pillCol = g.th.Accent
@@ -751,7 +811,7 @@ func (g *guiApp) drawPaneDropOverlay(gtx layout.Context) {
 	if r.Empty() {
 		return
 	}
-	radius := gtx.Dp(4)
+	radius := gtx.Dp(radSm)
 	fill := color.NRGBA{R: g.th.Accent.R, G: g.th.Accent.G, B: g.th.Accent.B, A: 48}
 	paint.FillShape(gtx.Ops, fill, clip.UniformRRect(r, radius).Op(gtx.Ops))
 	bw := float32(max(2, gtx.Dp(2)))

@@ -13,7 +13,8 @@ type uiSettings struct {
 	MuteNotifications bool         `json:"muteNotifications,omitempty"` // no desktop notification when an agent finishes
 	GUIFontSize       float32      `json:"guiFontSize,omitempty"`       // terminal text size in lam-gui, in sp
 	GUILastHost       string       `json:"guiLastHost,omitempty"`       // the host lam-gui last connected to
-	GUIGroup          string       `json:"guiGroup,omitempty"`          // the sidebar lists sessions by project (default) or by "state"
+	GUISort           string       `json:"guiSort,omitempty"`           // the sidebar lists sessions by name (default) or used last first ("recent")
+	GUIGroup          string       `json:"guiGroup,omitempty"`          // replaced by GUISort: "state" was read as "recent", then dropped
 	GUIHosts          []string     `json:"guiHosts,omitempty"`          // hosts lam-gui connected to, latest first: shown in the sidebar to connect again
 	NoUpdateCheck     bool         `json:"noUpdateCheck,omitempty"`     // do not look for a newer release in the window
 	GUITheme          string       `json:"guiTheme,omitempty"`          // "dark" (default) or "light"
@@ -34,6 +35,12 @@ func loadSettings() uiSettings {
 	if data, err := os.ReadFile(settingsPath()); err == nil {
 		_ = json.Unmarshal(data, &s)
 	}
+	// The sidebar no longer groups by state; who grouped by it saw what moved
+	// last first, which is now the order by recent use.
+	if s.GUIGroup == "state" && s.GUISort == "" {
+		s.GUISort = "recent"
+	}
+	s.GUIGroup = ""
 	return s
 }
 

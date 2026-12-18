@@ -45,6 +45,7 @@ type handoffSession struct {
 	Reading      *paneReading `json:"reading,omitempty"`
 	LastBell     int64        `json:"lastBell,omitempty"`
 	LastOutputAt int64        `json:"lastOutputAt,omitempty"`
+	LastInputAt  int64        `json:"lastInputAt,omitempty"`
 	AgentSeq     uint64       `json:"agentSeq,omitempty"`
 }
 
@@ -230,6 +231,7 @@ func (h *hostSession) handOver(fds *[]int) (handoffSession, error) {
 		Reading:      h.reading.Load(),
 		LastBell:     h.lastBell.Load(),
 		LastOutputAt: h.lastOutputAt.Load(),
+		LastInputAt:  h.lastInputAt.Load(),
 	}
 	*fds = append(*fds, pfd)
 	h.mu.Lock()
@@ -450,6 +452,7 @@ func adopt(hs handoffSession, fds []int) (*hostSession, error) {
 	h.agentSeq = hs.AgentSeq
 	h.lastBell.Store(hs.LastBell)
 	h.lastOutputAt.Store(hs.LastOutputAt)
+	h.lastInputAt.Store(hs.LastInputAt)
 	if err := h.openTerminal(hs.Screen); err != nil {
 		ptmx.Close()
 		return nil, err

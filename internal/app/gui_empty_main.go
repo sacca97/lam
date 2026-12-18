@@ -4,10 +4,45 @@ package app
 
 import (
 	"image"
+	"image/color"
 
 	"gioui.org/font"
 	"gioui.org/layout"
 )
+
+// layoutNotice says, centred in r as the empty main pane does, why there is
+// no session to show: a title (none when "") over a line, and, with
+// buttons, the two things to start with.
+func (g *guiApp) layoutNotice(gtx layout.Context, r image.Rectangle, title, body string, buttons bool) {
+	cx, maxW := (r.Min.X+r.Max.X)/2, max(1, r.Dx()-gtx.Dp(32))
+	y := r.Min.Y + max(gtx.Dp(24), (r.Dy()-gtx.Dp(160))/3)
+	line := func(text string, weight font.Weight, col color.NRGBA) {
+		_, w, _ := g.shape(gtx, g.th.UISize, weight, text, maxW)
+		g.drawText(gtx, image.Pt(cx-min(w, maxW)/2, y), g.th.UISize, weight, col, text, maxW)
+		y += gtx.Dp(28)
+	}
+	if title != "" {
+		line(title, font.SemiBold, g.th.Text)
+	}
+	line(body, font.Normal, g.th.TextFaint)
+	if !buttons {
+		return
+	}
+	y += gtx.Dp(sp4)
+	newLabel, connectLabel := "New session", "Connect to a host"
+	_, nw, _ := g.shape(gtx, g.th.SmallSize, font.Medium, newLabel, 1<<20)
+	_, cw, _ := g.shape(gtx, g.th.SmallSize, font.Medium, connectLabel, 1<<20)
+	gap := gtx.Dp(10)
+	x := cx - (nw+cw+4*gtx.Dp(14)+gap)/2
+	w, newHit := g.button(gtx, clickID{name: "notice-new"}, newLabel, image.Pt(x, y), false, btnPrimary)
+	_, connectHit := g.button(gtx, clickID{name: "notice-connect"}, connectLabel, image.Pt(x+w+gap, y), false, btnSecondary)
+	switch {
+	case newHit:
+		g.openNewSession()
+	case connectHit:
+		g.openConnect()
+	}
+}
 
 // layoutEmptyMain is the main pane with no session: what lam is for, the
 // things to start with as buttons, and the keys that matter most.

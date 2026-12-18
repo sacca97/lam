@@ -345,6 +345,7 @@ func (s *lamServer) answer(req request, payload []byte) ([]byte, error) {
 		if h == nil {
 			return nil, errNoSession
 		}
+		h.noteInput()
 		return nil, h.writeInput([]byte(r.Text))
 	case reqKill, reqHistory, reqStatus, reqClearUnread:
 		h := s.find(string(payload))

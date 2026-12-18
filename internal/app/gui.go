@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"gioui.org/app"
+	"gioui.org/f32"
 	"gioui.org/font"
 	"gioui.org/font/gofont"
 	giofont "gioui.org/font/opentype"
@@ -154,9 +155,16 @@ type guiApp struct {
 	lastEdge   time.Time
 	pressTag   bool
 	lastPress  image.Point // window position of the last pointer press
-	finishes   *finishWatcher
-	notices    noticeWatcher
-	maximized  bool
+
+	// The tooltip waiting to show: its text, since when, and the frame it was
+	// last asked for; tipDelay is how long the pointer rests before it shows.
+	tipText   string
+	tipSince  time.Time
+	tipFrame  uint64
+	tipDelay  time.Duration
+	finishes  *finishWatcher
+	notices   noticeWatcher
+	maximized bool
 }
 
 // sharedTermFont returns the terminal font at px device pixels, recreating it
@@ -214,6 +222,7 @@ func guiCmd(args []string) {
 // newGUIState builds the application without touching any session.
 func newGUIState() *guiApp {
 	g := &guiApp{
+		tipDelay:    450 * time.Millisecond,
 		th:          defaultGUITheme(),
 		dirty:       newDirtyFlag(),
 		settings:    loadSettings(),
@@ -267,18 +276,10 @@ func newGUIApp() *guiApp {
 // applySessions installs a freshly read list and reports whether anything the
 // window shows changed.
 func (g *guiApp) applySessions(list []sessionInfo, err error) (changed bool) {
-	if err == nil {
-		slices.SortStableFunc(list, func(a, b sessionInfo) int {
-			switch {
-			case sessionLess(a, b):
-				return -1
-			case sessionLess(b, a):
-				return 1
-			}
-			return 0
-		})
-	}
 	labelSessions(list)
+	if err == nil {
+		slices.SortStableFunc(list, sessionsByName)
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if err != nil {
@@ -868,23 +869,16 @@ func (g *guiApp) layout(gtx layout.Context) {
 		g.layoutMain(mg)
 	}()
 	if m, ok := g.overlay.(*menu); ok {
+		stop := g.appear(gtx, &m.opened, m.at)
 		g.layoutMenu(gtx, m)
+		stop()
 	}
 	g.layoutToasts(gtx, size)
 	if d := g.dlg(); d != nil {
-		// A dialog fades in rather than cutting in.
-		f, now := d.frame(), time.Now()
-		if f.opened.IsZero() {
-			f.opened = now
-		}
-		const fade = 110 * time.Millisecond
-		t := min(float32(now.Sub(f.opened))/float32(fade), 1)
-		stack := paint.PushOpacity(gtx.Ops, 0.15+0.85*t)
+		// Its panel sits a sixth of the way down: it grows from about there.
+		stop := g.appear(gtx, &d.frame().opened, image.Pt(size.X/2, size.Y/4))
 		d.layout(g, gtx)
-		stack.Pop()
-		if t < 1 {
-			gtx.Execute(op.InvalidateCmd{})
-		}
+		stop()
 	}
 	g.handleDrags(gtx)
 	// Watch presses without taking them from what is under the pointer.
@@ -895,6 +889,36 @@ func (g *guiApp) layout(gtx layout.Context) {
 	st.Pop()
 	pt.Pop()
 	g.pruneClickables()
+}
+
+// appearFor is how long a dialog or a menu takes to come in.
+const appearFor = 120 * time.Millisecond
+
+// appear brings in what is drawn until the returned func is called, opened
+// at *opened (set now when zero): it fades in and grows from 97% about
+// origin, easing out, so it does not cut in. A frame without a clock (as
+// the tests lay one out) draws it in full.
+func (g *guiApp) appear(gtx layout.Context, opened *time.Time, origin image.Point) (stop func()) {
+	if gtx.Now.IsZero() {
+		return func() {}
+	}
+	if opened.IsZero() {
+		*opened = gtx.Now
+	}
+	t := min(float32(gtx.Now.Sub(*opened))/float32(appearFor), 1)
+	if t >= 1 {
+		return func() {}
+	}
+	gtx.Execute(op.InvalidateCmd{})
+	e := 1 - (1-t)*(1-t)*(1-t) // ease out
+	s := 0.97 + 0.03*e
+	o := f32.Pt(float32(origin.X), float32(origin.Y))
+	tr := op.Affine(f32.AffineId().Scale(o, f32.Pt(s, s))).Push(gtx.Ops)
+	fade := paint.PushOpacity(gtx.Ops, e)
+	return func() {
+		fade.Pop()
+		tr.Pop()
+	}
 }
 
 func (g *guiApp) pruneClickables() {
@@ -995,18 +1019,17 @@ func (g *guiApp) layoutMain(gtx layout.Context) {
 	g.mu.Lock() // the poller writes these
 	listed, listErr := g.listed, g.listErr
 	g.mu.Unlock()
-	none := listed && len(g.allSessions()) == 0
-	msg := "No session selected"
-	if none {
-		msg = "No sessions"
-	}
-	if listErr != "" {
-		msg = listErr
-	}
-	if listErr == "" && none {
+	switch {
+	case listErr != "":
+		g.layoutNotice(gtx, mr, "Sessions unavailable", listErr, true)
+	case !listed:
+		g.layoutNotice(gtx, mr, "", "Loading sessions…", false)
+	case len(g.allSessions()) == 0:
 		g.layoutEmptyMain(gtx, mr)
-	} else {
-		g.drawText(gtx, image.Pt(mr.Min.X+pad, mr.Min.Y+pad), g.th.UISize, font.Normal, g.th.TextDim, msg, mr.Dx()-2*pad)
+	case g.filter != "":
+		g.layoutNotice(gtx, mr, "No matches", "No session is called “"+g.filter+"”.", false)
+	default: // all of them folded away
+		g.layoutNotice(gtx, mr, "No session selected", "Pick one in the sidebar, or start another.", true)
 	}
 }
 
@@ -1376,10 +1399,6 @@ type (
 		kind   machineKind
 		folded bool
 	}
-	stateRow struct {
-		phase sessionPhase
-		first bool // first under its machine: no air above it
-	}
 	sessionRow struct {
 		s     *sessionInfo
 		split splitMark // its place among the sessions of one split, listed together
@@ -1399,7 +1418,6 @@ const (
 
 func (*spacesRow) isGuiRow()  {}
 func (*machineRow) isGuiRow() {}
-func (*stateRow) isGuiRow()   {}
 func (*sessionRow) isGuiRow() {}
 
 // machineKind is which machine a row is.
@@ -1430,22 +1448,10 @@ func (g *guiApp) tabHost() string {
 	return ""
 }
 
-// groupByState is whether the sidebar lists the sessions by state rather
-// than by project.
-func (g *guiApp) groupByState() bool { return g.settings.GUIGroup == "state" }
-
-// setGroupByState switches the sidebar's grouping and remembers it.
-func (g *guiApp) setGroupByState(on bool) {
-	g.settings.GUIGroup = map[bool]string{true: "state"}[on]
-	saveSettings(g.settings)
-	if g.win != nil {
-		g.win.Invalidate()
-	}
-}
-
 // sidebarRows lists the sessions shown as herdr's window lists its spaces:
 // under "Spaces", each machine (this computer, the host connected, then hosts
-// connected to before) with its sessions under it, by folder or by state.
+// connected to before) with its sessions under it, by name or used last
+// first; the sessions of a split together.
 func (g *guiApp) sidebarRows() []guiRow {
 	list := g.visible()
 	remote := g.remoteHost()
@@ -1465,14 +1471,15 @@ func (g *guiApp) sidebarRows() []guiRow {
 	for _, m := range machines {
 		m.folded = g.foldedHosts[m.host]
 		rows = append(rows, b.machine(m))
-		switch {
-		case m.kind == machineSaved || m.folded:
-		case g.groupByState():
-			rows = g.appendStateRows(rows, list, m.host)
-		default:
-			for _, u := range g.sidebarUnits(list, m.host) {
-				rows = b.appendUnit(rows, list, u)
-			}
+		if m.kind == machineSaved || m.folded {
+			continue
+		}
+		units := g.sidebarUnits(list, m.host)
+		if g.sortByRecentUse() {
+			g.sortUnitsByRecentUse(units, list)
+		}
+		for _, u := range units {
+			rows = b.appendUnit(rows, list, u)
 		}
 	}
 	b.rows = rows
@@ -1485,14 +1492,12 @@ func (g *guiApp) sidebarRows() []guiRow {
 type rowBuffers struct {
 	rows     []guiRow
 	machines []machineRow
-	states   []stateRow
 	sessions []sessionRow
 	units    []sidebarUnit
 	members  []int              // the sessions of the units, as indexes in the list
 	placed   []bool             // per session in the list: in a unit already
 	index    map[sessionRef]int // where each session is in the list
 	layoutOf map[sessionRef]*paneSplit
-	buckets  [len(sessionPhaseNames)][]sidebarUnit
 }
 
 // sidebarUnit is what the sidebar lists as one: a session, or the sessions
@@ -1572,13 +1577,10 @@ func (b *rowBuffers) reset(machines, sessions int) {
 	if cap(b.machines) < machines {
 		b.machines = make([]machineRow, 0, grow(machines))
 	}
-	if cap(b.states) < machines*len(sessionPhaseNames) {
-		b.states = make([]stateRow, 0, grow(machines*len(sessionPhaseNames)))
-	}
 	if cap(b.sessions) < sessions {
 		b.sessions = make([]sessionRow, 0, grow(sessions))
 	}
-	b.rows, b.machines, b.states, b.sessions, b.members = b.rows[:0], b.machines[:0], b.states[:0], b.sessions[:0], b.members[:0]
+	b.rows, b.machines, b.sessions, b.members = b.rows[:0], b.machines[:0], b.sessions[:0], b.members[:0]
 }
 
 func (b *rowBuffers) machine(m machineRow) *machineRow {
@@ -1586,60 +1588,9 @@ func (b *rowBuffers) machine(m machineRow) *machineRow {
 	return &b.machines[len(b.machines)-1]
 }
 
-func (b *rowBuffers) state(r stateRow) *stateRow {
-	b.states = append(b.states, r)
-	return &b.states[len(b.states)-1]
-}
-
 func (b *rowBuffers) session(s *sessionInfo, mark splitMark) *sessionRow {
 	b.sessions = append(b.sessions, sessionRow{s, mark})
 	return &b.sessions[len(b.sessions)-1]
-}
-
-// appendStateRows appends the sessions for host under their state, the most
-// pressing first, and the ones that changed last first within each. The
-// sessions of a split stay together, under the most pressing of their states.
-func (g *guiApp) appendStateRows(rows []guiRow, list []sessionInfo, host string) []guiRow {
-	b := &g.rowBuf
-	buckets := &b.buckets
-	for i := range buckets {
-		buckets[i] = buckets[i][:0]
-	}
-	units := g.sidebarUnits(list, host)
-	g.mu.Lock()
-	hold := g.holdName
-	last := func(u sidebarUnit) time.Time {
-		var t time.Time
-		for _, idx := range b.members[u.start : u.start+u.n] {
-			if since := g.statusSince[list[idx].ref()]; since.After(t) {
-				t = since
-			}
-		}
-		return t
-	}
-	for _, u := range units {
-		st := sessionPhase(len(buckets) - 1)
-		for _, idx := range b.members[u.start : u.start+u.n] {
-			st = min(st, list[idx].shownPhase(hold))
-		}
-		buckets[st] = append(buckets[st], u)
-	}
-	for _, bucket := range buckets {
-		slices.SortStableFunc(bucket, func(x, y sidebarUnit) int { return last(y).Compare(last(x)) })
-	}
-	g.mu.Unlock()
-	first := true
-	for i, bucket := range buckets {
-		if len(bucket) == 0 {
-			continue
-		}
-		rows = append(rows, b.state(stateRow{sessionPhase(i), first}))
-		first = false
-		for _, u := range bucket {
-			rows = b.appendUnit(rows, list, u)
-		}
-	}
-	return rows
 }
 
 var uiTypeface = font.Typeface("UI")
@@ -1778,6 +1729,9 @@ func (g *guiApp) pruneGone() {
 		live[s.ref()] = true
 	}
 	g.prunePanes(live)
+	if g.selected.Name != "" && !live[g.selected] && !g.starting(g.selected) {
+		g.selectReplacement(g.selected, live)
+	}
 }
 
 // sourceFor is where folders are browsed for the machine a session is on.

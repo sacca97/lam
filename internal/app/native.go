@@ -332,7 +332,7 @@ func attachCmd(args []string) error {
 		return attachHere()
 	}
 	target := args[0]
-	// A name as the window shows it (api, claude-api-2) names the session too.
+	// A name as the window shows it (api, api-claude-2) names the session too.
 	if sessions, err := listSessionsWithError(); err == nil && !slices.ContainsFunc(sessions, func(s sessionInfo) bool { return s.Name == target }) {
 		labelSessions(sessions)
 		for _, s := range sessions {

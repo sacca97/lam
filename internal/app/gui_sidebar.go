@@ -122,8 +122,9 @@ func (g *guiApp) revealSelected(rows []guiRow) {
 }
 
 // layoutSideFooter is herdr's footer: over a divider, the machine being
-// worked on (its icon, its name and a chevron: a click picks or connects to
-// another) and, at the right, the settings wheel.
+// worked on (its icon and name: a click picks or connects to another) and,
+// at the right, the settings wheel, with an update button before it when a
+// newer release is out.
 func (g *guiApp) layoutSideFooter(gtx layout.Context, r image.Rectangle, pad int) {
 	paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect{Min: r.Min, Max: image.Pt(r.Max.X, r.Min.Y+max(1, gtx.Dp(1)))}.Op())
 	cy := (r.Min.Y + r.Max.Y) / 2
@@ -132,14 +133,16 @@ func (g *guiApp) layoutSideFooter(gtx layout.Context, r image.Rectangle, pad int
 	if g.iconButton(gtx, clickID{name: "settings"}, gr, "Settings  "+keySettings.String(), false, icon(icSettings)) {
 		g.openSettings()
 	}
-	right := gr.Min.X - gtx.Dp(6)
-	// A newer release: a quiet button before the wheel.
+	right := gr.Min.X - gtx.Dp(2)
 	if tag, ok := g.upd.available(); ok {
-		w, hit := g.button(gtx, clickID{name: "update-chip"}, "↑ "+tag, image.Pt(right, cy), true, btnSecondary)
-		if hit {
+		ur := image.Rect(right-b, gr.Min.Y, right, gr.Max.Y)
+		accent := func(gtx layout.Context, c image.Point, _ color.NRGBA) {
+			drawIcon(gtx, icUpdate, c, iconSize(gtx), g.th.Accent)
+		}
+		if g.iconButton(gtx, clickID{name: "update-chip"}, ur, "Update to "+tag, false, accent) {
 			g.openUpdate()
 		}
-		right -= w + gtx.Dp(6)
+		right = ur.Min.X - gtx.Dp(2)
 	}
 	// Bottom-left: connect to a machine (or switch/disconnect when connected).
 	host := g.remoteHost()
@@ -148,19 +151,14 @@ func (g *guiApp) layoutSideFooter(gtx layout.Context, r image.Rectangle, pad int
 		label, ic = host, icServer
 	}
 	is := iconSizeSmall(gtx)
-	_, lw, _ := g.shape(gtx, g.th.SmallSize, font.Medium, label, max(1, right-pad-is*3))
-	mr := image.Rect(pad/2, cy-b/2, min(right, pad/2+gtx.Dp(10)+is+gtx.Dp(8)+lw+gtx.Dp(12)), cy-b/2+b)
+	_, lw, _ := g.shape(gtx, g.th.SmallSize, font.Medium, label, 1<<20)
+	mr := image.Rect(pad/2, cy-b/2, min(right-gtx.Dp(sp1), pad/2+gtx.Dp(sp2)+is+gtx.Dp(sp2)+lw+gtx.Dp(sp3)), cy-b/2+b)
 	c := g.clickable(clickID{name: "machine-pick"})
 	if c.Clicked(gtx) {
 		g.openConnect()
 	}
 	clickArea(gtx, c, mr, func(gtx layout.Context) {
-		bg := g.th.Surface
-		if c.Hovered() {
-			bg = g.th.Hover
-		}
-		paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rectangle{Max: mr.Size()}, gtx.Dp(g.th.ItemRadius)).Op(gtx.Ops))
-		paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: clip.UniformRRect(image.Rectangle{Max: mr.Size()}, gtx.Dp(g.th.ItemRadius)).Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+		g.rowBackground(gtx, mr.Size(), false, c.Hovered())
 		pointer.CursorPointer.Add(gtx.Ops)
 	})
 	if c.Hovered() {
@@ -168,15 +166,17 @@ func (g *guiApp) layoutSideFooter(gtx layout.Context, r image.Rectangle, pad int
 	}
 	func() {
 		defer clip.Rect(mr).Push(gtx.Ops).Pop()
-		x := mr.Min.X + gtx.Dp(10)
-		icCol := g.th.TextDim
+		x := mr.Min.X + gtx.Dp(sp2)
+		icCol, txtCol := g.th.TextDim, g.th.TextDim
 		if host != "" {
 			icCol = g.th.Accent
 		}
+		if c.Hovered() {
+			txtCol = g.th.Text
+		}
 		drawIcon(gtx, ic, image.Pt(x+is/2, cy), is, icCol)
-		x += is + gtx.Dp(8)
-		labelMax := max(0, mr.Max.X-x-gtx.Dp(10))
-		g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Medium, g.th.Text, label, labelMax)
+		x += is + gtx.Dp(sp2)
+		g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Medium, txtCol, label, max(0, mr.Max.X-x-gtx.Dp(sp1)))
 	}()
 }
 
@@ -188,21 +188,19 @@ func (g *guiApp) layoutRunBar(gtx layout.Context, r image.Rectangle) {
 		g.openPalette()
 	}
 	clickArea(gtx, c, r, func(gtx layout.Context) {
-		rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8))
 		bg := g.th.Surface
 		if c.Hovered() {
 			bg = g.th.Hover
 		}
-		paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
-		paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+		g.surface(gtx, image.Rectangle{Max: r.Size()}, radMd, bg, g.th.Border)
 		pointer.CursorPointer.Add(gtx.Ops)
 	})
 	cy := (r.Min.Y + r.Max.Y) / 2
 	is := iconSizeSmall(gtx)
-	drawIcon(gtx, icSearch, image.Pt(r.Min.X+gtx.Dp(14), cy), is, g.th.TextDim)
-	kw := g.drawTextRightMid(gtx, image.Pt(r.Max.X-gtx.Dp(10), cy), g.th.TinySize, g.th.TextDim, keyPalette.String())
-	x := r.Min.X + gtx.Dp(28)
-	g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Normal, g.th.Text, "Search or run", r.Max.X-gtx.Dp(16)-kw-x)
+	drawIcon(gtx, icSearch, image.Pt(r.Min.X+gtx.Dp(sp3)+is/2, cy), is, g.th.TextFaint)
+	kw := g.drawTextRightMid(gtx, image.Pt(r.Max.X-gtx.Dp(sp3), cy), g.th.TinySize, g.th.TextFaint, keyPalette.String())
+	x := r.Min.X + gtx.Dp(sp3+sp2) + is
+	g.drawTextMid(gtx, image.Pt(x, cy), g.th.SmallSize, font.Normal, g.th.TextDim, "Search or run", r.Max.X-gtx.Dp(sp4)-kw-x)
 }
 
 func (g *guiApp) layoutEmptyList(gtx layout.Context, listErr string, pad int) {
@@ -244,7 +242,6 @@ func (g *guiApp) layoutSearch(gtx layout.Context, r image.Rectangle) {
 	}
 	focused := g.focus == focusFilter
 	defer clickAt(gtx, fc, r, func(gtx layout.Context) {
-		rr := clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(8))
 		bg, border := g.th.Surface, g.th.Border
 		switch {
 		case focused:
@@ -252,13 +249,13 @@ func (g *guiApp) layoutSearch(gtx layout.Context, r image.Rectangle) {
 		case fc.Hovered():
 			bg = g.th.Hover
 		}
-		paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
-		paint.FillShape(gtx.Ops, border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+		g.surface(gtx, image.Rectangle{Max: r.Size()}, radMd, bg, border)
 		pointer.CursorText.Add(gtx.Ops)
 	}).Pop()
 	h := r.Dy()
-	drawIcon(gtx, icSearch, image.Pt(gtx.Dp(14), h/2), iconSizeSmall(gtx), g.th.TextFaint)
-	tx := gtx.Dp(28)
+	is := iconSizeSmall(gtx)
+	drawIcon(gtx, icSearch, image.Pt(gtx.Dp(sp3)+is/2, h/2), is, g.th.TextFaint)
+	tx := gtx.Dp(sp3+sp2) + is
 	g.filterEd.sync(g.filter)
 	if g.fieldText(gtx, &g.filterEd, image.Rect(tx, 0, r.Dx()-gtx.Dp(28), h), g.th.SmallSize, "Search", focused) {
 		g.focus = focusFilter
@@ -274,6 +271,9 @@ func (g *guiApp) layoutSearch(gtx layout.Context, r image.Rectangle) {
 // tooltip shows a label under r (above it at the bottom edge), drawn over
 // everything else.
 func (g *guiApp) tooltip(gtx layout.Context, r image.Rectangle, text string) {
+	if !g.tooltipDue(gtx, text) {
+		return
+	}
 	m := op.Record(gtx.Ops)
 	maxW := max(gtx.Dp(80), gtx.Constraints.Max.X-gtx.Dp(16))
 	gl, w, _ := g.shape(gtx, g.th.TinySize, font.Medium, text, max(1, maxW-gtx.Dp(18)))
@@ -292,14 +292,27 @@ func (g *guiApp) tooltip(gtx layout.Context, r image.Rectangle, text string) {
 		y = r.Min.Y - gtx.Dp(6) - ph
 	}
 	tr := image.Rect(x, y, x+pw, y+ph)
-	rr := clip.UniformRRect(tr, gtx.Dp(6))
-	paint.FillShape(gtx.Ops, g.th.Selected, rr.Op(gtx.Ops))
-	paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+	g.surface(gtx, tr, radSm, g.th.Selected, g.th.Border)
 	if len(gl) > 0 {
 		asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
 		g.paintGlyphs(gtx, gl, image.Pt(tr.Min.X+gtx.Dp(9), tr.Min.Y+ph/2+(asc-desc)/2), g.th.Text)
 	}
 	op.Defer(gtx.Ops, m.Stop())
+}
+
+// tooltipDue reports whether the tooltip with text, hovered since some frame,
+// has waited long enough to show: a pointer passing over controls should not
+// flash a label on each. It asks for the frame at which it becomes due.
+func (g *guiApp) tooltipDue(gtx layout.Context, text string) bool {
+	if text != g.tipText || g.tipFrame+1 < g.clickFrame {
+		g.tipText, g.tipSince = text, gtx.Now
+	}
+	g.tipFrame = g.clickFrame
+	if due := g.tipSince.Add(g.tipDelay); gtx.Now.Before(due) {
+		gtx.Execute(op.InvalidateCmd{At: due})
+		return false
+	}
+	return true
 }
 
 // sidebarRowH is the height of a session row; machines and labels are a
@@ -310,8 +323,6 @@ func (g *guiApp) layoutRow(gtx layout.Context, r guiRow, pad int) layout.Dimensi
 	switch r := r.(type) {
 	case *spacesRow:
 		return g.layoutSpacesRow(gtx, pad)
-	case *stateRow:
-		return g.layoutStateLabel(gtx, r, pad)
 	case *machineRow:
 		return g.layoutMachineRow(gtx, r, pad)
 	case *sessionRow:
@@ -330,91 +341,73 @@ func (g *guiApp) layoutSessionRow(gtx layout.Context, s sessionInfo, split split
 	hovered := click.Hovered()
 	m, ok := g.overlay.(*menu)
 	menuOpen := ok && m.row == s.ref()
-	gap := gtx.Dp(2)
-	top, bottom := gap, h-gap
-	rad := gtx.Dp(g.th.ItemRadius)
-	rr := clip.RRect{Rect: image.Rect(pad/2, top, w-pad/2, bottom), NE: rad, NW: rad, SE: rad, SW: rad}
-	switch split {
-	case splitFirst:
-		rr.Rect.Max.Y = h
-		rr.SE, rr.SW = 0, 0
-	case splitMiddle:
-		rr.Rect.Min.Y, rr.Rect.Max.Y = 0, h
-		rr.NE, rr.NW, rr.SE, rr.SW = 0, 0, 0, 0
-	case splitLast:
-		rr.Rect.Min.Y = 0
-		rr.NE, rr.NW = 0, 0
-	}
-	inner := rr.Rect
+	gap := gtx.Dp(1)
+	// A row is flat: filled when selected, lighter when hovered. The sessions
+	// of one split share a soft container, the row in it inset a little.
+	inner := image.Rect(pad/2, gap, w-pad/2, h-gap)
 	dims := click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		bg, border := g.th.Surface, g.th.Border
+		if split != splitNone {
+			rad := gtx.Dp(radMd)
+			group := clip.RRect{Rect: image.Rect(pad/2, 0, w-pad/2, h), NE: rad, NW: rad, SE: rad, SW: rad}
+			switch split {
+			case splitFirst:
+				group.Rect.Min.Y = gap
+				group.SE, group.SW = 0, 0
+			case splitMiddle:
+				group.NE, group.NW, group.SE, group.SW = 0, 0, 0, 0
+			case splitLast:
+				group.Rect.Max.Y = h - gap
+				group.NE, group.NW = 0, 0
+			case splitNone:
+			}
+			paint.FillShape(gtx.Ops, g.th.Surface, group.Op(gtx.Ops))
+			inner = image.Rect(pad/2+gtx.Dp(3), gtx.Dp(3), w-pad/2-gtx.Dp(3), h-gtx.Dp(3))
+			if split == splitMiddle || split == splitLast {
+				inner.Min.Y = gtx.Dp(1)
+			}
+			if split == splitFirst || split == splitMiddle {
+				inner.Max.Y = h - gtx.Dp(1)
+			}
+		}
+		rr := clip.UniformRRect(inner, gtx.Dp(radSm))
+		hover := g.th.Hover
+		if split != splitNone { // on the group's fill, halfway to selected
+			hover = mix(g.th.Surface, g.th.Selected, 0.5)
+		}
 		switch {
 		case selected:
-			bg, border = g.th.Selected, g.th.Accent
+			paint.FillShape(gtx.Ops, g.th.Selected, rr.Op(gtx.Ops))
 		case hovered || menuOpen:
-			bg = g.th.Hover
-		}
-		paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
-		if split != splitNone {
-			// Subtle left accent rail uniting panes in the same split card.
-			func() {
-				defer rr.Push(gtx.Ops).Pop()
-				railCol := g.th.TextFaint
-				if selected {
-					railCol = g.th.Accent
-				}
-				railW := max(2, gtx.Dp(3))
-				paint.FillShape(gtx.Ops, railCol, clip.Rect(image.Rect(inner.Min.X, inner.Min.Y, inner.Min.X+railW, inner.Max.Y)).Op())
-			}()
-		}
-		paint.FillShape(gtx.Ops, border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
-		if split == splitFirst || split == splitMiddle {
-			divH := max(1, gtx.Dp(1))
-			paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect(image.Rect(inner.Min.X+gtx.Dp(8), h-divH, inner.Max.X-gtx.Dp(8), h)).Op())
+			paint.FillShape(gtx.Ops, hover, rr.Op(gtx.Ops))
 		}
 		pointer.CursorPointer.Add(gtx.Ops)
 		return layout.Dimensions{Size: image.Pt(w, h)}
 	})
 	cy := (inner.Min.Y + inner.Max.Y) / 2
-	x := pad/2 + gtx.Dp(10)
-	if split != splitNone {
-		x += gtx.Dp(4)
-	}
-	iconSize := gtx.Dp(18)
-	tile := image.Rect(x, cy-iconSize/2, x+iconSize, cy-iconSize/2+iconSize)
-	if !sidebarAgent(s).draw(gtx, tile) {
-		sq := gtx.Dp(9)
-		left, top := x+(iconSize-sq)/2, cy-sq/2
-		paint.FillShape(gtx.Ops, g.sessionColor(s),
-			clip.UniformRRect(image.Rect(left, top, left+sq, top+sq), gtx.Dp(2)).Op(gtx.Ops))
-	}
-	x += iconSize + gtx.Dp(5)
-	right := inner.Max.X - gtx.Dp(10)
+	x := pad/2 + gtx.Dp(sp2)
+	iconSize := gtx.Dp(16)
+	g.sessionMark(gtx, s, image.Pt(x, cy), iconSize)
+	x += iconSize + gtx.Dp(sp2)
+	right := inner.Max.X - gtx.Dp(sp2)
 	// The state, when it is not idle: herdr's dot, in its colour.
 	if st := g.rowPhase(s); st != stateIdle {
 		g.stateDot(gtx, image.Pt(right-gtx.Dp(4), cy), st)
 		right -= gtx.Dp(16)
 	}
-	if g.groupByState() {
-		right -= g.drawRowProject(gtx, s, image.Pt(right, cy), right-x)
+	nameCol, weight := g.th.TextDim, font.Normal
+	switch {
+	case selected:
+		nameCol, weight = g.th.Text, font.Medium
+	case hovered || menuOpen:
+		nameCol = g.th.Text
 	}
-	nameCol := g.th.Text
-	if !selected && !hovered {
-		nameCol = g.th.TextDim
-	}
-	g.drawTextMid(gtx, image.Pt(x, cy), g.th.UISize-1, font.Normal, nameCol, displayName(s), right-x)
+	g.drawTextMid(gtx, image.Pt(x, cy), g.th.UISize, weight, nameCol, displayName(s), right-x)
 
 	pt := pointer.PassOp{}.Push(gtx.Ops)
 	area := clip.Rect{Max: dims.Size}.Push(gtx.Ops)
 	event.Op(gtx.Ops, tag)
 	area.Pop()
 	pt.Pop()
-	if hovered && !menuOpen {
-		// What the row cannot show on one line: its program, state and folder.
-		head := providerName(s) + " · " + s.Phase().Label() + " · "
-		_, hw, _ := g.shape(gtx, g.th.TinySize, font.Medium, head, 1<<20)
-		g.tooltip(gtx, inner, head+g.fitPath(gtx, s.CWD, s.Host, w-hw-gtx.Dp(40)))
-	}
 	return dims
 }
 
@@ -448,23 +441,6 @@ func (g *guiApp) sessionRowClicks(gtx layout.Context, s sessionInfo, click *widg
 	}
 }
 
-// drawRowProject draws, ending at pt, the project of a session listed by
-// state when its name does not say it already: the label says the state, the
-// folder tells the sessions apart. It returns the room it took.
-func (g *guiApp) drawRowProject(gtx layout.Context, s sessionInfo, pt image.Point, room int) int {
-	p := sessionProject(s)
-	if p == "" || strings.Contains(displayName(s), p) {
-		return 0
-	}
-	gl, pw, _ := g.shape(gtx, g.th.TinySize, font.Normal, p, max(1, room/2))
-	if len(gl) == 0 {
-		return 0
-	}
-	asc, desc := gl[0].Ascent.Ceil(), gl[0].Descent.Ceil()
-	g.paintGlyphs(gtx, gl, image.Pt(pt.X-pw, pt.Y+(asc-desc)/2), g.th.TextFaint)
-	return pw + gtx.Dp(8)
-}
-
 // openRowMenu selects a session and opens its menu where the pointer is.
 func (g *guiApp) openRowMenu(s sessionInfo) {
 	g.mu.Lock()
@@ -488,6 +464,18 @@ func (g *guiApp) openRowMenu(s sessionInfo) {
 	g.openMenu(&menu{items: items, w: 250, row: ref})
 }
 
+// sessionMark draws what marks a session, size across from left (its x)
+// and centred on its y: its agent's logo, or its coloured square.
+func (g *guiApp) sessionMark(gtx layout.Context, s sessionInfo, left image.Point, size int) {
+	tile := image.Rect(left.X, left.Y-size/2, left.X+size, left.Y-size/2+size)
+	if sidebarAgent(s).draw(gtx, tile) {
+		return
+	}
+	sq := gtx.Dp(8)
+	x, y := left.X+(size-sq)/2, left.Y-sq/2
+	paint.FillShape(gtx.Ops, g.sessionColor(s), clip.UniformRRect(image.Rect(x, y, x+sq, y+sq), gtx.Dp(2)).Op(gtx.Ops))
+}
+
 // sessionColor is a session's square: a colour of the theme's palette, the
 // same for the session as long as it has its name.
 func (g *guiApp) sessionColor(s sessionInfo) color.NRGBA {
@@ -495,25 +483,7 @@ func (g *guiApp) sessionColor(s sessionInfo) color.NRGBA {
 	for i := 0; i < len(s.Name); i++ {
 		h = (h ^ uint32(s.Name[i])) * 16777619
 	}
-	return g.th.Palette16[1+h%6]
-}
-
-// rowPhase is the state a session's dot shows: one just read stays done
-// until another is selected, so the list does not move under the pointer.
-// splitConnector joins the rows of one split's sessions, as a tree does:
-// a line down the left at x, with a tick toward each row.
-func (g *guiApp) splitConnector(gtx layout.Context, x, h int, mark splitMark) {
-	lw, cy := max(1, gtx.Dp(1.25)), h/2
-	top, bottom := 0, h
-	switch mark {
-	case splitFirst:
-		top = cy
-	case splitLast:
-		bottom = cy + lw
-	case splitMiddle, splitNone:
-	}
-	paint.FillShape(gtx.Ops, g.th.TextFaint, clip.Rect(image.Rect(x, top, x+lw, bottom)).Op())
-	paint.FillShape(gtx.Ops, g.th.TextFaint, clip.Rect(image.Rect(x, cy, x+gtx.Dp(6), cy+lw)).Op())
+	return g.th.Tags[h%uint32(len(g.th.Tags))]
 }
 
 // rowPhase is the state a row shows. It reads the held session as the frame
@@ -571,20 +541,6 @@ func (g *guiApp) layoutSpacesRow(gtx layout.Context, pad int) layout.Dimensions 
 		g.openNewSession()
 	}
 	return layout.Dimensions{Size: image.Pt(w, h)}
-}
-
-// layoutStateLabel is the label over the sessions in one state.
-func (g *guiApp) layoutStateLabel(gtx layout.Context, r *stateRow, pad int) layout.Dimensions {
-	w := gtx.Constraints.Max.X
-	top := 0
-	if !r.first {
-		top = gtx.Dp(4)
-	}
-	h := gtx.Dp(24)
-	x := pad/2 + gtx.Dp(10)
-	g.stateDot(gtx, image.Pt(x+gtx.Dp(4), top+h/2), r.phase)
-	g.drawTextMid(gtx, image.Pt(x+gtx.Dp(14), top+h/2), g.th.TinySize, font.Normal, g.th.TextFaint, r.phase.Label(), w-x-pad)
-	return layout.Dimensions{Size: image.Pt(w, top+h)}
 }
 
 // layoutMachineRow is a machine, as herdr shows one: its icon and name, then
@@ -751,66 +707,8 @@ func (g *guiApp) machineMenu(gtx layout.Context, tag *rightClick, host string, c
 	pt.Pop()
 }
 
-// layoutAddMachine is the last row: connecting to another machine.
-func (g *guiApp) layoutAddMachine(gtx layout.Context, pad int) layout.Dimensions {
-	w := gtx.Constraints.Max.X
-	h := gtx.Dp(32)
-	c := g.clickable(clickID{name: "connect"})
-	if c.Clicked(gtx) {
-		g.openConnect()
-	}
-	inner := image.Rect(pad/2, gtx.Dp(1), w-pad/2, h-gtx.Dp(1))
-	dims := c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		if c.Hovered() {
-			paint.FillShape(gtx.Ops, g.th.Hover, clip.UniformRRect(inner, gtx.Dp(g.th.ItemRadius)).Op(gtx.Ops))
-		}
-		pointer.CursorPointer.Add(gtx.Ops)
-		return layout.Dimensions{Size: image.Pt(w, h)}
-	})
-	col := g.th.TextFaint
-	if c.Hovered() {
-		col = g.th.TextDim
-	}
-	cy := h / 2
-	x := pad/2 + gtx.Dp(8)
-	is := iconSizeSmall(gtx)
-	drawIcon(gtx, icPlus, image.Pt(x+is/2, cy), is, col)
-	g.drawTextMid(gtx, image.Pt(x+is+gtx.Dp(10), cy), g.th.SmallSize, font.Normal, col, "Connect to a machine", w-x-pad)
-	return dims
-}
-
 // forgetHost drops a saved host.
 func (g *guiApp) forgetHost(host string) {
 	g.settings.GUIHosts = slices.DeleteFunc(slices.Clone(g.settings.GUIHosts), func(h string) bool { return h == host })
 	saveSettings(g.settings)
-}
-
-// fitPath is a folder as it is on its machine, from the home folder when it
-// is under it (~/Projects/lam). When that is wider than room it loses its
-// leading parts (…/Projects/lam), keeping the end of the path: the last
-// part alone if even the last two do not fit.
-func (g *guiApp) fitPath(gtx layout.Context, dir, host string, room int) string {
-	if dir == "" {
-		return ""
-	}
-	src := g.sourceFor(host)
-	full := dir
-	if cached, ok := src.(interface{ CachedHomeDirectory() (string, bool) }); ok {
-		if home, ok := cached.CachedHomeDirectory(); ok && home != "" {
-			full = shortenHomeWithDir(dir, home)
-		}
-	} else {
-		full = shortenHomePath(dir, src)
-	}
-	parts := strings.Split(full, "/")
-	for drop := 0; ; drop++ {
-		text := full
-		if drop > 0 {
-			text = "…/" + strings.Join(parts[drop:], "/")
-		}
-		_, w, _ := g.shape(gtx, g.th.TinySize, font.Normal, text, 1<<20)
-		if w <= room || len(parts)-drop <= 1 {
-			return text
-		}
-	}
 }

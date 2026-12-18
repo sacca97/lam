@@ -225,6 +225,7 @@ type hostSession struct {
 	rows         int
 	clients      map[*hostClient]struct{}
 	lastOutputAt atomic.Int64
+	lastInputAt  atomic.Int64               // unix nanoseconds: when someone last typed, pasted or sent text to it
 	notice       atomic.Pointer[hostNotice] // the last desktop notification it sent
 	lastBell     atomic.Int64               // unix nanoseconds
 	rawTitle     atomic.Pointer[string]     // the terminal title as the program set it
@@ -642,7 +643,63 @@ func (h *hostSession) info() sessionInfo {
 	if n := h.notice.Load(); n != nil {
 		s.Notice, s.NoticeAt = n.Text, n.At
 	}
+	if at := h.lastInputAt.Load(); at > 0 {
+		s.LastInput = time.Unix(0, at)
+	}
 	return s
+}
+
+// inputNoticeGap is how long a session goes without input before its next
+// input tells the watching clients: the first key after a pause reorders a
+// list sorted by recent use, the keys of a burst do not each go out.
+const inputNoticeGap = 2 * time.Second
+
+// isUse says whether input from a client is someone using the session, not
+// what a window sends on its own while it is only looked at: focus reports
+// (on selecting it or switching windows), mouse reports, and the cursor keys
+// a wheel sends in a full-screen program. A cursor key typed alone is not
+// told from those, and is not counted either.
+func isUse(b []byte) bool {
+	for len(b) > 0 {
+		n := passiveInputLen(b)
+		if n == 0 {
+			return true
+		}
+		b = b[n:]
+	}
+	return false
+}
+
+// passiveInputLen is the length of the passive sequence b starts with, 0 if
+// it does not start with one.
+func passiveInputLen(b []byte) int {
+	isArrow := func(c byte) bool { return c >= 'A' && c <= 'D' }
+	switch {
+	case len(b) >= 3 && b[0] == 0x1b && b[1] == '[' && (b[2] == 'I' || b[2] == 'O'): // focus in, out
+		return 3
+	case len(b) >= 3 && b[0] == 0x1b && (b[1] == '[' || b[1] == 'O') && isArrow(b[2]): // cursor key
+		return 3
+	case len(b) >= 6 && b[0] == 0x1b && b[1] == '[' && b[2] == '1' && b[3] == ';' && isArrow(b[5]): // cursor key with modifiers
+		return 6
+	case len(b) >= 6 && b[0] == 0x1b && b[1] == '[' && b[2] == 'M': // X10 mouse report
+		return 6
+	case len(b) >= 3 && b[0] == 0x1b && b[1] == '[' && b[2] == '<': // SGR mouse report
+		for i := 3; i < len(b); i++ {
+			if b[i] == 'M' || b[i] == 'm' {
+				return i + 1
+			}
+		}
+	}
+	return 0
+}
+
+// noteInput records that someone gave the session input: typed, pasted or
+// sent. Answers the terminal gives a program's queries are not input.
+func (h *hostSession) noteInput() {
+	now := time.Now().UnixNano()
+	if prev := h.lastInputAt.Swap(now); now-prev >= int64(inputNoticeGap) {
+		h.changed()
+	}
 }
 
 func (h *hostSession) currentName() string {
@@ -710,10 +767,14 @@ func (h *hostSession) serve(cl *hostClient) {
 		}
 		switch typ {
 		case frameInput:
+			if isUse(payload) {
+				h.noteInput()
+			}
 			if h.writeInput(payload) != nil {
 				cl.rejectInput(&lastRejection)
 			}
 		case framePasteStart:
+			h.noteInput()
 			if !paste.start(payload) {
 				cl.rejectInput(&lastRejection)
 			}

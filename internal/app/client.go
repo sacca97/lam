@@ -33,13 +33,16 @@ type sessionInfo struct {
 	Activity agentState `json:"activity,omitempty"`
 	Created  time.Time  `json:"created"`
 	Clients  int        `json:"clients,omitempty"`
-	Title    string     `json:"title,omitempty"`   // what the program says it is doing (its terminal title)
-	Notice   string     `json:"notice,omitempty"`  // the last desktop notification it sent
-	NoticeAt time.Time  `json:"noticeAt"`          // when
-	Host     string     `json:"-"`                 // the remote machine it runs on; empty for this one
-	HostPID  int        `json:"hostPid,omitempty"` // the process hosting it, on its machine
-	Named    bool       `json:"named,omitempty"`   // someone gave it its name: it keeps it
-	Label    string     `json:"-"`                 // what it is called on screen (see labelSessions)
+	Title    string     `json:"title,omitempty"`  // what the program says it is doing (its terminal title)
+	Notice   string     `json:"notice,omitempty"` // the last desktop notification it sent
+	NoticeAt time.Time  `json:"noticeAt"`         // when
+	// LastInput is when someone last typed, pasted or sent text to it;
+	// zero if nobody has since it started (or its server predates it).
+	LastInput time.Time `json:"lastInput"`
+	Host      string    `json:"-"`                 // the remote machine it runs on; empty for this one
+	HostPID   int       `json:"hostPid,omitempty"` // the process hosting it, on its machine
+	Named     bool      `json:"named,omitempty"`   // someone gave it its name: it keeps it
+	Label     string    `json:"-"`                 // what it is called on screen (see labelSessions)
 }
 
 // sessionRef names a session: the machine it runs on ("" for this one) and

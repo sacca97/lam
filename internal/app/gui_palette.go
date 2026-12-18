@@ -13,6 +13,8 @@ import (
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 	"gioui.org/widget"
 )
 
@@ -23,8 +25,27 @@ type paletteItem struct {
 	search        string
 	keys          string       // its shortcut, drawn as keys
 	icon          iconID       // an action's icon
-	s             *sessionInfo // a session, drawn with its state's dot
+	s             *sessionInfo // a session, drawn with its agent's mark and its state's dot
+	heading       bool         // a heading over a run of rows: nothing to choose
 	run           func(gtx layout.Context)
+}
+
+// The headings the palette shows over its sessions and its commands while
+// nothing is typed.
+var (
+	paletteSessionsHead = paletteItem{label: "Sessions", heading: true}
+	paletteCommandsHead = paletteItem{label: "Commands", heading: true}
+)
+
+// selectable is the row from i on, going by dir, that is not a heading; i
+// itself when there is none that way.
+func selectable(items []paletteItem, i, dir int) int {
+	for j := i; j >= 0 && j < len(items); j += dir {
+		if !items[j].heading {
+			return j
+		}
+	}
+	return i
 }
 
 const paletteRows = 9
@@ -48,7 +69,7 @@ type paletteContext struct {
 	layoutRevision        uint64
 	link                  *remoteLink
 	remoteHome            string
-	groupByState, hasView bool
+	sortByRecent, hasView bool
 }
 
 type paletteScore struct {
@@ -103,10 +124,10 @@ func (g *guiApp) paletteAll(sessions []sessionInfo) []paletteItem {
 			add(icSplitRight, "Show "+displayName(o)+" beside", func() { g.placeBeside(name, splitRight) })
 		}
 	}
-	if g.groupByState() {
-		add(icByProject, "Group sessions by project", func() { g.setGroupByState(false) })
+	if g.sortByRecentUse() {
+		add(icSortName, "Sort sessions by name", func() { g.setSortByRecentUse(false) })
 	} else {
-		add(icByState, "Group sessions by state", func() { g.setGroupByState(true) })
+		add(icSortRecent, "Sort sessions by recent use", func() { g.setSortByRecentUse(true) })
 	}
 	for i := range items {
 		item := &items[i]
@@ -145,7 +166,7 @@ func (d *paletteDialog) matches(g *guiApp) []paletteItem {
 	sessions := g.allSessions()
 	ctx := paletteContext{
 		selected: g.selected, filter: g.filter, layoutRevision: g.layoutRevision,
-		link: g.link.Load(), groupByState: g.groupByState(), hasView: g.focusedView() != nil,
+		link: g.link.Load(), sortByRecent: g.sortByRecentUse(), hasView: g.focusedView() != nil,
 	}
 	if ctx.link != nil {
 		ctx.link.mu.Lock()
@@ -181,8 +202,17 @@ func (d *paletteDialog) matches(g *guiApp) []paletteItem {
 	})
 	clear(d.hits)
 	d.hits = d.hits[:0]
-	for _, hit := range d.scored {
-		d.hits = append(d.hits, d.items[hit.index])
+	for k, hit := range d.scored {
+		it := d.items[hit.index]
+		if q == "" { // with nothing typed, the sessions and the commands under headings
+			switch prevSession := k > 0 && d.items[d.scored[k-1].index].s != nil; {
+			case it.s != nil && k == 0:
+				d.hits = append(d.hits, paletteSessionsHead)
+			case it.s == nil && (k == 0 || prevSession):
+				d.hits = append(d.hits, paletteCommandsHead)
+			}
+		}
+		d.hits = append(d.hits, it)
 	}
 	return d.hits
 }
@@ -195,13 +225,13 @@ func (d *paletteDialog) text(_ *guiApp, s string) {
 func (d *paletteDialog) key(g *guiApp, gtx layout.Context, ev key.Event) {
 	switch {
 	case ev.Name == key.NameUpArrow, ev.Name == key.NameTab && ev.Modifiers.Contain(key.ModShift):
-		d.row, d.reveal = max(0, d.row-1), true
+		d.row, d.reveal = selectable(d.matches(g), max(0, d.row-1), -1), true
 	case ev.Name == key.NameDownArrow, ev.Name == key.NameTab:
 		items := d.matches(g)
-		d.row, d.reveal = min(max(len(items)-1, 0), d.row+1), true
+		d.row, d.reveal = selectable(items, min(max(len(items)-1, 0), d.row+1), 1), true
 	case isEnter(ev):
 		items := d.matches(g)
-		if d.row < len(items) {
+		if d.row < len(items) && !items[d.row].heading {
 			g.closeDialog()
 			items[d.row].run(gtx)
 		}
@@ -218,8 +248,8 @@ func (d *paletteDialog) layout(g *guiApp, gtx layout.Context) {
 	}
 	size := gtx.Constraints.Max
 	items := d.matches(g)
-	d.row = min(d.row, max(len(items)-1, 0))
-	rowH, pad := gtx.Dp(listRowH), gtx.Dp(8)
+	d.row = selectable(items, min(d.row, max(len(items)-1, 0)), 1)
+	rowH, pad, fieldH := gtx.Dp(listRowH), gtx.Dp(8), gtx.Dp(48)
 	visible := min(max(len(items), 1), paletteRows, max(1, (size.Y-gtx.Dp(140))/rowH))
 	maxTop := max(len(items)-visible, 0)
 	if d.reveal { // keep the chosen row in view
@@ -227,7 +257,7 @@ func (d *paletteDialog) layout(g *guiApp, gtx layout.Context) {
 		d.reveal = false
 	}
 	w := min(size.X-gtx.Dp(32), gtx.Dp(600))
-	h := pad + gtx.Dp(40) + pad + visible*rowH + pad
+	h := fieldH + pad + visible*rowH + pad
 	top := panelTop(gtx, size.Y, h)
 	card := image.Rect((size.X-w)/2, top, (size.X+w)/2, top+h)
 	step := 0
@@ -238,8 +268,13 @@ func (d *paletteDialog) layout(g *guiApp, gtx layout.Context) {
 
 	defer op.Offset(card.Min).Push(gtx.Ops).Pop()
 	inner := w - 2*pad
-	g.drawField(gtx, image.Rect(pad, pad, pad+inner, pad+gtx.Dp(40)), &d.field, "Type a command or a session name", false)
-	y := pad + gtx.Dp(40) + pad
+	// The query, unboxed, over a rule: the panel is the field.
+	is := iconSize(gtx)
+	drawIcon(gtx, icSearch, image.Pt(pad+gtx.Dp(rowInset)+is/2, fieldH/2), is, g.th.TextFaint)
+	tx := pad + gtx.Dp(rowInset) + is + gtx.Dp(sp3)
+	g.fieldText(gtx, &d.field, image.Rect(tx, 0, w-pad-gtx.Dp(rowInset), fieldH), g.th.UISize+1, "Search sessions and commands", true)
+	paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect{Min: image.Pt(0, fieldH), Max: image.Pt(w, fieldH+max(1, gtx.Dp(1)))}.Op())
+	y := fieldH + pad
 	if len(items) == 0 {
 		g.drawTextMid(gtx, image.Pt(pad+gtx.Dp(rowInset), y+rowH/2), g.th.UISize, font.Normal, g.th.TextFaint, "Nothing matches", inner)
 		return
@@ -249,6 +284,10 @@ func (d *paletteDialog) layout(g *guiApp, gtx layout.Context) {
 		idx := d.scroll + i
 		it := items[idx]
 		r := image.Rect(pad, y+i*rowH, pad+inner, y+(i+1)*rowH)
+		if it.heading {
+			g.sectionLabel(gtx, image.Pt(r.Min.X+gtx.Dp(rowInset), r.Min.Y+rowH/2+gtx.Dp(2)), it.label, r.Dx())
+			continue
+		}
 		c := g.clickable(clickID{name: "palette", i: i})
 		if c.Clicked(gtx) {
 			chosen = it.run
@@ -275,15 +314,20 @@ func (g *guiApp) paletteRow(gtx layout.Context, it paletteItem, r image.Rectangl
 	if current {
 		col = g.th.Text
 	}
-	cy, is := r.Dy()/2, iconSizeSmall(gtx)
-	mark := image.Pt(gtx.Dp(rowInset)+is/2, cy)
-	if it.s != nil {
-		g.stateDot(gtx, mark, g.rowPhase(*it.s))
-	} else {
-		drawIcon(gtx, it.icon, mark, is, col)
-	}
-	x := gtx.Dp(rowInset) + is + gtx.Dp(10)
+	cy, is := r.Dy()/2, gtx.Dp(16)
+	x := gtx.Dp(rowInset)
 	right := r.Dx() - gtx.Dp(rowInset)
+	if it.s != nil {
+		// A session as the sidebar shows it: its agent's mark, and its state at the right.
+		g.sessionMark(gtx, *it.s, image.Pt(x, cy), is)
+		if st := g.rowPhase(*it.s); st != stateIdle {
+			g.stateDot(gtx, image.Pt(right-gtx.Dp(4), cy), st)
+			right -= gtx.Dp(16)
+		}
+	} else {
+		drawIcon(gtx, it.icon, image.Pt(x+is/2, cy), iconSizeSmall(gtx), col)
+	}
+	x += is + gtx.Dp(sp2)
 	if it.keys != "" {
 		right -= g.keyChips(gtx, right, cy, it.keys, true) + gtx.Dp(12)
 	}

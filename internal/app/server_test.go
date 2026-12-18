@@ -338,7 +338,7 @@ func TestAttachBringsTheScrollback(t *testing.T) {
 	}
 }
 
-// A real session goes by its folder's name, by agent-folder while an agent
+// A real session goes by its folder's name, by folder-agent while an agent
 // runs in it, and keeps a name given by a rename.
 func TestSessionNameFollowsItsAgent(t *testing.T) {
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
@@ -368,7 +368,7 @@ func TestSessionNameFollowsItsAgent(t *testing.T) {
 	if got := label(); got != "api" {
 		t.Fatalf("before the agent: %q, want api", got)
 	}
-	waitFor(t, "claude-api", 5*time.Second, func() bool { return label() == "claude-api" })
+	waitFor(t, "api-claude", 5*time.Second, func() bool { return label() == "api-claude" })
 	waitFor(t, "api again", 5*time.Second, func() bool { return label() == "api" })
 	// Even a name lam could have made up is kept, once someone gave it.
 	if err := b.Rename("shell-7", "shell"); err != nil {

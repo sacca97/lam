@@ -924,6 +924,7 @@ func TestTooltipAtTheBottomEdgeGoesAbove(t *testing.T) {
 	var ops op.Ops
 	gtx := layout.Context{Ops: &ops, Now: time.Now(), Constraints: layout.Exact(image.Pt(w, h)), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
 	button := image.Rect(40, h-38, 70, h-8)
+	g.tipDelay = 0
 	g.tooltip(gtx, button, "Settings")
 	if err := win.Frame(&ops); err != nil {
 		t.Fatal(err)
@@ -1105,6 +1106,9 @@ func TestGUIThemesAreReadable(t *testing.T) {
 			{"terminal text", th.TermFg, th.TermBg, 7},
 			{"secondary text", th.TextDim, th.Sidebar, 7},
 			{"secondary text on a selected row", th.TextDim, th.Selected, 7},
+			{"text on a raised panel", th.Text, th.Raised, 7},
+			{"secondary text on a raised panel", th.TextDim, th.Raised, 7},
+			{"faint labels on a raised panel", th.TextFaint, th.Raised, 4.5},
 			{"faint labels", th.TextFaint, th.Sidebar, 4.5},
 			{"faint labels on the terminal", th.TextFaint, th.TermBg, 4.5},
 			{"working", th.Accent, th.Sidebar, 3},
@@ -1530,42 +1534,21 @@ func TestGUIToastsStackAndAct(t *testing.T) {
 	}
 }
 
-// By state the sessions are under the state they are in, the most pressing
-// first.
-func TestGUISidebarGroupsByState(t *testing.T) {
+// By recent use the sessions typed into last come first, a split by its
+// latest; never used ones by when they started, ties by name. Selecting one
+// does not move it.
+func TestGUISidebarSortsByRecentUse(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
-	g.settings.GUIGroup = "state"
+	g.settings.GUISort = sortByRecent
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	g.mu.Lock()
 	g.sessions = []sessionInfo{
-		{Name: "a", CWD: "/x/a", Command: "claude", Activity: agentWorking},
-		{Name: "b", CWD: "/x/a", Command: "codex", Activity: agentBlocked},
-		{Name: "c", CWD: "/x/b", Activity: agentIdle},
-		{Name: "d", CWD: "/x/b", Command: "claude", Unread: true},
-	}
-	g.mu.Unlock()
-	var heads []sessionPhase
-	for _, r := range g.sidebarRows() {
-		if r, ok := r.(*stateRow); ok {
-			heads = append(heads, r.phase)
-		}
-	}
-	if want := []sessionPhase{stateBlocked, stateUnread, stateWorking, stateIdle}; !slices.Equal(heads, want) {
-		t.Fatalf("state headings = %v, want %v", heads, want)
-	}
-}
-
-// Selecting a done session reads it, and it stays under Done until another
-// is selected, so stepping with the keys does not skip a neighbour.
-func TestGUISidebarStepsThroughDoneWithoutSkipping(t *testing.T) {
-	e := testPane(t, 100, 30)
-	g := newTestApp(t, e)
-	g.settings.GUIGroup = "state"
-	g.mu.Lock()
-	g.sessions = []sessionInfo{
-		{Name: "a", CWD: "/x/a", Command: "claude", Unread: true},
-		{Name: "b", CWD: "/x/b", Command: "claude", Unread: true},
-		{Name: "c", CWD: "/x/c", Command: "claude"},
+		{Name: "a", CWD: "/x/a", Created: t0},
+		{Name: "b", CWD: "/x/b", Created: t0, LastInput: t0.Add(3 * time.Minute)},
+		{Name: "c", CWD: "/x/c", Created: t0.Add(2 * time.Minute)},
+		{Name: "d", CWD: "/x/d", Created: t0, LastInput: t0.Add(time.Minute)},
+		{Name: "e", CWD: "/x/e", Created: t0},
 	}
 	g.mu.Unlock()
 	order := func() (names []string) {
@@ -1576,13 +1559,21 @@ func TestGUISidebarStepsThroughDoneWithoutSkipping(t *testing.T) {
 		}
 		return names
 	}
-	g.selectSession(localRef("a"))
-	if got := order(); len(got) != 3 || got[0] != "a" || got[1] != "b" {
-		t.Fatalf("order after reading a: %v", got)
+	if got, want := order(), []string{"b", "c", "d", "a", "e"}; !slices.Equal(got, want) {
+		t.Fatalf("by recent use: %v, want %v", got, want)
 	}
-	g.stepSession(1)
-	if g.selected != localRef("b") {
-		t.Fatalf("next from a went to %q, not b", g.selected)
+	g.selectSession(localRef("e"))
+	if got := order(); got[0] != "b" {
+		t.Fatalf("selecting e moved it: %v", got)
+	}
+	g.layouts.place(localRef("a"), localRef("b"), splitRight) // a split goes by b, its latest
+	if got, want := order(), []string{"a", "b", "c", "d", "e"}; !slices.Equal(got, want) {
+		t.Fatalf("with a split: %v, want %v", got, want)
+	}
+	g.settings.GUISort = ""
+	g.layouts = nil
+	if got, want := order(), []string{"a", "b", "c", "d", "e"}; !slices.Equal(got, want) {
+		t.Fatalf("by name: %v, want %v", got, want)
 	}
 }
 
@@ -1779,37 +1770,61 @@ func TestGUISplitComesBackWithItsSessions(t *testing.T) {
 	})
 }
 
-// The sessions of a split are listed together, in its order, joined by a
-// line, in either grouping; under states, with the most pressing of theirs.
+// The sessions of a split are listed together, in its order, in either
+// order of the sidebar.
 func TestGUISidebarListsASplitTogether(t *testing.T) {
 	g := newTestApp(t, testPane(t, 100, 30))
 	g.layouts.place(localRef("shell-lam"), localRef("claude-api"), splitRight)
 	g.layouts.place(localRef("claude-api"), localRef("opencode-notes"), splitDown)
 	want := []string{"shell-lam:1", "claude-api:2", "opencode-notes:3"}
-	for _, byState := range []bool{false, true} {
-		g.settings.GUIGroup = map[bool]string{true: "state"}[byState]
+	for _, recent := range []bool{false, true} {
+		g.settings.GUISort = map[bool]string{true: sortByRecent}[recent]
 		var got []string
-		var phaseOver sessionPhase = -1
 		for _, r := range g.sidebarRows() {
 			switch r := r.(type) {
-			case *stateRow:
-				if len(got) < len(want) {
-					phaseOver = r.phase
-				}
 			case *sessionRow:
 				if r.split != splitNone {
 					got = append(got, fmt.Sprintf("%s:%d", r.s.Name, r.split))
 				} else if len(got) > 0 && len(got) < len(want) {
-					t.Fatalf("by state %v: %s splits the run %v", byState, r.s.Name, got)
+					t.Fatalf("by recent %v: %s splits the run %v", recent, r.s.Name, got)
 				}
 			case *machineRow, *spacesRow:
 			}
 		}
 		if !slices.Equal(got, want) {
-			t.Fatalf("by state %v: split rows %v, want %v", byState, got, want)
+			t.Fatalf("by recent %v: split rows %v, want %v", recent, got, want)
 		}
-		if byState && phaseOver != stateWorking {
-			t.Fatalf("the split is under %v, want working (claude-api's)", phaseOver)
-		}
+	}
+}
+
+// With no room for panes (every session searched away) the selected one is
+// not laid out: its terminal keeps its size rather than shrinking to a few
+// pixels.
+func TestGUIPanesInNoRoomKeepTheirSize(t *testing.T) {
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	var ops op.Ops
+	gtx := layout.Context{Ops: &ops, Now: time.Now(), Constraints: layout.Exact(image.Pt(800, 600)), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
+	g.layoutPanes(gtx, image.Rectangle{})
+	if w, h := e.em.Width(), e.em.Height(); w != 100 || h != 30 {
+		t.Fatalf("the terminal became %dx%d", w, h)
+	}
+}
+
+// In Settings the first key only marks the current row: Enter does not
+// change a setting that was not shown as chosen.
+func TestGUISettingsFirstKeyOnlyMarksTheRow(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	g := newTestApp(t, testPane(t, 100, 30))
+	sd := &settingsDialog{}
+	g.overlay = sd
+	dark := g.th.Dark
+	sd.key(g, layout.Context{}, key.Event{Name: key.NameReturn, State: key.Press})
+	if g.th.Dark != dark || !sd.keyed || sd.row != 0 {
+		t.Fatalf("first Enter: dark %v→%v, keyed %v, row %d", dark, g.th.Dark, sd.keyed, sd.row)
+	}
+	sd.key(g, layout.Context{}, key.Event{Name: key.NameDownArrow, State: key.Press})
+	if sd.row != 1 {
+		t.Fatalf("Down after the row was marked went to row %d", sd.row)
 	}
 }

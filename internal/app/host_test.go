@@ -521,3 +521,29 @@ func TestSessionFollowsItsShellsFolder(t *testing.T) {
 		return false
 	})
 }
+
+// Only input someone gives a session counts as its use, not what a window
+// sends while it is looked at.
+func TestIsUse(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want bool
+	}{
+		{"a", true},
+		{"\r", true},
+		{"\x1b[I", false},
+		{"\x1b[O\x1b[I", false},
+		{"\x1b[B\x1b[B\x1b[B", false},
+		{"\x1bOA\x1bOA", false},
+		{"\x1b[1;5C", false},
+		{"\x1b[<0;10;5M\x1b[<0;10;5m", false},
+		{"\x1b[M !!", false},
+		{"\x1b[Ils\r", true},
+		{"\x1b", true},
+		{"\x1b[3~", true},
+	} {
+		if got := isUse([]byte(c.in)); got != c.want {
+			t.Errorf("isUse(%q) = %v, want %v", c.in, got, c.want)
+		}
+	}
+}

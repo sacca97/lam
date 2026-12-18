@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"strings"
+	"time"
 
 	"gioui.org/font"
 	"gioui.org/io/pointer"
@@ -20,11 +21,38 @@ import (
 // palette, the menus and the sidebar look like one thing: one floating panel,
 // one list row, one section label, one way to show a key.
 
+// The sizes every part of the window takes its measures from. Spacing steps
+// by 4dp; corners come in three sizes: small for chips, tooltips and split
+// panes, medium for rows, buttons and fields, large for floating panels.
 const (
-	panelRadius = 10 // dp: dialogs, the palette, menus
-	listRowH    = 34 // dp: a row in any list
-	rowInset    = 12 // dp: from a row's edge to its text or icon
+	sp1 = 4  // dp
+	sp2 = 8  // dp
+	sp3 = 12 // dp
+	sp4 = 16 // dp
+	sp5 = 24 // dp
+
+	radSm = 6  // dp
+	radMd = 8  // dp
+	radLg = 12 // dp
+
+	panelRadius = radLg // dialogs, the palette, menus
+	listRowH    = 32    // dp: a row in any list
+	rowInset    = 12    // dp: from a row's edge to its text or icon
+	fieldH      = 32    // dp: a text field, the search bar, a button
 )
+
+// surface fills r with a rounded rectangle of radius rad and, when border is
+// not transparent, outlines it with a hairline: every bordered box in the
+// window is drawn by it.
+func (g *guiApp) surface(gtx layout.Context, r image.Rectangle, rad unit.Dp, fill, border color.NRGBA) {
+	rr := clip.UniformRRect(r, gtx.Dp(rad))
+	if fill.A > 0 {
+		paint.FillShape(gtx.Ops, fill, rr.Op(gtx.Ops))
+	}
+	if border.A > 0 {
+		paint.FillShape(gtx.Ops, border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+	}
+}
 
 // panel draws a floating surface with its shadow and hairline border.
 func (g *guiApp) panel(gtx layout.Context, r image.Rectangle) {
@@ -34,9 +62,7 @@ func (g *guiApp) panel(gtx layout.Context, r image.Rectangle) {
 		sr := r.Inset(-gtx.Dp(unit.Dp(i * 2))).Add(image.Pt(0, gtx.Dp(unit.Dp(i))))
 		paint.FillShape(gtx.Ops, sh, clip.UniformRRect(sr, rad+gtx.Dp(unit.Dp(i*2))).Op(gtx.Ops))
 	}
-	rr := clip.UniformRRect(r, rad)
-	paint.FillShape(gtx.Ops, g.th.Sidebar, rr.Op(gtx.Ops))
-	paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+	g.surface(gtx, r, panelRadius, g.th.Raised, g.th.Border)
 }
 
 // panelTop is where a floating panel h high starts: a sixth of the way down,
@@ -90,9 +116,7 @@ func (g *guiApp) keyChips(gtx layout.Context, x, cy int, keys string, right bool
 			g.drawTextMid(gtx, image.Pt(x, cy), g.th.TinySize, font.Normal, g.th.TextDim, p, widths[i])
 		} else {
 			r := image.Rect(x, cy-h/2, x+widths[i], cy-h/2+h)
-			rr := clip.UniformRRect(r, gtx.Dp(5))
-			paint.FillShape(gtx.Ops, g.th.Hover, rr.Op(gtx.Ops))
-			paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+			g.surface(gtx, r, radSm, g.th.Hover, g.th.Border)
 			g.drawTextMid(gtx, image.Pt(x+padX, cy), g.th.TinySize, font.Medium, g.th.TextDim, p, widths[i])
 		}
 		x += widths[i] + gap
@@ -119,11 +143,12 @@ func (g *guiApp) toggleSwitch(gtx layout.Context, right, cy int, on bool) {
 
 // menu is a right-click menu, opened where the pointer was pressed.
 type menu struct {
-	items []menuItem
-	w     unit.Dp
-	row   sessionRef      // the session whose row it belongs to, shown hovered while it is open
-	at    image.Point     // window position
-	rect  image.Rectangle // relative to at, set when drawn
+	items  []menuItem
+	w      unit.Dp
+	row    sessionRef      // the session whose row it belongs to, shown hovered while it is open
+	at     image.Point     // window position
+	opened time.Time       // when it opened: it comes in (appear)
+	rect   image.Rectangle // relative to at, set when drawn
 }
 
 type menuItem struct {
@@ -191,7 +216,7 @@ const (
 //nolint:revive // argument-limit: id, label, place, alignment and kind each differ between its callers
 func (g *guiApp) button(gtx layout.Context, id clickID, label string, pt image.Point, alignRight bool, kind buttonKind) (int, bool) {
 	gl, tw, _ := g.shape(gtx, g.th.SmallSize, font.Medium, label, 1<<20)
-	padX, h, radius := gtx.Dp(14), gtx.Dp(32), gtx.Dp(g.th.ItemRadius)
+	padX, h, radius := gtx.Dp(14), gtx.Dp(fieldH), gtx.Dp(radMd)
 	if kind == btnToast {
 		padX, h = gtx.Dp(10), gtx.Dp(24)
 		radius = h / 2
@@ -261,7 +286,7 @@ func (g *guiApp) iconButton(gtx layout.Context, id clickID, r image.Rectangle, t
 	}
 	clickArea(gtx, c, r, func(gtx layout.Context) {
 		if hovered {
-			paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(g.th.ItemRadius)).Op(gtx.Ops))
+			paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rectangle{Max: r.Size()}, gtx.Dp(radMd)).Op(gtx.Ops))
 		}
 		pointer.CursorPointer.Add(gtx.Ops)
 	})

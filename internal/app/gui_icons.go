@@ -59,8 +59,8 @@ const (
 	icZoomOut
 	icClosePane
 	icServer
-	icByState
-	icByProject
+	icSortRecent
+	icSortName
 	icStop
 	icFolderPlus
 	icChevronLeft
@@ -69,6 +69,7 @@ const (
 	icMonitor
 	icPower
 	icTakeOut
+	icUpdate
 )
 
 // lucideRect and lucideCircle are Lucide's <rect> and <circle> as path data.
@@ -98,7 +99,7 @@ var iconSource = map[iconID][]string{
 	icZoomOut:      {"m14 10 7-7", "M20 10h-6V4", "m3 21 7-7", "M4 14h6v6"},                                  // minimize-2
 	icClosePane:    {lucideRect(3, 3, 18, 18, 2), "m15 9-6 6", "m9 9 6 6"},                                   // square-x
 	icServer:       {lucideRect(2, 2, 20, 8, 2), lucideRect(2, 14, 20, 8, 2), "M6 6h.01", "M6 18h.01"},
-	icByState:      {"M2 5h20", "M6 12h12", "M9 19h6"},                    // list-filter
+	icSortRecent:   {lucideCircle(12, 12, 10), "M12 6v6l4 2"},             // clock
 	icStop:         {lucideCircle(12, 12, 10), lucideRect(9, 9, 6, 6, 1)}, // circle-stop
 	icFolderPlus:   {"M12 10v6", "M9 13h6", "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"},
 	icChevronLeft:  {"m15 18-6-6 6-6"},
@@ -106,8 +107,9 @@ var iconSource = map[iconID][]string{
 	icChevronDown:  {"m6 9 6 6 6-6"},
 	icMonitor:      {lucideRect(2, 3, 20, 14, 2), "M8 21h8", "M12 17v4"},
 	icPower:        {"M12 2v10", "M18.4 6.6a9 9 0 1 1-12.77.04"},
-	icTakeOut:      {lucideRect(3, 3, 18, 18, 2), "M15 3v18", "m8 9 3 3-3 3"},                                                                  // panel-right-close
-	icByProject:    {"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"}, // folder
+	icUpdate:       {lucideCircle(12, 12, 10), "m16 12-4-4-4 4", "M12 16V8"},                                       // circle-arrow-up
+	icTakeOut:      {lucideRect(3, 3, 18, 18, 2), "M15 3v18", "m8 9 3 3-3 3"},                                      // panel-right-close
+	icSortName:     {"m3 16 4 4 4-4", "M7 20V4", "M20 8h-5", "M15 10V6.5a2.5 2.5 0 0 1 5 0V10", "M15 14h5l-5 6h5"}, // arrow-down-a-z
 }
 
 // iconSeg is one drawing step on the 24-unit grid: a move, a line, a cubic

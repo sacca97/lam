@@ -292,7 +292,7 @@ func TestLsJSONCarriesState(t *testing.T) {
 	}
 }
 
-// As herdr names panes: a terminal after its folder, agent-folder once an
+// As herdr names panes: a terminal after its folder, folder-agent once an
 // agent runs, numbered by age only when the name is shared on a machine.
 func TestSessionsAreNamedAfterTheirFolderAndAgent(t *testing.T) {
 	at := func(m int) time.Time { return time.Date(2026, 1, 1, 0, m, 0, 0, time.UTC) }
@@ -307,7 +307,7 @@ func TestSessionsAreNamedAfterTheirFolderAndAgent(t *testing.T) {
 		{Name: "shell", Host: "build", CWD: "/srv/api", Command: "bash", Created: at(1)},
 	}
 	labelSessions(list)
-	want := []string{"api", "claude-api-2", "claude-api-1", "codex-web", "web", "my-review", "claude", "api"}
+	want := []string{"api", "api-claude-2", "api-claude-1", "web-codex", "web", "my-review", "claude", "api"}
 	for i, s := range list {
 		if s.Label != want[i] {
 			t.Errorf("%s: %q, want %q", s.Name, s.Label, want[i])

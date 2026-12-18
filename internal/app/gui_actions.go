@@ -255,3 +255,45 @@ func shortcutRows() [][2]string {
 	}
 	return rows
 }
+
+// shortcutSection is a heading of the list of shortcuts and its rows.
+type shortcutSection struct {
+	title string
+	rows  [][2]string
+}
+
+// shortcutSectionOf files each line of the list of shortcuts under a heading,
+// by what it says; a line not named here goes under Window.
+var shortcutSectionOf = map[string]string{
+	"New session":                  "Sessions",
+	"Previous or next session":     "Sessions",
+	"Search sessions":              "Sessions",
+	"Rename the session":           "Sessions",
+	"Stop the session in the pane": "Sessions",
+	"Connect to a host over SSH":   "Sessions",
+
+	"Type into it":                           "Panes",
+	"Split right, split down":                "Panes",
+	"Go to the pane on that side":            "Panes",
+	"Zoom the pane, or show the split again": "Panes",
+
+	"Copy, paste":                           "Terminal",
+	"Copy the selection, or paste":          "Terminal",
+	"Scroll the history":                    "Terminal",
+	"Select in programs that use the mouse": "Terminal",
+	"Open a web address in the browser":     "Terminal",
+	"Text size":                             "Terminal",
+}
+
+// shortcutSections is the list of shortcuts under its headings.
+func shortcutSections() []shortcutSection {
+	sections := []shortcutSection{{title: "Sessions"}, {title: "Panes"}, {title: "Terminal"}, {title: "Window"}}
+	for _, r := range shortcutRows() {
+		i := slices.IndexFunc(sections, func(s shortcutSection) bool { return s.title == shortcutSectionOf[r[1]] })
+		if i < 0 {
+			i = len(sections) - 1
+		}
+		sections[i].rows = append(sections[i].rows, r)
+	}
+	return sections
+}

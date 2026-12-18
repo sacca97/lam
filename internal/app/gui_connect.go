@@ -161,8 +161,7 @@ func (d *connectDialog) layout(g *guiApp, gtx layout.Context) {
 			y := at.Y
 			if host != "" {
 				br := image.Rect(at.X, y, at.X+w, y+gtx.Dp(38))
-				paint.FillShape(gtx.Ops, g.th.Surface, clip.UniformRRect(br, gtx.Dp(g.th.ItemRadius)).Op(gtx.Ops))
-				paint.FillShape(gtx.Ops, g.th.Border, clip.Stroke{Path: clip.UniformRRect(br, gtx.Dp(g.th.ItemRadius)).Path(gtx.Ops), Width: float32(max(1, gtx.Dp(1)))}.Op())
+				g.surface(gtx, br, radMd, g.th.Surface, g.th.Border)
 				cy := (br.Min.Y + br.Max.Y) / 2
 				dotR := gtx.Dp(4)
 				dot := image.Rect(br.Min.X+gtx.Dp(12)-dotR, cy-dotR, br.Min.X+gtx.Dp(12)+dotR, cy+dotR)

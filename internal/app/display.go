@@ -106,10 +106,11 @@ func isHomeDir(dir string) bool {
 	return false
 }
 
-// What a session is called on screen, as herdr names its panes: a terminal
-// is called after its folder (api); once an agent runs in it, after the
-// agent and the folder (claude-api). Two or more of one name on a machine
-// are numbered by age (claude-api-1, claude-api-2); one alone has no number.
+// What a session is called on screen: a terminal is called after its folder
+// (api); once an agent runs in it, after the folder and the agent
+// (api-claude), so listed by name those of one folder are together. Two or
+// more of one name on a machine are numbered by age (api-claude-1,
+// api-claude-2); one alone has no number.
 // A session someone named keeps that name.
 
 // displayName is a session's name on screen: its label when labelSessions
@@ -162,7 +163,7 @@ func labelSessions(list []sessionInfo) {
 }
 
 // autoName is the name a session goes by when nobody named it: its folder,
-// or agent-folder while an agent runs in it. It is "" for a session that
+// or folder-agent while an agent runs in it. It is "" for a session that
 // was named, by a rename or by a name lam would not have made up.
 func autoName(s sessionInfo) string {
 	if s.Named || s.CWD == "" || !generatedName(s.Name, s.CWD) {
@@ -170,7 +171,7 @@ func autoName(s sessionInfo) string {
 	}
 	folder := folderName(s.CWD)
 	if a := s.agent(); a != noAgent {
-		return a.String() + "-" + folder
+		return folder + "-" + a.String()
 	}
 	return folder
 }
