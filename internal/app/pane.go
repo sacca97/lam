@@ -40,6 +40,7 @@ type embedded struct {
 
 	pasteInterrupted atomic.Bool
 	outputs          atomic.Uint64 // output frames parsed, so the window can tell its wheel was answered
+	lastOutput       atomic.Int64  // when the last one was, in unix nanoseconds
 }
 
 func startEmbedded(c *lamClient, name string, cols, rows int, dirty *dirtyFlag) (*embedded, error) {
@@ -174,6 +175,7 @@ func (e *embedded) readStream(dirty *dirtyFlag) {
 				e.terminalMu.Unlock()
 				payload = payload[n:]
 			}
+			e.lastOutput.Store(time.Now().UnixNano())
 			e.outputs.Add(1)
 			dirty.Store(true)
 		case frameInput, frameResize, framePasteStart, framePasteChunk: // client frames

@@ -1289,12 +1289,17 @@ func (v *termView) scroll(gtx layout.Context, ev pointer.Event, cell image.Point
 	v.flushWheel(gtx)
 }
 
-// maxWheelSteps is the most wheel steps sent to a program at once.
-const maxWheelSteps = 10
+// maxWheelSteps is the most wheel steps sent to a program at once, and the
+// most kept back while it redraws: each step redraws its whole screen.
+const maxWheelSteps = 3
 
 // wheelAnswerWait is how long the wheel waits for the program to answer the
 // steps sent before it sends more anyway.
 const wheelAnswerWait = 250 * time.Millisecond
+
+// wheelSettle is how long output must have stopped for a redraw to count as
+// done: a working agent also redraws its spinner, which is no answer.
+const wheelSettle = 20 * time.Millisecond
 
 type wheelState struct {
 	cell      image.Point
@@ -1317,9 +1322,10 @@ func (v *termView) flushWheel(gtx layout.Context) {
 		return
 	}
 	outputs := v.pane.outputs.Load()
-	if !v.wheel.sent.IsZero() && outputs == v.wheel.outputs {
-		if wait := v.wheel.sent.Add(wheelAnswerWait); gtx.Now.Before(wait) {
-			gtx.Execute(op.InvalidateCmd{At: wait}) // in case no answer comes
+	if !v.wheel.sent.IsZero() && gtx.Now.Before(v.wheel.sent.Add(wheelAnswerWait)) {
+		last := time.Unix(0, v.pane.lastOutput.Load())
+		if outputs == v.wheel.outputs || gtx.Now.Sub(last) < wheelSettle {
+			gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(wheelSettle / 2)})
 			return
 		}
 	}

@@ -2068,14 +2068,22 @@ func TestGUIWheelWaitsForTheProgram(t *testing.T) {
 	if n := count(); n != 0 {
 		t.Fatalf("sent %d steps before the program answered", n)
 	}
-	e.outputs.Add(1) // the program redrew
+	e.outputs.Add(1) // the program redrew, just now: not done yet
+	e.lastOutput.Store(now.UnixNano())
+	gtx.Now = now.Add(wheelSettle / 2)
+	v.flushWheel(gtx)
+	if n := count(); n != 0 {
+		t.Fatalf("sent %d steps while the redraw still came in", n)
+	}
+	gtx.Now = now.Add(wheelSettle)
 	v.flushWheel(gtx)
 	if n := count(); n != maxWheelSteps {
 		t.Fatalf("after the answer sent %d steps, want the %d held", n, maxWheelSteps)
 	}
 	// No answer at all: it goes on after wheelAnswerWait.
+	sentAt := gtx.Now
 	wheel(ch)
-	gtx.Now = now.Add(wheelAnswerWait)
+	gtx.Now = sentAt.Add(wheelAnswerWait)
 	v.flushWheel(gtx)
 	if n := count(); n != 1 {
 		t.Fatalf("after waiting sent %d steps, want 1", n)
