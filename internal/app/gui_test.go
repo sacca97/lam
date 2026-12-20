@@ -2089,3 +2089,52 @@ func TestGUIWheelWaitsForTheProgram(t *testing.T) {
 		t.Fatalf("after waiting sent %d steps, want 1", n)
 	}
 }
+
+// TestGUILeavingAHostKeepsItsSplits: disconnecting takes a host's sessions
+// out of the list; its splits stay, for when it is connected again.
+func TestGUILeavingAHostKeepsItsSplits(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	g.link.Store(newRemoteLink("build-box", "/nonexistent.sock", func() {}))
+	a, b := sessionRef{Host: "build-box", Name: "claude-api"}, sessionRef{Host: "build-box", Name: "shell-data"}
+	g.sessions = append(g.sessions,
+		sessionInfo{Name: a.Name, Host: a.Host, CWD: "/srv/api", Command: "claude"},
+		sessionInfo{Name: b.Name, Host: b.Host, CWD: "/srv/data"},
+	)
+	g.layouts.place(a, b, splitRight)
+	// The last listing asked build-box which of its sessions can be restored.
+	g.restorable, g.restorableOn = map[sessionRef]bool{}, map[string]bool{"": true, "build-box": true}
+	g.switchLink(nil)
+	d := &guiDriver{t: t, g: g}
+	d.frame()
+	if l := g.layouts.of(a); l == nil || g.layouts.of(b) != l {
+		t.Fatalf("the split of build-box went with the connection: %v", g.layouts.saved())
+	}
+}
+
+// TestGUIAHostConnectedAgainShowsItsSplits: what a host keeps wins over
+// what this window was left with while it was away.
+func TestGUIAHostConnectedAgainShowsItsSplits(t *testing.T) {
+	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	e := testPane(t, 100, 30)
+	g := newTestApp(t, e)
+	g.sync.on = true
+	a, b := sessionRef{Host: "build-box", Name: "claude-api"}, sessionRef{Host: "build-box", Name: "shell-data"}
+	g.layouts.place(a, b, splitRight)
+	kept := layoutsState{Known: true, Layouts: layoutsOnHost(g.layouts.saved(), "")}
+	g.link.Store(newRemoteLink("build-box", "/nonexistent.sock", func() {}))
+	_, data := g.layoutsOf("build-box")
+	g.noteKnown("build-box", data) // agreed with build-box
+	g.switchLink(nil)
+	g.layouts = nil // lost here while it was away
+	g.switchLink(newRemoteLink("build-box", "/nonexistent.sock", func() {}))
+	g.applyMachineLayouts("build-box", kept, 1<<40)
+	if l := g.layouts.of(a); l == nil || g.layouts.of(b) != l {
+		t.Fatalf("build-box's split was not taken back: %v", g.layouts.saved())
+	}
+}

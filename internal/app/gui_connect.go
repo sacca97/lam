@@ -5,6 +5,7 @@ package app
 import (
 	"fmt"
 	"image"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -408,6 +409,11 @@ func (g *guiApp) switchLink(l *remoteLink) {
 		}
 		g.mu.Unlock()
 	}
+	if old != nil {
+		// What it was last told is forgotten: connected again, its own
+		// splits are shown, not what was left here meanwhile.
+		delete(g.sync.known, old.host)
+	}
 	g.refreshMu.Lock()
 	g.gen.Add(1) // a refresh of the old host in flight must not land
 	g.link.Store(l)
@@ -415,6 +421,13 @@ func (g *guiApp) switchLink(l *remoteLink) {
 	g.lastRemote, g.remoteListErr = nil, ""
 	g.mu.Lock()
 	g.sessions = slices.DeleteFunc(slices.Clone(g.sessions), func(s sessionInfo) bool { return s.Host != "" })
+	if old != nil && g.restorableOn[old.host] {
+		// Its sessions leave the list, not their splits: which ended is no
+		// longer known there until it is connected again.
+		on := maps.Clone(g.restorableOn)
+		delete(on, old.host)
+		g.restorableOn = on
+	}
 	g.mu.Unlock()
 	g.refreshMu.Unlock()
 	if old != nil {
