@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"io"
+	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -99,4 +101,24 @@ func copyToSystemClipboard(text string) bool {
 		}
 	}
 	return false
+}
+
+// waylandClipboard is whether the clipboard is read with wl-paste: on
+// Wayland the toolkit stops pasting for good after one paste found no text
+// (an image, an empty clipboard).
+func waylandClipboard() bool {
+	if runtime.GOOS != "linux" || os.Getenv("WAYLAND_DISPLAY") == "" {
+		return false
+	}
+	_, err := exec.LookPath("wl-paste")
+	return err == nil
+}
+
+// readWaylandClipboard is the clipboard's text; nothing when it holds none.
+var readWaylandClipboard = func() ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, "wl-paste", "--no-newline", "--type", "text")
+	command.Stderr = io.Discard
+	return command.Output()
 }

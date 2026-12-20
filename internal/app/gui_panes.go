@@ -421,6 +421,7 @@ func (g *guiApp) adoptPane(name sessionRef, p *embedded) *guiPane {
 	v.onPress = func() { g.focusPane(name) }
 	v.onLink = g.openTerminalLink
 	v.onPasteError = func(err error) { g.say("Paste failed: %v", err) }
+	v.readClipboard, v.alsoCopy = g.systemPaste, g.wlPaste
 	v.onInputError = func(err error) { g.say("%s: %v", name.Name, err) }
 	v.linkKey = func() bool { return g.lastMods&(key.ModCtrl|key.ModCommand) != 0 }
 	v.attach(p)

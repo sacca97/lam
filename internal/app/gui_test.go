@@ -2138,3 +2138,109 @@ func TestGUIAHostConnectedAgainShowsItsSplits(t *testing.T) {
 		t.Fatalf("build-box's split was not taken back: %v", g.layouts.saved())
 	}
 }
+
+// TestGUICtrlCCopiesASelection: where Cmd+C arrives as Ctrl+C (a Mac
+// keyboard whose setup does not take lam for a terminal), Ctrl+C copies what
+// is selected; with nothing selected it still interrupts the program.
+func TestGUICtrlCCopiesASelection(t *testing.T) {
+	if guiMac {
+		t.Skip("Cmd+C copies on a Mac")
+	}
+	e := testPane(t, 80, 24)
+	e.out = make(chan hostFrame, 16)
+	g := newTestApp(t, e)
+	d := &guiDriver{t: t, g: g}
+	d.frame()
+	v := g.focusedPane().view
+	e.em.Write([]byte("hello world"))
+	v.update()
+	gtx := layout.Context{Ops: new(op.Ops), Now: time.Now()}
+	v.beginSelection(gtx, image.Pt(1, 0), 0)
+	v.beginSelection(gtx, image.Pt(1, 0), 0) // a double click: the word
+	if v.selectionText() != "hello" {
+		t.Fatalf("selected %q", v.selectionText())
+	}
+	sent := func() string {
+		for {
+			select {
+			case f := <-e.out:
+				if f.typ != frameResize {
+					return string(f.payload)
+				}
+			case <-time.After(100 * time.Millisecond):
+				return ""
+			}
+		}
+	}
+	ctrlC := key.Event{Name: "C", Modifiers: key.ModCtrl, State: key.Press}
+	d.router.Queue(ctrlC)
+	d.frame()
+	if got := sent(); got != "" {
+		t.Errorf("Ctrl+C with a selection sent %q to the program", got)
+	}
+	if v.sel.active {
+		t.Error("the selection stayed after the copy")
+	}
+	d.router.Queue(ctrlC)
+	d.frame()
+	if got := sent(); got != "\x03" {
+		t.Errorf("Ctrl+C with nothing selected sent %q, want ^C", got)
+	}
+}
+
+// TestGUIPastesWithWlPaste: on Wayland every paste (Ctrl+Shift+V,
+// Shift+Insert, into the filter) reads the clipboard with wl-paste.
+func TestGUIPastesWithWlPaste(t *testing.T) {
+	e := testPane(t, 80, 24)
+	e.out = make(chan hostFrame, 16)
+	g := newTestApp(t, e)
+	g.wlPaste = true
+	clip := "from the clipboard"
+	old := readWaylandClipboard
+	readWaylandClipboard = func() ([]byte, error) { return []byte(clip), nil }
+	defer func() { readWaylandClipboard = old }()
+	d := &guiDriver{t: t, g: g}
+	d.frame()
+	g.focusedPane().view.readClipboard = g.systemPaste // as adoptPane sets it
+	settle := func() {
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			g.uiMu.Lock()
+			n := len(g.uiTasks)
+			g.uiMu.Unlock()
+			if n > 0 {
+				d.frame()
+				return
+			}
+		}
+	}
+	for _, ev := range []key.Event{
+		{Name: "V", Modifiers: appKey("V").mods, State: key.Press},
+		{Name: key.NameInsert, Modifiers: key.ModShift, State: key.Press},
+	} {
+		d.router.Queue(ev)
+		d.frame()
+		settle()
+		var f hostFrame
+	wait:
+		for {
+			select {
+			case f = <-e.out:
+				if f.typ != frameResize {
+					break wait
+				}
+			case <-time.After(time.Second):
+				break wait
+			}
+		}
+		if f.typ != framePasteStart || string(f.payload) != clip {
+			t.Errorf("%v %v pasted %v %q, want the clipboard", ev.Modifiers, ev.Name, f.typ, f.payload)
+		}
+	}
+	g.focus = focusFilter
+	d.router.Queue(key.Event{Name: "V", Modifiers: key.ModCtrl, State: key.Press})
+	d.frame()
+	settle()
+	if g.filter != clip {
+		t.Errorf("filter = %q after a paste", g.filter)
+	}
+}

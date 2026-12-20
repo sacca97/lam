@@ -66,20 +66,24 @@ type termView struct {
 	modes       termModes
 
 	// input
-	tag            bool // pointer and clipboard events
-	ptrFilters     []event.Filter
-	scrollAcc      float32
-	wheel          wheelState // scrolling a program does: see flushWheel
-	lastScroll     time.Time
-	sel            termSelection
-	gesture        termGesture // what the press in progress does; nil when none
-	hoverBar       bool
-	blinkStart     time.Time
-	gbuf           []byte
-	graphemes      map[string]string // the non-ASCII cell texts seen, interned
-	onPress        func()            // a click in the pane: it takes the keyboard
-	onLink         func(string) bool // a Ctrl or Cmd click on a link: reports whether it opened
-	onPasteError   func(error)
+	tag          bool // pointer and clipboard events
+	ptrFilters   []event.Filter
+	scrollAcc    float32
+	wheel        wheelState // scrolling a program does: see flushWheel
+	lastScroll   time.Time
+	sel          termSelection
+	gesture      termGesture // what the press in progress does; nil when none
+	hoverBar     bool
+	blinkStart   time.Time
+	gbuf         []byte
+	graphemes    map[string]string // the non-ASCII cell texts seen, interned
+	onPress      func()            // a click in the pane: it takes the keyboard
+	onLink       func(string) bool // a Ctrl or Cmd click on a link: reports whether it opened
+	onPasteError func(error)
+	// readClipboard, when set, reads the clipboard in place of the toolkit
+	// and hands the text to the function it is given (see systemPaste).
+	readClipboard  func(func([]byte)) bool
+	alsoCopy       bool // copy with wl-copy too, as with pbcopy on macOS
 	onInputError   func(error)
 	lastInputError time.Time
 	link           *shownLink  // the link under the pointer, nil when none
@@ -1206,7 +1210,7 @@ func (v *termView) press(gtx layout.Context, ev pointer.Event, size image.Point)
 		v.copySelection(gtx)
 		v.clearSelection()
 	case ev.Buttons&(pointer.ButtonSecondary|pointer.ButtonTertiary) != 0: // without a selection
-		gtx.Execute(clipboard.ReadCmd{Tag: &v.tag})
+		v.paste(gtx)
 	}
 }
 
@@ -1541,13 +1545,20 @@ func (v *termView) copySelection(gtx layout.Context) {
 	// none: the text then reached the clipboard only after something else
 	// (a paste, typically) woke the window.
 	gtx.Execute(op.InvalidateCmd{})
-	if guiMac {
-		go copyToSystemClipboard(text) // pbcopy as well, should the toolkit's write not land
+	if guiMac || v.alsoCopy {
+		go copyToSystemClipboard(text) // pbcopy or wl-copy as well, should the toolkit's write not land
 	}
 }
 
 // paste asks for the clipboard; the text arrives as a transfer.DataEvent.
 func (v *termView) paste(gtx layout.Context) {
+	if v.readClipboard != nil && v.readClipboard(func(data []byte) {
+		if err := v.pasteBytes(data); err != nil && v.onPasteError != nil {
+			v.onPasteError(err)
+		}
+	}) {
+		return
+	}
 	gtx.Execute(clipboard.ReadCmd{Tag: &v.tag})
 }
 

@@ -121,6 +121,7 @@ type guiApp struct {
 
 	layouts paneLayouts // the split layouts, kept by each machine (layouts_store.go)
 	sync    layoutSync  // what each machine was last told or said of them
+	wlPaste bool        // paste with wl-paste: see systemPaste
 	// splits says some session is in a split: a refresh then also reads which
 	// sessions that ended can be restored, as a split keeps those.
 	splits         atomic.Bool
@@ -265,6 +266,7 @@ func newGUIState() *guiApp {
 func newGUIApp() *guiApp {
 	g := newGUIState()
 	g.sync.on = true // the machines keep the splits
+	g.wlPaste = waylandClipboard()
 	g.win = new(app.Window)
 	if dir, err := startDirectory(); err == nil {
 		g.launchDir = dir
@@ -1279,6 +1281,12 @@ func (g *guiApp) paste(ev transfer.DataEvent) {
 	r := ev.Open()
 	data, _ := io.ReadAll(io.LimitReader(r, 1<<20))
 	r.Close()
+	g.pasteText(data)
+}
+
+// pasteText types pasted text into a dialog or the filter, on one line.
+func (g *guiApp) pasteText(data []byte) {
+	data = data[:min(len(data), 1<<20)]
 	pasted := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(string(data))
 	switch {
 	case g.dlg() != nil:
@@ -1301,7 +1309,13 @@ func (g *guiApp) keyPress(gtx layout.Context, ev key.Event) {
 	inDialog := g.dlg() != nil
 	switch {
 	case pasteKey && (inDialog || g.focus == focusFilter):
-		gtx.Execute(clipboard.ReadCmd{Tag: &g.keyTag})
+		if !g.systemPaste(g.pasteText) {
+			gtx.Execute(clipboard.ReadCmd{Tag: &g.keyTag})
+		}
+	case !guiMac && ev.Name == "C" && ev.Modifiers&chordMods == key.ModCtrl && g.copyIfSelected(gtx):
+		// Ctrl+C copies what is selected, as in Windows Terminal; with
+		// nothing selected it goes to the program. Some setups send Ctrl+C
+		// for Cmd+C to an application they do not take for a terminal.
 	case inDialog:
 		g.dialogKey(gtx, ev)
 	case g.overlay != nil && ev.Name == key.NameEscape:
