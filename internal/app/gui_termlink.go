@@ -4,11 +4,14 @@ package app
 
 import (
 	"os/exec"
+	"regexp"
 	"strings"
+	"unicode"
 )
 
 // Ctrl+click (⌘+click on a Mac) on a web address in a terminal opens the
-// browser. With the key held, the link under the pointer is underlined.
+// browser, on a file the preview, on a folder the file drawer. With the key
+// held, the link under the pointer is underlined.
 
 // termLink is a link found in a row: what it names and the columns it covers.
 type termLink struct {
@@ -26,8 +29,8 @@ func isWebLink(tok string) bool {
 	return false
 }
 
-// linkAtCells is the web address under column x of a terminal row's cells,
-// without the punctuation a sentence puts after it.
+// linkAtCells is the web address or path under column x of a terminal row's
+// cells, without the punctuation a sentence puts after it.
 func linkAtCells(cells []termCell, x int) (termLink, bool) {
 	if x < 0 || x >= len(cells) || linkBreak(cells[x]) {
 		return termLink{}, false
@@ -48,13 +51,65 @@ func linkAtCells(cells []termCell, x int) (termLink, bool) {
 	}
 	tok := sb.String()
 	if !isWebLink(tok) {
-		return termLink{}, false
+		return pathAtCells(cells, x)
 	}
 	tok, hi = trimLinkEnd(cells, tok, lo, hi)
 	if x > hi {
 		return termLink{}, false
 	}
 	return termLink{tok, lo, hi}, true
+}
+
+// pathAtCells is the path under column x. Brackets and commas end one, as a
+// sentence or a program puts them around it. Whether there is such a file is
+// asked when it is opened.
+func pathAtCells(cells []termCell, x int) (termLink, bool) {
+	ends := func(c termCell) bool { return linkBreak(c) || !c.skip && strings.ContainsAny(c.text, "()[]{},=│") }
+	if ends(cells[x]) {
+		return termLink{}, false
+	}
+	lo, hi := x, x
+	for lo > 0 && !ends(cells[lo-1]) {
+		lo--
+	}
+	for hi+1 < len(cells) && !ends(cells[hi+1]) {
+		hi++
+	}
+	for lo < hi && cells[lo].text == "@" { // how agents mention files
+		lo++
+	}
+	for hi > lo && !cells[hi].skip && strings.ContainsAny(cells[hi].text, ".:;!?") {
+		hi--
+	}
+	if x < lo || x > hi {
+		return termLink{}, false
+	}
+	var sb strings.Builder
+	for _, c := range cells[lo : hi+1] {
+		if !c.skip {
+			sb.WriteString(c.text)
+		}
+	}
+	tok := strings.TrimPrefix(sb.String(), "file://")
+	if !looksLikePath(tok) {
+		return termLink{}, false
+	}
+	return termLink{tok, lo, hi}, true
+}
+
+// fileName is a name with an extension that starts with a letter: main.go,
+// not 1.5.
+var fileName = regexp.MustCompile(`^[\pL\pN_.+-]*[\pL\pN_-]\.[A-Za-z][A-Za-z0-9]{0,9}$`)
+
+func looksLikePath(tok string) bool {
+	p, _ := splitPathLine(tok)
+	if strings.Contains(p, "://") {
+		return false
+	}
+	if strings.Contains(p, "/") {
+		return strings.IndexFunc(p, unicode.IsLetter) >= 0 && !strings.HasPrefix(p, "//")
+	}
+	return fileName.MatchString(p)
 }
 
 // linkBreak reports whether a cell ends a link: a blank, or a quote or
@@ -90,13 +145,15 @@ func (v *termView) linkAtCell(cell, row int) (termLink, bool) {
 	return linkAtCells(v.lines[row+1].cells, cell)
 }
 
-// openTerminalLink opens a clicked web address in the browser.
-func (*guiApp) openTerminalLink(tok string) bool {
+// openTerminalLink opens what was clicked in a session's terminal.
+func (g *guiApp) openTerminalLink(ref sessionRef, tok string) bool {
 	if isWebLink(tok) {
 		openInBrowser(tok)
 		return true
 	}
-	return false
+	p, line := splitPathLine(tok)
+	g.openPath(ref, p, line)
+	return true
 }
 
 func openInBrowser(dest string) {

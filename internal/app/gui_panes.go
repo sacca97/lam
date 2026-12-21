@@ -419,7 +419,7 @@ func (g *guiApp) attached(s sessionInfo, p *embedded, err error) *guiPane {
 func (g *guiApp) adoptPane(name sessionRef, p *embedded) *guiPane {
 	v := newTermView(&g.th, g.fb, &g.contrast)
 	v.onPress = func() { g.focusPane(name) }
-	v.onLink = g.openTerminalLink
+	v.onLink = func(tok string) bool { return g.openTerminalLink(name, tok) }
 	v.onPasteError = func(err error) { g.say("Paste failed: %v", err) }
 	v.readClipboard, v.writeClipboard = g.systemPaste, g.copySelection
 	v.agentInFront = func() bool {
@@ -613,7 +613,7 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name sessionRef, r image.Rectang
 		g.mu.Lock()
 		windowFocused := g.windowFocused
 		g.mu.Unlock()
-		keys := focused && windowFocused && g.dlg() == nil && g.focus != focusFilter
+		keys := focused && windowFocused && g.dlg() == nil && g.focus == focusMain && g.shownPreview() == nil
 		radius, cardR := gtx.Dp(radSm), r
 		card := clip.UniformRRect(cardR, radius)
 		paint.FillShape(gtx.Ops, g.th.TermBg, card.Op(gtx.Ops))
@@ -656,7 +656,7 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name sessionRef, r image.Rectang
 	if gp.p.em.Width() != cols || gp.p.em.Height() != rows {
 		gp.p.resize(cols, rows)
 	}
-	g.drawView(gtx, gp.view, inner, focused && g.focus == focusMain)
+	g.drawView(gtx, gp.view, inner, focused && g.focus == focusMain && g.shownPreview() == nil)
 	if multi {
 		g.layoutPaneGrip(gtx, name, gp, full)
 	}

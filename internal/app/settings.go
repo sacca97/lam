@@ -19,6 +19,8 @@ type uiSettings struct {
 	NoUpdateCheck     bool         `json:"noUpdateCheck,omitempty"`     // do not look for a newer release in the window
 	GUITheme          string       `json:"guiTheme,omitempty"`          // "dark" (default) or "light"
 	GUISidebarWidth   float32      `json:"guiSidebarWidth,omitempty"`   // lam-gui sidebar width in dp; 0 keeps the default
+	GUIFiles          bool         `json:"guiFiles,omitempty"`          // the file drawer is open
+	GUIFilesWidth     float32      `json:"guiFilesWidth,omitempty"`     // its width in dp; 0 keeps the default
 	NoSmoothScroll    bool         `json:"noSmoothScroll,omitempty"`    // disable animated scrollback glide in lam-gui
 	GUIScrollSpeed    float32      `json:"guiScrollSpeed,omitempty"`    // scroll wheel multiplier in lam-gui; 0 keeps 1.0
 	Layouts           []*savedPane `json:"layouts,omitempty"`           // the split panes, by session name, in the window

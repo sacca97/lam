@@ -58,6 +58,7 @@ type guiFocus int
 const (
 	focusMain guiFocus = iota // the selected pane
 	focusFilter
+	focusFiles // the file drawer's filter
 )
 
 type guiApp struct {
@@ -68,6 +69,10 @@ type guiApp struct {
 	wlCopy       clipboardWriter // copies with wl-copy, when wlPaste
 	copyText     *string         // the last text a program copied with OSC 52, for the next frame
 	copyHooked   bool
+	drawers      map[sessionRef]*fileDrawer // the file drawers, one a session
+	filesEdge    bool                       // the tag of the drawer's edge
+	preview      *previewPane               // the file shown over a session's panes, nil for none
+	docFonts     docFonts                   // the text of files
 	th           guiTheme
 	win          *app.Window // set before the application starts its workers
 	dirty        *dirtyFlag
@@ -844,7 +849,7 @@ func (g *guiApp) tellFocus(old *termView) {
 }
 
 func (g *guiApp) focusedView() *termView {
-	if g.focus == focusFilter {
+	if g.focus != focusMain || g.shownPreview() != nil {
 		return nil
 	}
 	if gp := g.focusedPane(); gp != nil {
@@ -1083,7 +1088,11 @@ func (g *guiApp) layoutMain(gtx layout.Context) {
 	g.layoutHeader(gtx, size.X, headerH)
 	body := image.Rect(0, headerH, size.X, size.Y)
 	if _, ok := g.selectedInfo(); ok || g.starting(g.selected) {
+		body = g.layoutFiles(gtx, body)
 		g.layoutPanes(gtx, body)
+		if p := g.shownPreview(); p != nil {
+			p.layout(g, gtx, body)
+		}
 		return
 	}
 	g.layoutPanes(gtx, image.Rectangle{}) // puts away what was attached
@@ -1223,6 +1232,9 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 	if !ok {
 		return
 	}
+	if btn(clickID{name: "files"}, "Files  "+keyFiles.String(), false, icon(icFiles)) {
+		g.toggleFiles()
+	}
 	if btn(clickID{name: "stop"}, "Close pane  "+keyStop.String(), false, icon(icClosePane)) {
 		g.closePane(s)
 	}
@@ -1342,6 +1354,10 @@ func (g *guiApp) pasteText(data []byte) {
 		g.dialogText(pasted)
 	case g.focus == focusFilter:
 		g.filterInsert(pasted)
+	case g.focus == focusFiles:
+		g.filesInsert(pasted)
+	case g.shownPreview() != nil:
+		g.shownPreview().text(pasted)
 	}
 }
 
@@ -1355,9 +1371,9 @@ func (g *guiApp) keyPress(gtx layout.Context, ev key.Event) {
 	}
 	pasteKey := ev.Name == "V" && ev.Modifiers&(key.ModCtrl|key.ModCommand) != 0 ||
 		ev.Name == key.NameInsert && ev.Modifiers&chordMods == key.ModShift
-	inDialog := g.dlg() != nil
+	inDialog, preview := g.dlg() != nil, g.preview
 	switch {
-	case pasteKey && (inDialog || g.focus == focusFilter):
+	case pasteKey && (inDialog || g.focus != focusMain || g.shownPreview() != nil):
 		if !g.systemPaste(g.pasteText) {
 			gtx.Execute(clipboard.ReadCmd{Tag: &g.keyTag})
 		}
@@ -1368,11 +1384,15 @@ func (g *guiApp) keyPress(gtx layout.Context, ev key.Event) {
 	case g.shortcut(gtx, ev):
 	case g.focus == focusFilter:
 		g.filterKey(ev)
+	case g.focus == focusFiles:
+		g.filesKey(ev)
+	case g.shownPreview() != nil:
+		g.shownPreview().key(g, gtx, ev)
 	default:
 		g.keyToPane(ev)
 	}
 	// The character of the key that closed a dialog is not for the program.
-	g.skipEdits = inDialog && g.dlg() == nil
+	g.skipEdits = inDialog && g.dlg() == nil || g.preview != preview
 }
 
 // keyToPane sends a key nothing else took to the focused pane's program.
@@ -1399,6 +1419,10 @@ func (g *guiApp) edit(ev key.EditEvent) {
 		g.dialogText(ev.Text)
 	case g.focus == focusFilter:
 		g.filterInsert(ev.Text)
+	case g.focus == focusFiles:
+		g.filesInsert(ev.Text)
+	case g.shownPreview() != nil:
+		g.shownPreview().text(ev.Text)
 	default:
 		if v := g.focusedView(); v != nil {
 			v.text(ev.Text)

@@ -1062,7 +1062,15 @@ func TestLinkAt(t *testing.T) {
 		want string
 	}{
 		{"a  b", 2, ""},
-		{"wrote docs/plan.md.", 8, ""}, // paths are not links
+		{"wrote docs/plan.md.", 8, "docs/plan.md"},
+		{"wrote docs/plan.md", 2, ""}, // on the word before it
+		{"see (/tmp/a.txt)", 8, "/tmp/a.txt"},
+		{"at src/x.go:42:7: undefined", 5, "src/x.go:42:7"},
+		{"read @README.md please", 7, "README.md"},
+		{"Update(internal/app/gui.go)", 12, "internal/app/gui.go"},
+		{"version 1.5.2 of 3/4", 10, ""},
+		{"version 1.5.2 of 3/4", 18, ""},
+		{"it is main.go, then", 8, "main.go"},
 		{"see https://en.wikipedia.org/wiki/Foo_(bar). ok", 20, "https://en.wikipedia.org/wiki/Foo_(bar)"},
 		{"(see https://a.io/x)", 10, "https://a.io/x"},
 		{"open https://example.com/a?b=1. now", 10, "https://example.com/a?b=1"},

@@ -70,6 +70,14 @@ const (
 	icPower
 	icTakeOut
 	icUpdate
+	icRefresh
+	icDownload
+	icFolder
+	icFile
+	icArrowUp
+	icTerminal
+	icEye
+	icFiles
 )
 
 // lucideRect and lucideCircle are Lucide's <rect> and <circle> as path data.
@@ -107,6 +115,14 @@ var iconSource = map[iconID][]string{
 	icChevronDown:  {"m6 9 6 6 6-6"},
 	icMonitor:      {lucideRect(2, 3, 20, 14, 2), "M8 21h8", "M12 17v4"},
 	icPower:        {"M12 2v10", "M18.4 6.6a9 9 0 1 1-12.77.04"},
+	icRefresh:      {"M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8", "M21 3v5h-5"}, // rotate-cw
+	icDownload:     {"M12 15V3", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "m7 10 5 5 5-5"},
+	icFolder:       {"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"},
+	icFile:         {"M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z", "M14 2v4a2 2 0 0 0 2 2h4"},
+	icArrowUp:      {"m5 12 7-7 7 7", "M12 19V5"},
+	icTerminal:     {"m4 17 6-6-6-6", "M12 19h8"},
+	icEye:          {"M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0", lucideCircle(12, 12, 3)},
+	icFiles:        {lucideRect(3, 3, 18, 18, 2), "M15 3v18"},                                                      // panel-right
 	icUpdate:       {lucideCircle(12, 12, 10), "m16 12-4-4-4 4", "M12 16V8"},                                       // circle-arrow-up
 	icTakeOut:      {lucideRect(3, 3, 18, 18, 2), "M15 3v18", "m8 9 3 3-3 3"},                                      // panel-right-close
 	icSortName:     {"m3 16 4 4 4-4", "M7 20V4", "M20 8h-5", "M15 10V6.5a2.5 2.5 0 0 1 5 0V10", "M15 14h5l-5 6h5"}, // arrow-down-a-z

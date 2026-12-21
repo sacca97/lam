@@ -284,7 +284,7 @@ func (s *lamServer) handle(conn *net.UnixConn) {
 		s.watch(conn)
 	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqFollowHistory, reqSend, reqStatus, reqClearUnread,
 		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable,
-		reqLayouts, reqSetLayouts:
+		reqLayouts, reqSetLayouts, reqStatPath, reqListDir, reqReadFile:
 		s.respond(conn, req, payload)
 	}
 	conn.Close()
@@ -305,6 +305,9 @@ func (s *lamServer) respond(conn *net.UnixConn, req request, payload []byte) {
 		// The initial deadline bounded the request read. Start the reply's
 		// budget after all the sessions have been restored.
 		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	}
+	if req == reqReadFile {
+		_ = conn.SetWriteDeadline(time.Now().Add(fileTimeout)) // a slow link
 	}
 	switch {
 	case errors.Is(err, errNoSession):
@@ -374,6 +377,8 @@ func (s *lamServer) answer(req request, payload []byte) ([]byte, error) {
 		return nil, nil
 	case reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable:
 		return answerAboutMachine(req, payload)
+	case reqStatPath, reqListDir, reqReadFile:
+		return answerAboutFiles(req, payload)
 	case reqAttach, reqHandoff, reqWatch:
 	}
 	return nil, fmt.Errorf("request %d is not answered once", req)
@@ -425,7 +430,7 @@ func answerAboutMachine(req request, payload []byte) ([]byte, error) {
 		restored, failures := restoreNamed(names)
 		return json.Marshal(restoreResult{Restored: restored, Failures: failures})
 	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqFollowHistory, reqSend, reqStatus, reqClearUnread,
-		reqAttach, reqHandoff, reqWatch, reqLayouts, reqSetLayouts:
+		reqAttach, reqHandoff, reqWatch, reqLayouts, reqSetLayouts, reqStatPath, reqListDir, reqReadFile:
 	}
 	return nil, fmt.Errorf("request %d is not about the machine", req)
 }

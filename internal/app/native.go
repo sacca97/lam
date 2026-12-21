@@ -68,6 +68,11 @@ const (
 	reqFollowHistory     request = 46 // historyRequest -> version line and plain text when changed
 	reqLayouts           request = 47 // -> layoutsState, the machine's splits
 	reqSetLayouts        request = 48 // []savedPane, all the machine's splits
+
+	// Files on the server's machine, see files.go. An older server hangs up.
+	reqStatPath request = 49 // statPathRequest -> fileInfo
+	reqListDir  request = 50 // listDirRequest -> dirListing
+	reqReadFile request = 51 // readFileRequest -> fileInfo, a newline, the bytes
 )
 
 // changesSessions reports whether the request changes a session or starts
@@ -77,7 +82,8 @@ func (r request) changesSessions() bool {
 	case reqCreate, reqAttach, reqKill, reqRename, reqSend, reqClearUnread, reqRestore:
 		return true
 	case reqHello, reqHandoff, reqWatch, reqList, reqHistory, reqFollowHistory, reqStatus,
-		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqDiscardRestorable, reqLayouts, reqSetLayouts:
+		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqDiscardRestorable, reqLayouts, reqSetLayouts,
+		reqStatPath, reqListDir, reqReadFile:
 	}
 	return false
 }

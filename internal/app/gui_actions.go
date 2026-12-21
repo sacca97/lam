@@ -98,6 +98,7 @@ var (
 	keySplitDown  = macOr(chord{cmdShift, "D"}, appKey("T"))
 	keySidebar    = appKey("B")
 	keyWaiting    = appKey("J")
+	keyFiles      = appKey("E")
 	keySettings   = appKey(",")
 	keyHelp       = chord{0, key.NameF1}
 )
@@ -170,6 +171,10 @@ var guiActions = []guiAction{
 		run: func(g *guiApp, _ layout.Context, ev key.Event) {
 			g.moveFocus(arrowSteps[ev.Name].X, arrowSteps[ev.Name].Y)
 		},
+	},
+	{
+		help: "Show or hide the files", label: "Files", icon: icFiles, target: forSession, keys: []chord{keyFiles},
+		run: do((*guiApp).toggleFiles),
 	},
 	{
 		help: "Zoom the pane, or show the split again", label: "Zoom the pane", icon: icZoomIn, target: forSession, keys: []chord{keyZoom},

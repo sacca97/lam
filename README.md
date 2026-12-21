@@ -127,6 +127,13 @@ they do not, the window says which one is older, and `lam update` (or `make inst
 
 A new session is a shell in the home folder of its machine (this computer or the host), started at once with nothing to answer. A session is named after the folder of the program in front, so after `cd api` it is *api*, and once Claude runs there, *api-claude*. *New session here* in a session's menu starts one in that session's folder instead.
 
+### Files
+
+- `Ctrl`+click (`⌘`+click) a path in a terminal to preview it, at its line for `file.go:42`. A folder opens in the file drawer. Paths are looked for from the session's folder, then up to the top of its repository, then below it.
+- `Ctrl+Shift+E` (`⌘E`) or the header's button opens the file drawer: the session's folder as a tree, on this computer or on the host. Right-click a file to copy its path, send the path to the terminal or, from a host, download it.
+- The preview shows Markdown as a page (or its text, with Raw), pictures (PNG, JPEG, GIF, WebP) and text with line numbers and colours. It is read only and follows the file as it changes. Selecting copies, `Ctrl+F` (`⌘F`) finds, the left and right arrows go through the drawer's files, and `Esc` closes it.
+- Hosts need this version's server too: update lam there and run `lam server --restart`.
+
 ## Sessions
 
 One `lam server` per machine owns every session, as herdr's server does. For each session it
