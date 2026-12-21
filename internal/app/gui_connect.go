@@ -43,38 +43,49 @@ func (g *guiApp) clientFor(host string) (*lamClient, error) {
 	return nil, fmt.Errorf("not connected to %s", host)
 }
 
+// remoteListing is what a host has, as far as it said.
+type remoteListing struct {
+	pushedState
+	err           error
+	restOK, layOK bool
+}
+
+// listing reads what the host has, which takes a few round trips.
+func (l *remoteLink) listing(restorable bool) (r remoteListing) {
+	start := time.Now()
+	last := l.lastPushed()
+	// Which can be restored is read before which run: one restored in
+	// between is then in one of the two, not dropped from its split as ended.
+	if restorable || last != nil {
+		var err error
+		r.Restorable, err = l.Restorable()
+		r.restOK = err == nil
+	}
+	r.Sessions, r.err = l.List()
+	r.restOK = r.restOK && r.err == nil
+	if r.err == nil {
+		var err error
+		r.Layouts, err = l.Layouts()
+		r.layOK = err == nil // an older server keeps none
+	}
+	if r.restOK && r.layOK {
+		st := r.pushedState
+		l.asked(start, &st)
+	}
+	return r
+}
+
 // listSessionsOn reads both machines before the refresh commits either list.
 // With restorable it also reads which sessions that ended each can restore.
-func listSessionsOn(l *remoteLink, restorable bool) sessionListing {
-	type result struct {
-		list     []sessionInfo
-		err      error
-		restored []manifestEntry
-		restOK   bool
-		layouts  layoutsState
-		layOK    bool
-	}
-	done := make(chan result, 1)
+// After an event, what the host sent stands for asking it.
+func listSessionsOn(l *remoteLink, restorable, event bool) sessionListing {
+	done := make(chan remoteListing, 1)
 	if l != nil {
-		go func() {
-			var r result
-			// Which can be restored is read before which run: one restored
-			// in between is then in one of the two, not dropped from its split
-			// as ended.
-			if restorable {
-				var err error
-				r.restored, err = l.Restorable()
-				r.restOK = err == nil
-			}
-			r.list, r.err = l.List()
-			r.restOK = r.restOK && r.err == nil
-			if r.err == nil {
-				var err error
-				r.layouts, err = l.Layouts()
-				r.layOK = err == nil // an older server keeps none
-			}
-			done <- r
-		}()
+		if st := l.lastPushed(); event && st != nil {
+			done <- remoteListing{pushedState: *st, restOK: restorable, layOK: true}
+		} else {
+			go func() { done <- l.listing(restorable) }()
+		}
 	}
 	local, err := localClient.List()
 	listing := sessionListing{local: local, err: err, layouts: map[string]layoutsState{}}
@@ -91,13 +102,13 @@ func listSessionsOn(l *remoteLink, restorable bool) sessionListing {
 		return listing
 	}
 	res := <-done
-	listing.remote, listing.remoteErr, listing.remoteAsked = res.list, res.err, true
+	listing.remote, listing.remoteErr, listing.remoteAsked = res.Sessions, res.err, true
 	if res.layOK {
-		listing.layouts[l.host] = res.layouts
+		listing.layouts[l.host] = res.Layouts
 	}
-	if res.restOK {
+	if restorable && res.restOK {
 		listing.restorableOn[l.host] = true
-		for _, e := range res.restored {
+		for _, e := range res.Restorable {
 			listing.restorable[sessionRef{Host: l.host, Name: e.Name}] = true
 		}
 	}

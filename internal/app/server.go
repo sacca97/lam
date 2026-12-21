@@ -281,7 +281,9 @@ func (s *lamServer) handle(conn *net.UnixConn) {
 		s.handOff(conn)
 	case reqWatch:
 		_ = conn.SetDeadline(time.Time{})
-		s.watch(conn)
+		var r watchRequest
+		_ = json.Unmarshal(payload, &r) // an older client sends nothing
+		s.watch(conn, r)
 	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqFollowHistory, reqSend, reqStatus, reqClearUnread,
 		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable,
 		reqLayouts, reqSetLayouts, reqStatPath, reqListDir, reqReadFile:
@@ -453,7 +455,7 @@ func (s *lamServer) attach(conn *net.UnixConn, payload []byte) {
 	case h == nil || h.currentState() == hostEnding:
 		_ = writeFrame(conn, answerNoSession, nil)
 	case writeFrame(conn, answerOK, nil) == nil:
-		cl = h.register(conn, r.Cols, r.Rows, r.History)
+		cl = h.register(conn, r)
 	}
 	s.leave()
 	if cl != nil {
@@ -583,11 +585,33 @@ func (s *lamServer) notify() {
 	}
 }
 
+// stateEvent is the payload of an event that brings the state, or nil, for
+// the client to ask, while the server hands its sessions over or stops: what
+// it knows is then no longer the whole of it.
+func (s *lamServer) stateEvent() []byte {
+	// The manifest is read first: a session restored in between is then in
+	// one list or the other, not dropped from its split as ended.
+	saved := readManifest()
+	st := pushedState{Sessions: s.list(), Layouts: readLayoutsFile()}
+	st.Restorable = restorableOf(saved, st.Sessions)
+	s.mu.Lock()
+	serving := s.phase == serverServing
+	s.mu.Unlock()
+	if !serving {
+		return nil
+	}
+	data, err := json.Marshal(st)
+	if err != nil {
+		return nil
+	}
+	return appendZipped(nil, data)
+}
+
 // watch keeps conn until the client goes, sending an event after each
-// change. The first event says the watch is set up. While a client watches,
+// change, with the state when it asks for it. The first event says the watch is set up. While a client watches,
 // the server stays: a window connected to this machine from another has its
 // sessions to show, or none, rather than a server that went away.
-func (s *lamServer) watch(conn *net.UnixConn) {
+func (s *lamServer) watch(conn *net.UnixConn, r watchRequest) {
 	s.mu.Lock()
 	s.watching++
 	s.checkIdleLocked()
@@ -616,7 +640,15 @@ func (s *lamServer) watch(conn *net.UnixConn) {
 		_, _ = conn.Read(b[:])
 		close(gone)
 	}()
-	if writeFrame(conn, answerEvent, nil) != nil {
+	event := func() error {
+		var state []byte
+		if r.Push {
+			state = s.stateEvent()
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		return writeFrame(conn, answerEvent, state)
+	}
+	if event() != nil {
 		return
 	}
 	for {
@@ -632,8 +664,7 @@ func (s *lamServer) watch(conn *net.UnixConn) {
 		case <-ch:
 		default:
 		}
-		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		if writeFrame(conn, answerEvent, nil) != nil {
+		if event() != nil {
 			return
 		}
 	}
@@ -683,7 +714,7 @@ func (w *sessionWatch) run() {
 	timer.Stop()
 	defer timer.Stop()
 	for {
-		_ = localClient.watch(w.done, func(pid int) {
+		_ = localClient.watch(w.done, func(pid int, _ *pushedState) {
 			w.pid.Store(int64(pid))
 			w.signal()
 		})

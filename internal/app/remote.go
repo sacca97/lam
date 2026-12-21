@@ -293,9 +293,13 @@ type remoteLink struct {
 
 	mu    sync.Mutex
 	state linkState
-	wake  chan struct{} // ends the wait before the next attempt
-	stop  chan struct{}
-	once  sync.Once
+	// What the host has, as its server last sent it or answered; nil while
+	// it does not send it (an older one, or no link) and is to be asked.
+	pushed   *pushedState
+	pushedAt time.Time
+	wake     chan struct{} // ends the wait before the next attempt
+	stop     chan struct{}
+	once     sync.Once
 }
 
 // forwardedSocket is where a host's server socket is forwarded to: short, as
@@ -394,13 +398,15 @@ var remoteRetryDelays = []time.Duration{0, time.Second, 2 * time.Second, 4 * tim
 func (l *remoteLink) supervise() {
 	for {
 		heard := false
-		lost := l.watch(l.stop, func(int) {
+		lost := l.watch(l.stop, func(_ int, st *pushedState) {
+			l.setPushed(st)
 			if !heard {
 				heard = true
 				l.setState(&linkUp{})
 			}
 			l.changed()
 		})
+		l.setPushed(nil)
 		if l.stopped() {
 			return
 		}
@@ -412,6 +418,29 @@ func (l *remoteLink) supervise() {
 		if !l.reconnect(first, lost) {
 			return
 		}
+	}
+}
+
+func (l *remoteLink) setPushed(st *pushedState) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pushed, l.pushedAt = st, time.Now()
+}
+
+// lastPushed is what the host has, without asking it; nil when it must be
+// asked. It is shared: not to be changed.
+func (l *remoteLink) lastPushed() *pushedState {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.pushed
+}
+
+// asked keeps what the host answered since start in place of an older push.
+func (l *remoteLink) asked(start time.Time, st *pushedState) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.pushed != nil && l.pushedAt.Before(start) {
+		l.pushed, l.pushedAt = st, start
 	}
 }
 

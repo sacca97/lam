@@ -84,6 +84,9 @@ func (g *guiApp) pushLayoutsTo(host string) {
 	g.sync.writing[host]++
 	go func() {
 		err := c.SetLayouts(saved)
+		if l := g.link.Load(); l != nil && l.host == host {
+			l.setPushed(nil) // it may have the old ones: asked until the next push
+		}
 		g.onUI(func() {
 			g.sync.writing[host]--
 			// A list asked for before the machine had them may still show

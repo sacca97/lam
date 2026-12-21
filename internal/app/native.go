@@ -38,6 +38,7 @@ const (
 	framePasteStart    frameType = 5 // client -> server: uint32 total bytes of the encoded paste
 	framePasteChunk    frameType = 6 // client -> server: part of an announced paste
 	frameInputRejected frameType = 7 // server -> client: some input was refused
+	frameZipped        frameType = 8 // server -> client, when asked for (attachRequest.Zip): another frame, compressed (zip.go)
 )
 
 // request is the first frame on a connection to the server socket: one
@@ -100,7 +101,7 @@ const (
 	answerOK        answer = 21 // done; the payload is what was asked for
 	answerState     answer = 25 // handoffState, followed by its descriptors
 	answerAck       answer = 26 // the new server has the sessions: empty, or why not
-	answerEvent     answer = 28 // something clients show changed: list the sessions again
+	answerEvent     answer = 28 // something clients show changed: a pushedState, or empty to list the sessions again
 	answerNoSession answer = 38 // no session of the name in the payload
 	answerFailed    answer = 39 // the payload says why
 	answerBusy      answer = 40 // not now (a handoff is under way): ask again
@@ -122,6 +123,22 @@ type attachRequest struct {
 	Cols    int    `json:"cols"`
 	Rows    int    `json:"rows"`
 	History bool   `json:"history,omitempty"`
+	Zip     bool   `json:"zip,omitempty"` // the client reads frameZipped; an older server ignores it
+}
+
+// watchRequest is reqWatch's payload, empty from a client that lists the
+// sessions itself after each event.
+type watchRequest struct {
+	Push bool `json:"push"`
+}
+
+// pushedState is all a window shows of a machine's sessions. It goes with
+// each event, compressed, to a client that asked: one on another machine
+// would wait several round trips to ask for it.
+type pushedState struct {
+	Sessions   []sessionInfo   `json:"sessions"`
+	Layouts    layoutsState    `json:"layouts"`
+	Restorable []manifestEntry `json:"restorable"`
 }
 
 type renameRequest struct {
@@ -241,6 +258,7 @@ func readRawFrameIntoLimit(r io.Reader, hdr *[5]byte, buf []byte, limit uint32) 
 type frameBuffer struct {
 	header [5]byte
 	data   []byte
+	zipped []byte // a compressed frame, before it is uncompressed into data
 }
 
 // readAnswer reads the server's answer to a request.

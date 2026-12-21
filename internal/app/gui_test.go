@@ -1733,7 +1733,10 @@ func TestGUIListsTheHostsSessions(t *testing.T) {
 	if !slices.ContainsFunc(g.toasts, func(t toast) bool { return strings.Contains(t.text, "Cannot list the sessions on mute") }) {
 		t.Fatalf("toasts = %+v", g.toasts)
 	}
-	if tip := machineTip(&machineRow{host: "mute", kind: machineConnected}, &linkUp{}, g.remoteListErr); !strings.Contains(tip, "Cannot list its sessions") {
+	g.refreshMu.Lock() // a refresh the switch started may still run
+	listErr := g.remoteListErr
+	g.refreshMu.Unlock()
+	if tip := machineTip(&machineRow{host: "mute", kind: machineConnected}, &linkUp{}, listErr); !strings.Contains(tip, "Cannot list its sessions") {
 		t.Fatalf("tip = %q", tip)
 	}
 }

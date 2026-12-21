@@ -347,14 +347,18 @@ func (g *guiApp) refreshAsync() {
 
 // refreshSessions re-reads the session list and reports whether the window
 // needs a redraw because of it.
-func (g *guiApp) refreshSessions() (changed bool) {
+func (g *guiApp) refreshSessions() (changed bool) { return g.refreshFrom(false) }
+
+// refreshFrom is refreshSessions; after an event a host is not asked for what
+// it sent.
+func (g *guiApp) refreshFrom(event bool) (changed bool) {
 	g.refreshMu.Lock()
 	g.refreshSeq++
 	seq := g.refreshSeq
 	gen := g.gen.Load()
 	link := g.link.Load()
 	g.refreshMu.Unlock()
-	return g.commitSessionRefresh(seq, gen, listSessionsOn(link, g.splits.Load()))
+	return g.commitSessionRefresh(seq, gen, listSessionsOn(link, g.splits.Load(), event))
 }
 
 type sessionListing struct {
@@ -553,14 +557,16 @@ func (g *guiApp) pollSessions(done <-chan struct{}) {
 	timer := time.NewTimer(g.pollInterval())
 	defer timer.Stop()
 	for {
+		event := false
 		select {
 		case <-done:
 			return
-		case <-g.watch.events: // the server says something changed
+		case <-g.watch.events: // a server says something changed
+			event = true
 		case <-timer.C:
 		}
-		if g.refreshSessions() {
-			g.win.Invalidate()
+		if g.refreshFrom(event) {
+			g.wake()
 		}
 		timer.Reset(g.pollInterval())
 	}

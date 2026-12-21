@@ -134,7 +134,7 @@ func (e *embedded) writeStream(readerDone <-chan struct{}, dirty *dirtyFlag) {
 				err = e.stream.writeInput(f.payload)
 			case framePasteStart:
 				err = e.stream.writePaste(f.payload)
-			case frameResize, frameOutput, frameSnapshot, framePasteChunk, frameInputRejected:
+			case frameResize, frameOutput, frameSnapshot, framePasteChunk, frameInputRejected, frameZipped:
 				err = e.stream.writeFrame(f.typ, f.payload)
 			}
 			e.pendingBytes.Add(-int64(len(f.payload)))

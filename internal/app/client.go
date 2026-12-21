@@ -155,6 +155,11 @@ func (c *lamClient) List() ([]sessionInfo, error) {
 	if err := json.Unmarshal(resp, &sessions); err != nil {
 		return nil, err
 	}
+	return c.listed(sessions), nil
+}
+
+// listed is a list of sessions from the server, made ready to show.
+func (c *lamClient) listed(sessions []sessionInfo) []sessionInfo {
 	if !c.local() {
 		sessions = cleanRemoteSessions(sessions)
 	}
@@ -162,7 +167,7 @@ func (c *lamClient) List() ([]sessionInfo, error) {
 		sessions[i].Host = c.host
 	}
 	sort.Slice(sessions, func(i, j int) bool { return sessionLess(sessions[i], sessions[j]) })
-	return sessions, nil
+	return sessions
 }
 
 // cleanRemoteSessions drops sessions whose name carries control characters and
@@ -272,7 +277,12 @@ func (c *lamClient) ClearUnread(name string) error {
 // With history the first frame holds the scrollback too, so a pane shows
 // the session's history however long it was away.
 func (c *lamClient) Attach(name string, cols, rows int, history bool) (net.Conn, error) {
-	try := func() (net.Conn, error) { return c.attachOnce(name, cols, rows, history) }
+	return c.attach(attachRequest{Name: name, Cols: cols, Rows: rows, History: history})
+}
+
+func (c *lamClient) attach(r attachRequest) (net.Conn, error) {
+	r.Cols, r.Rows = max(1, r.Cols), max(1, r.Rows)
+	try := func() (net.Conn, error) { return c.attachOnce(r) }
 	conn, err := whileBusy(try)
 	if c.local() && errors.Is(err, io.EOF) {
 		if stale := upgradeServerIfOlder(); stale != nil {
@@ -283,15 +293,15 @@ func (c *lamClient) Attach(name string, cols, rows int, history bool) (net.Conn,
 	return conn, err
 }
 
-func (c *lamClient) attachOnce(name string, cols, rows int, history bool) (net.Conn, error) {
+func (c *lamClient) attachOnce(r attachRequest) (net.Conn, error) {
 	conn, err := c.dial(5 * time.Second)
 	if err != nil {
 		if c.local() {
-			return nil, noSession(name)
+			return nil, noSession(r.Name)
 		}
 		return nil, err
 	}
-	req, _ := json.Marshal(attachRequest{Name: name, Cols: max(1, cols), Rows: max(1, rows), History: history})
+	req, _ := json.Marshal(r)
 	const attachDeadline = 10 * time.Second
 	if err := conn.SetDeadline(time.Now().Add(attachDeadline)); err != nil {
 		timer := time.AfterFunc(attachDeadline, func() { _ = conn.Close() })
@@ -303,7 +313,7 @@ func (c *lamClient) attachOnce(name string, cols, rows int, history bool) (net.C
 	if err != nil {
 		conn.Close()
 		if errors.Is(err, errNoSession) {
-			err = noSession(name)
+			err = noSession(r.Name)
 		}
 		return nil, err
 	}
@@ -332,7 +342,7 @@ type attachment struct {
 
 // attachStream attaches to a session with its history, to stay attached.
 func (c *lamClient) attachStream(name string, cols, rows int) (*attachment, error) {
-	conn, err := c.Attach(name, cols, rows, true)
+	conn, err := c.attach(attachRequest{Name: name, Cols: cols, Rows: rows, History: true, Zip: !c.local()})
 	if err != nil {
 		return nil, err
 	}
@@ -360,6 +370,18 @@ func (a *attachment) readFrameInto(buf *frameBuffer) (frameType, []byte, error) 
 			typ, payload, err = readRawFrame(a.r)
 		} else {
 			typ, payload, err = readRawFrameInto(a.r, &buf.header, buf.data)
+		}
+		if err == nil && frameType(typ) == frameZipped {
+			var into []byte
+			if buf != nil {
+				if cap(payload) <= maxReusableFramePayload {
+					buf.data, buf.zipped = buf.zipped, payload
+				}
+				into = buf.data
+			}
+			var inner frameType
+			inner, payload, err = unzipFrame(payload, into)
+			typ = byte(inner)
 		}
 		if err == nil {
 			if buf != nil && cap(payload) <= maxReusableFramePayload {
@@ -395,7 +417,7 @@ func (a *attachment) reattach() error {
 	if closed {
 		return net.ErrClosed
 	}
-	conn, err := a.c.Attach(a.name, cols, rows, false)
+	conn, err := a.c.attach(attachRequest{Name: a.name, Cols: cols, Rows: rows, Zip: !a.c.local()})
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err == nil && a.closed {
@@ -522,9 +544,10 @@ func (a *attachment) close() {
 
 // watch has the server say when its sessions change: event gets the
 // server's process ID after each change, the first time as soon as the
-// watch is set up. It returns why the watch ended, or nil once until is
-// closed.
-func (c *lamClient) watch(until <-chan struct{}, event func(pid int)) error {
+// watch is set up. Another machine's server sends its state along; state is
+// nil when it did not, and is to be asked for. It returns why the watch
+// ended, or nil once until is closed.
+func (c *lamClient) watch(until <-chan struct{}, event func(pid int, state *pushedState)) error {
 	hello, err := c.hello(time.Second)
 	if err != nil {
 		return err
@@ -534,7 +557,11 @@ func (c *lamClient) watch(until <-chan struct{}, event func(pid int)) error {
 		return err
 	}
 	defer conn.Close()
-	if err := writeFrame(conn, reqWatch, nil); err != nil {
+	var req []byte
+	if !c.local() {
+		req, _ = json.Marshal(watchRequest{Push: true})
+	}
+	if err := writeFrame(conn, reqWatch, req); err != nil {
 		return err
 	}
 	stop := make(chan struct{})
@@ -547,7 +574,7 @@ func (c *lamClient) watch(until <-chan struct{}, event func(pid int)) error {
 		}
 	}()
 	for {
-		typ, _, err := readRawFrame(conn)
+		typ, payload, err := readRawFrame(conn)
 		select {
 		case <-until:
 			return nil
@@ -559,8 +586,26 @@ func (c *lamClient) watch(until <-chan struct{}, event func(pid int)) error {
 		if answer(typ) != answerEvent {
 			return fmt.Errorf("unexpected frame %d from the lam server", typ)
 		}
-		event(hello.PID)
+		event(hello.PID, c.readPushed(payload))
 	}
+}
+
+// readPushed reads the state that came with an event; nil when none did, or not
+// one this lam can read.
+func (c *lamClient) readPushed(payload []byte) *pushedState {
+	if len(payload) == 0 {
+		return nil
+	}
+	data, err := unzip(payload, nil, maxFramePayload)
+	if err != nil {
+		return nil
+	}
+	var st pushedState
+	if json.Unmarshal(data, &st) != nil {
+		return nil
+	}
+	st.Sessions = c.listed(st.Sessions)
+	return &st
 }
 
 // Home is the home folder of the server's machine.

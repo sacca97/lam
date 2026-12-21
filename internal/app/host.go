@@ -99,6 +99,7 @@ type hostClient struct {
 	bye           chan struct{} // closed to end the stream for a handoff
 	byeOnce       sync.Once
 	inputRejected chan struct{}
+	zip           bool // it reads frameZipped; set before the writer starts
 
 	// Guarded by the session's mu.
 	rateStart time.Time // start of the current flood-measuring interval
@@ -171,7 +172,13 @@ func (c *hostClient) writeLoop() {
 			}
 		case f := <-c.out:
 			c.pending.Add(-frameSize(f))
-			err := writeFrame(c.conn, f.typ, f.payload)
+			typ, payload := f.typ, f.payload
+			if c.zip {
+				if z, ok := zippedFrame(typ, payload); ok {
+					typ, payload = frameZipped, z
+				}
+			}
+			err := writeFrame(c.conn, typ, payload)
 			f.buf.release()
 			if err != nil {
 				return
@@ -770,20 +777,21 @@ func (h *hostSession) rename(newName string) error {
 
 // register adds a client and queues the screen for it, the scrollback too
 // with history. It returns nil when the session is ending.
-func (h *hostSession) register(conn net.Conn, cols, rows int, history bool) *hostClient {
+func (h *hostSession) register(conn net.Conn, r attachRequest) *hostClient {
 	_ = conn.SetDeadline(time.Time{})
 	cl := newHostClient(conn)
+	cl.zip = r.Zip
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.termClosed || h.clients == nil {
 		cl.close()
 		return nil
 	}
-	if cols > 0 && rows > 0 {
-		h.resizeLocked(cols, rows)
+	if r.Cols > 0 && r.Rows > 0 {
+		h.resizeLocked(r.Cols, r.Rows)
 	}
 	// A client whose emulator starts empty gets the scrollback too.
-	first := hostSnapshotReset + h.formatLocked(true, !history)
+	first := hostSnapshotReset + h.formatLocked(true, !r.History)
 	cl.send(hostFrame{typ: frameSnapshot, payload: []byte(first)})
 	h.clients[cl] = struct{}{}
 	return cl
@@ -824,7 +832,7 @@ func (h *hostSession) serve(cl *hostClient) {
 				h.resizeLocked(cols, rows)
 				h.mu.Unlock()
 			}
-		case frameOutput, frameSnapshot, frameInputRejected: // only the server sends these
+		case frameOutput, frameSnapshot, frameInputRejected, frameZipped: // only the server sends these
 		}
 	}
 	paste.cancel()

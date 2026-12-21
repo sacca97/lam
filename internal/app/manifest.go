@@ -271,12 +271,17 @@ func restorableSessions() []manifestEntry {
 	if err != nil {
 		return nil
 	}
+	return restorableOf(readManifest(), live)
+}
+
+// restorableOf is which of the saved sessions are not live.
+func restorableOf(saved []manifestEntry, live []sessionInfo) []manifestEntry {
 	running := make(map[string]struct{}, len(live))
 	for _, s := range live {
 		running[s.Name] = struct{}{}
 	}
 	var out []manifestEntry
-	for _, e := range readManifest() {
+	for _, e := range saved {
 		if _, ok := running[e.Name]; !ok && !managedTerminalName(e.Name) {
 			out = append(out, e)
 		}
