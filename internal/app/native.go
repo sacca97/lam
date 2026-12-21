@@ -39,6 +39,7 @@ const (
 	framePasteChunk    frameType = 6 // client -> server: part of an announced paste
 	frameInputRejected frameType = 7 // server -> client: some input was refused
 	frameZipped        frameType = 8 // server -> client, when asked for (attachRequest.Zip): another frame, compressed (zip.go)
+	frameAck           frameType = 9 // client -> server, when announced (attachRequest.Acks): uint64 bytes of the stream received (flow.go)
 )
 
 // request is the first frame on a connection to the server socket: one
@@ -123,7 +124,9 @@ type attachRequest struct {
 	Cols    int    `json:"cols"`
 	Rows    int    `json:"rows"`
 	History bool   `json:"history,omitempty"`
-	Zip     bool   `json:"zip,omitempty"` // the client reads frameZipped; an older server ignores it
+	// What the client can do beyond that; an older server ignores it.
+	Zip  bool `json:"zip,omitempty"`  // it reads frameZipped
+	Acks bool `json:"acks,omitempty"` // it sends frameAck
 }
 
 // watchRequest is reqWatch's payload, empty from a client that lists the

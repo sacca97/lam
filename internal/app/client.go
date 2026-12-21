@@ -338,15 +338,24 @@ type attachment struct {
 	conn       net.Conn   // nil while attaching again
 	cols, rows int        // the size last asked for
 	closed     bool
+	received   int64 // bytes of conn's stream read
+	acked      int64 // and told to the server
+
+	ackDue chan struct{} // nil on this machine, where nothing queues
 }
 
 // attachStream attaches to a session with its history, to stay attached.
 func (c *lamClient) attachStream(name string, cols, rows int) (*attachment, error) {
-	conn, err := c.attach(attachRequest{Name: name, Cols: cols, Rows: rows, History: true, Zip: !c.local()})
+	conn, err := c.attach(attachRequest{Name: name, Cols: cols, Rows: rows, History: true, Zip: !c.local(), Acks: !c.local()})
 	if err != nil {
 		return nil, err
 	}
-	return newAttachment(c, name, conn, cols, rows), nil
+	a := newAttachment(c, name, conn, cols, rows)
+	if !c.local() {
+		a.ackDue = make(chan struct{}, 1)
+		go a.sendAcks()
+	}
+	return a, nil
 }
 
 func newAttachment(c *lamClient, name string, conn net.Conn, cols, rows int) *attachment {
@@ -370,6 +379,9 @@ func (a *attachment) readFrameInto(buf *frameBuffer) (frameType, []byte, error) 
 			typ, payload, err = readRawFrame(a.r)
 		} else {
 			typ, payload, err = readRawFrameInto(a.r, &buf.header, buf.data)
+		}
+		if err == nil {
+			a.noteReceived(5 + len(payload))
 		}
 		if err == nil && frameType(typ) == frameZipped {
 			var into []byte
@@ -401,6 +413,46 @@ func (a *attachment) readFrameInto(buf *frameBuffer) (frameType, []byte, error) 
 	}
 }
 
+// noteReceived counts a frame read, and has it acknowledged when enough is
+// due. The reader never waits for that: a paste may be holding the writer.
+func (a *attachment) noteReceived(n int) {
+	if a.ackDue == nil {
+		return
+	}
+	a.mu.Lock()
+	a.received += int64(n)
+	due := a.received-a.acked >= ackEvery
+	a.mu.Unlock()
+	if due {
+		select {
+		case a.ackDue <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// sendAcks tells the server how much of the stream has arrived, until the
+// attachment is closed.
+func (a *attachment) sendAcks() {
+	for range a.ackDue {
+		a.wmu.Lock()
+		conn := a.waitForConn()
+		if conn == nil {
+			a.wmu.Unlock()
+			return
+		}
+		a.mu.Lock()
+		n := a.received
+		stale := a.conn != conn || n == a.acked
+		a.acked = n
+		a.mu.Unlock()
+		if !stale {
+			_ = writeFrame(conn, frameAck, ackPayload(n)) // a lost connection is the reader's to notice
+		}
+		a.wmu.Unlock()
+	}
+}
+
 // reattach closes the connection the server hung up on after the active
 // write finishes, and attaches again. Writes wait meanwhile.
 func (a *attachment) reattach() error {
@@ -417,7 +469,7 @@ func (a *attachment) reattach() error {
 	if closed {
 		return net.ErrClosed
 	}
-	conn, err := a.c.attach(attachRequest{Name: a.name, Cols: cols, Rows: rows, Zip: !a.c.local()})
+	conn, err := a.c.attach(attachRequest{Name: a.name, Cols: cols, Rows: rows, Zip: !a.c.local(), Acks: a.ackDue != nil})
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err == nil && a.closed {
@@ -428,6 +480,7 @@ func (a *attachment) reattach() error {
 		a.closed = true
 	} else {
 		a.conn = conn
+		a.received, a.acked = 0, 0
 		a.r.Reset(conn)
 	}
 	a.ready.Broadcast()
@@ -540,6 +593,12 @@ func (a *attachment) close() {
 		a.conn.Close()
 	}
 	a.ready.Broadcast()
+	if a.ackDue != nil {
+		select {
+		case a.ackDue <- struct{}{}: // sendAcks ends
+		default:
+		}
+	}
 }
 
 // watch has the server say when its sessions change: event gets the

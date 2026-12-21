@@ -61,11 +61,19 @@ func TestAttachmentReadsZippedFrames(t *testing.T) {
 	}()
 	a := newAttachment(nil, "x", client, 80, 24)
 	var buf frameBuffer
-	for i, f := range want {
-		typ, got, err := a.readFrameInto(&buf)
-		if err != nil || typ != f.typ || !bytes.Equal(got, f.payload) {
-			t.Fatalf("frame %d: type %d, %d bytes of %d, %v", i, typ, len(got), len(f.payload), err)
+	var all, got []byte
+	for _, f := range want {
+		all = append(all, f.payload...)
+	}
+	for len(got) < len(all) { // small ones may come joined
+		typ, p, err := a.readFrameInto(&buf)
+		if err != nil || typ != frameOutput {
+			t.Fatalf("frame of type %d after %d bytes: %v", typ, len(got), err)
 		}
+		got = append(got, p...)
+	}
+	if !bytes.Equal(got, all) {
+		t.Fatal("the output came back different")
 	}
 }
 

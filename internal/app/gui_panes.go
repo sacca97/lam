@@ -650,6 +650,7 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name sessionRef, r image.Rectang
 	}
 	gp.seen, gp.rect = true, full
 	gp.view.noSmooth = g.settings.NoSmoothScroll
+	gp.view.noPredict = g.settings.NoPredictTyping
 	gp.view.scrollSpeed = g.settings.GUIScrollSpeed
 	gp.view.setFont(tf)
 	cols, rows = gp.view.gridSize(inner.Size())

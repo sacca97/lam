@@ -37,7 +37,8 @@ const (
 	// 2000 at 200; the library's own default (about 1 MB) would keep only ~220
 	// rows of a 200-column terminal.
 	hostScrollbackBytes = 4 << 20
-	hostOutQueue        = 512 // frames queued per client before it is dropped
+	hostOutQueue        = 4096     // frames queued per client before it has fallen behind
+	hostMergeBytes      = 32 << 10 // output waiting for a slow client goes in frames up to this
 	// A client that has this many bytes waiting has fallen behind (a slow link,
 	// a flood of output), and so has one that is offered more than
 	// hostFloodBytes within hostFloodInterval (over 10 MB/s: a program printing
@@ -99,12 +100,21 @@ type hostClient struct {
 	bye           chan struct{} // closed to end the stream for a handoff
 	byeOnce       sync.Once
 	inputRejected chan struct{}
-	zip           bool // it reads frameZipped; set before the writer starts
+	zip           bool  // it reads frameZipped; set before the writer starts
+	flow          *flow // nil for a client that does not acknowledge; set before the writer starts
 
 	// Guarded by the session's mu.
 	rateStart time.Time // start of the current flood-measuring interval
 	rateBytes int       // output offered to the client in it
 	stale     bool      // output was withheld: the client is owed a snapshot
+}
+
+// lagBytes is how much may wait for the client before it has fallen behind.
+func (c *hostClient) lagBytes() int64 {
+	if c.flow != nil {
+		return ackedLagBytes
+	}
+	return hostLagBytes
 }
 
 func frameSize(f hostFrame) int64 { return int64(5 + len(f.payload)) }
@@ -162,25 +172,36 @@ func (c *hostClient) writeLoop() {
 		}
 	}()
 	var rejected <-chan struct{}
+	var next *hostFrame // taken while merging, to go by itself
+	var merged []byte
 	for {
+		out := c.out
+		if c.flow.full() {
+			out = nil
+		}
+		if next != nil && out != nil {
+			f := *next
+			next = nil
+			if c.write(f) != nil {
+				return
+			}
+			continue
+		}
 		select {
 		case <-c.bye:
 			return
+		case <-c.flow.woken():
 		case <-rejected:
+			c.flow.wrote(5, time.Now())
 			if writeFrame(c.conn, frameInputRejected, nil) != nil {
 				return
 			}
-		case f := <-c.out:
+		case f := <-out:
 			c.pending.Add(-frameSize(f))
-			typ, payload := f.typ, f.payload
-			if c.zip {
-				if z, ok := zippedFrame(typ, payload); ok {
-					typ, payload = frameZipped, z
-				}
+			if c.zip && f.typ == frameOutput {
+				f, next, merged = c.merge(f, merged)
 			}
-			err := writeFrame(c.conn, typ, payload)
-			f.buf.release()
-			if err != nil {
+			if c.write(f) != nil {
 				return
 			}
 			rejected = c.inputRejected // the initial screen goes first
@@ -188,6 +209,46 @@ func (c *hostClient) writeLoop() {
 			return
 		}
 	}
+}
+
+func (c *hostClient) write(f hostFrame) error {
+	defer f.buf.release()
+	typ, payload := f.typ, f.payload
+	if c.zip {
+		if z, ok := zippedFrame(typ, payload); ok {
+			typ, payload = frameZipped, z
+		}
+	}
+	c.flow.wrote(5+len(payload), time.Now())
+	return writeFrame(c.conn, typ, payload)
+}
+
+// merge joins f, output, with the output waiting behind it: many small
+// frames compress badly. It returns the frame to write, the one of another
+// kind it came upon, if any, and the buffer to pass again.
+func (c *hostClient) merge(f hostFrame, buf []byte) (hostFrame, *hostFrame, []byte) {
+	joined := false
+	for len(f.payload) < hostMergeBytes {
+		select {
+		case more := <-c.out:
+			c.pending.Add(-frameSize(more))
+			if more.typ != frameOutput {
+				return f, &more, buf
+			}
+			if !joined {
+				joined = true
+				buf = append(buf[:0], f.payload...)
+				f.buf.release()
+				f.buf = nil
+			}
+			buf = append(buf, more.payload...)
+			more.buf.release()
+			f.payload = buf
+		default:
+			return f, nil, buf
+		}
+	}
+	return f, nil, buf
 }
 
 func newHostClient(conn net.Conn) *hostClient {
@@ -595,7 +656,7 @@ func (h *hostSession) broadcastLocked(data []byte) {
 			cl.rateStart, cl.rateBytes = now, 0
 		}
 		cl.rateBytes += len(data)
-		if !cl.stale && cl.pending.Load() <= hostLagBytes && cl.rateBytes <= hostFloodBytes {
+		if !cl.stale && cl.pending.Load() <= cl.lagBytes() && cl.rateBytes <= hostFloodBytes {
 			if output == nil {
 				ob := newOutputBuf(data)
 				defer ob.release() // the sender's hold
@@ -781,6 +842,9 @@ func (h *hostSession) register(conn net.Conn, r attachRequest) *hostClient {
 	_ = conn.SetDeadline(time.Time{})
 	cl := newHostClient(conn)
 	cl.zip = r.Zip
+	if r.Acks {
+		cl.flow = newFlow()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.termClosed || h.clients == nil {
@@ -832,6 +896,8 @@ func (h *hostSession) serve(cl *hostClient) {
 				h.resizeLocked(cols, rows)
 				h.mu.Unlock()
 			}
+		case frameAck:
+			cl.flow.ack(parseAck(payload))
 		case frameOutput, frameSnapshot, frameInputRejected, frameZipped: // only the server sends these
 		}
 	}
