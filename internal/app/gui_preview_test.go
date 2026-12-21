@@ -110,3 +110,48 @@ func TestMarkdownCopiesCodeAsItIs(t *testing.T) {
 		t.Errorf("copied %q", got)
 	}
 }
+
+// Keys may come between a reload, or a change of view, and the next frame.
+func TestPreviewFindAcrossAReload(t *testing.T) {
+	g := &guiApp{}
+	g.docFonts.shaper = newDocShaper(false)
+	lay := func(p *previewPane) {
+		p.md = layoutMarkdown([]byte(p.doc.data), 700, 15, func(s string, size float32, b, i, m bool) float32 { return g.docShape(s, size, b, i, m).w })
+		p.search()
+	}
+	d, _ := newPreviewDoc(fileInfo{Path: "/a.md"}, []byte("a path\n\nand a path"))
+	p := &previewPane{doc: d, finding: true, rowH: 10, viewH: 100}
+	p.find.set("path")
+	lay(p)
+	if len(p.hits) != 2 {
+		t.Fatalf("hits %+v", p.hits)
+	}
+	empty, _ := newPreviewDoc(fileInfo{Path: "/a.md"}, nil)
+	p.show(empty)
+	p.step(1)
+	p.show(d)
+	p.step(1)
+	p.raw = true
+	p.search()
+	p.toggleRaw()
+	p.step(1)
+	if lay(p); len(p.hits) != 2 {
+		t.Errorf("hits after it %+v", p.hits)
+	}
+}
+
+func TestPreviewReadsABadVersionOnce(t *testing.T) {
+	v := func(n int64) fileInfo { return fileInfo{Path: "/a.png", Size: n} }
+	p := &previewPane{doc: &previewDoc{info: v(1)}}
+	if p.outdated(v(1)) || !p.outdated(v(2)) {
+		t.Error("a change is not told from none")
+	}
+	bad, err := newPreviewDoc(v(8), []byte("\x89PNG\r\n\x1a\n"))
+	if err == nil || bad == nil {
+		t.Fatalf("a broken picture gives %v, %v", bad, err)
+	}
+	p.bad = bad.info
+	if p.outdated(v(8)) || !p.outdated(v(9)) {
+		t.Error("the broken version is read again, or a newer one is not")
+	}
+}

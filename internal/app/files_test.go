@@ -170,3 +170,24 @@ func TestFindBelow(t *testing.T) {
 		}
 	}
 }
+
+func TestRenameNewOverwritesNothing(t *testing.T) {
+	dir := t.TempDir()
+	from, taken, free := filepath.Join(dir, "tmp"), filepath.Join(dir, "taken"), filepath.Join(dir, "free")
+	putFile(t, from, "new")
+	putFile(t, taken, "old")
+	if err := renameNew(from, taken); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("a taken name gives %v", err)
+	}
+	if err := renameNew(from, free); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{taken: "old", free: "new"} {
+		if got, _ := os.ReadFile(name); string(got) != want {
+			t.Errorf("%s holds %q", name, got)
+		}
+	}
+	if err := renameNew(filepath.Join(dir, "gone"), filepath.Join(dir, "x")); err == nil || fileExists(filepath.Join(dir, "x")) {
+		t.Errorf("a failed rename gives %v, or leaves an empty file", err)
+	}
+}

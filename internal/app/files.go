@@ -395,6 +395,9 @@ func (c *lamClient) downloadFile(path, dir string) (string, error) {
 		dst := filepath.Join(dir, name)
 		// A link fails when the name is taken: nothing is ever overwritten.
 		err = os.Link(tmp.Name(), dst)
+		if err != nil && !errors.Is(err, fs.ErrExist) {
+			err = renameNew(tmp.Name(), dst) // no links there, as on exFAT
+		}
 		if err == nil {
 			return dst, nil
 		}
@@ -403,6 +406,21 @@ func (c *lamClient) downloadFile(path, dir string) (string, error) {
 		}
 	}
 	return "", err
+}
+
+// renameNew renames a file to a name not taken yet: it takes the name with an
+// empty file first, and replaces only that.
+func renameNew(from, to string) error {
+	f, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_ = f.Close()
+	if err := os.Rename(from, to); err != nil {
+		_ = os.Remove(to)
+		return err
+	}
+	return nil
 }
 
 // downloadsDir is the folder downloads go to.

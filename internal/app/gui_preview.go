@@ -58,6 +58,7 @@ type previewPane struct {
 
 	scrim, card, body bool // tags
 
+	bad     fileInfo // the newer version that could not be shown
 	rows    []textRow
 	rowCols int
 	md      *mdLayout
@@ -146,6 +147,9 @@ func (p *previewPane) load(g *guiApp) {
 			}
 			p.busy, p.looked = false, time.Now()
 			if err != nil && p.doc != nil {
+				if doc != nil {
+					p.bad = doc.info // it was read, and cannot be shown
+				}
 				g.say("%v", err) // what was read stays
 				return
 			}
@@ -153,10 +157,24 @@ func (p *previewPane) load(g *guiApp) {
 			if err != nil {
 				p.err = err.Error()
 			}
-			p.doc, p.rows, p.md, p.hasSel, p.dragging = doc, nil, nil, false, false
-			p.refind = true
+			p.show(doc)
 		})
 	}()
+}
+
+// show puts a file just read in place of what was shown. The matches go with
+// the text they were in, until it is laid out and searched.
+func (p *previewPane) show(doc *previewDoc) {
+	p.doc, p.rows, p.md, p.hits = doc, nil, nil, nil
+	p.hasSel, p.dragging, p.refind = false, false, true
+	p.bad = fileInfo{}
+}
+
+// outdated is whether the file is no longer the one shown, nor one already
+// found impossible to show.
+func (p *previewPane) outdated(now fileInfo) bool {
+	same := func(a fileInfo) bool { return a.Modified == now.Modified && a.Size == now.Size }
+	return !same(p.doc.info) && !same(p.bad)
 }
 
 // follow reads the file again once it has changed.
@@ -170,10 +188,10 @@ func (p *previewPane) follow(g *guiApp, gtx layout.Context) {
 		return
 	}
 	p.busy = true
-	n, host, file, was := p.loads, p.host, p.path, p.doc.info
+	n, host, file := p.loads, p.host, p.path
 	go func() {
 		c, err := g.clientFor(host)
-		info := was
+		var info fileInfo
 		if err == nil {
 			info, err = c.StatPath(file)
 		}
@@ -182,7 +200,7 @@ func (p *previewPane) follow(g *guiApp, gtx layout.Context) {
 				return
 			}
 			p.busy, p.looked = false, time.Now()
-			if err == nil && (info.Modified != was.Modified || info.Size != was.Size) && !p.dragging {
+			if err == nil && p.outdated(info) && !p.dragging {
 				p.load(g)
 			}
 		})
@@ -200,7 +218,7 @@ func (p *previewPane) asText() bool {
 
 func (p *previewPane) toggleRaw() {
 	p.raw = !p.raw
-	p.scrollY, p.hasSel, p.dragging, p.refind = 0, false, false, true
+	p.scrollY, p.hits, p.hasSel, p.dragging, p.refind = 0, nil, false, false, true
 }
 
 // Keys.
