@@ -3,6 +3,7 @@
 package app
 
 import (
+	"cmp"
 	"fmt"
 	"image"
 	"image/color"
@@ -62,7 +63,9 @@ const (
 type guiApp struct {
 	watch       *sessionWatch // this machine's server, telling when its sessions change
 	copyMu      sync.Mutex
-	copyText    *string // the last text a program copied with OSC 52, for the next frame
+	copyFailed  *string         // the last text wl-copy could not copy, for the toolkit
+	wlCopy      clipboardWriter // copies with wl-copy, when wlPaste
+	copyText    *string         // the last text a program copied with OSC 52, for the next frame
 	copyHooked  bool
 	th          guiTheme
 	win         *app.Window // set before the application starts its workers
@@ -137,28 +140,29 @@ type guiApp struct {
 
 	overlay overlay // the menu or dialog open, nil when none
 
-	clicks     map[clickID]cachedClick
-	clickFrame uint64
-	keyFilters []event.Filter
-	list       layout.List
-	uiMu       sync.Mutex
-	uiTasks    []func() // work that finished off the UI goroutine and must change UI state
-	revealSel  bool     // the sidebar scrolls the selected row into view on the next layout
-	keyTag     bool
-	lastMods   key.Modifiers
-	skipEdits  bool // drop typed text until the next key press
-	hideSide   bool
-	sideShown  bool       // whether the sidebar is drawn in the current frame
-	sideHost   string     // the machine whose sessions the sidebar lists; "" is this one
-	holdName   sessionRef // a session read by selecting it stays under Unread until another is selected
-	rowHold    sessionRef // holdName as this frame's rows show it (UI goroutine only)
-	sideTag    bool       // sidebar edge drag
-	dragging   int        // 0 none, 1 sidebar edge
-	lastEdge   time.Time
-	pressTag   bool
-	rowDrag    rowDragState // a session row dragged onto another (gui_rowdrag.go)
-	rowRects   []rowRect    // where the session rows were drawn last frame
-	lastPress  image.Point  // window position of the last pointer press
+	clicks      map[clickID]cachedClick
+	clickFrame  uint64
+	keyFilters  []event.Filter
+	list        layout.List
+	uiMu        sync.Mutex
+	uiTasks     []func() // work that finished off the UI goroutine and must change UI state
+	revealSel   bool     // the sidebar scrolls the selected row into view on the next layout
+	keyTag      bool
+	lastMods    key.Modifiers
+	skipEdits   bool // drop typed text until the next key press
+	hideSide    bool
+	sideShown   bool                     // whether the sidebar is drawn in the current frame
+	sideHost    string                   // the machine whose sessions the sidebar lists; "" is this one
+	holdName    sessionRef               // a session read by selecting it stays under Unread until another is selected
+	waitingSeen map[sessionRef]time.Time // the waiting sessions nextWaiting went to, and since when each waited
+	rowHold     sessionRef               // holdName as this frame's rows show it (UI goroutine only)
+	sideTag     bool                     // sidebar edge drag
+	dragging    int                      // 0 none, 1 sidebar edge
+	lastEdge    time.Time
+	pressTag    bool
+	rowDrag     rowDragState // a session row dragged onto another (gui_rowdrag.go)
+	rowRects    []rowRect    // where the session rows were drawn last frame
+	lastPress   image.Point  // window position of the last pointer press
 
 	// The tooltip waiting to show: its text, since when, and the frame it was
 	// last asked for; tipDelay is how long the pointer rests before it shows.
@@ -267,6 +271,7 @@ func newGUIApp() *guiApp {
 	g := newGUIState()
 	g.sync.on = true // the machines keep the splits
 	g.wlPaste = waylandClipboard()
+	g.wlCopy.copy = g.writeWayland
 	g.win = new(app.Window)
 	if dir, err := startDirectory(); err == nil {
 		g.launchDir = dir
@@ -721,6 +726,37 @@ func (g *guiApp) stepSession(step int) {
 		return
 	}
 	g.selectSession(list[(i+step+len(list))%len(list)].ref())
+}
+
+// nextWaiting shows the session that has waited longest for someone: the
+// agents blocked on an answer first, then those done. One it went to already
+// comes again only after the others, unless it began waiting anew.
+func (g *guiApp) nextWaiting() {
+	var waiting []sessionInfo
+	for _, s := range g.allSessions() {
+		if p := s.Phase(); (p == stateBlocked || p == stateUnread) && s.ref() != g.selected {
+			waiting = append(waiting, s)
+		}
+	}
+	if len(waiting) == 0 {
+		g.say("No other session is waiting for you")
+		return
+	}
+	slices.SortStableFunc(waiting, func(a, b sessionInfo) int {
+		return cmp.Or(cmp.Compare(a.Phase(), b.Phase()), a.WaitingSince.Compare(b.WaitingSince))
+	})
+	i := slices.IndexFunc(waiting, func(s sessionInfo) bool {
+		at, seen := g.waitingSeen[s.ref()]
+		return !seen || !at.Equal(s.WaitingSince)
+	})
+	if i < 0 || g.waitingSeen == nil { // all seen: around again
+		g.waitingSeen, i = map[sessionRef]time.Time{}, 0
+	}
+	next := waiting[i]
+	g.waitingSeen[next.ref()] = next.WaitingSince
+	g.filter = "" // it may hide the session
+	g.selectSession(next.ref())
+	g.keyboardToPane()
 }
 
 // toggleHost folds or unfolds a machine in the sidebar and remembers it.
@@ -1312,10 +1348,6 @@ func (g *guiApp) keyPress(gtx layout.Context, ev key.Event) {
 		if !g.systemPaste(g.pasteText) {
 			gtx.Execute(clipboard.ReadCmd{Tag: &g.keyTag})
 		}
-	case !guiMac && ev.Name == "C" && ev.Modifiers&chordMods == key.ModCtrl && g.copyIfSelected(gtx):
-		// Ctrl+C copies what is selected, as in Windows Terminal; with
-		// nothing selected it goes to the program. Some setups send Ctrl+C
-		// for Cmd+C to an application they do not take for a terminal.
 	case inDialog:
 		g.dialogKey(gtx, ev)
 	case g.overlay != nil && ev.Name == key.NameEscape:
@@ -1801,7 +1833,15 @@ func (g *guiApp) flushProgramCopies(gtx layout.Context) {
 	g.copyMu.Lock()
 	text := g.copyText
 	g.copyText = nil
+	failed := g.copyFailed
+	g.copyFailed = nil
 	g.copyMu.Unlock()
+	if text != nil && g.systemCopy(*text) {
+		text = nil
+	}
+	if text == nil {
+		text = failed
+	}
 	if text != nil {
 		gtx.Execute(clipboard.WriteCmd{Type: mimeText, Data: io.NopCloser(strings.NewReader(*text))})
 		gtx.Execute(op.InvalidateCmd{}) // see copySelection

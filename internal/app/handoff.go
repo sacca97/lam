@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -47,6 +48,12 @@ type handoffSession struct {
 	LastOutputAt int64        `json:"lastOutputAt,omitempty"`
 	LastInputAt  int64        `json:"lastInputAt,omitempty"`
 	AgentSeq     uint64       `json:"agentSeq,omitempty"`
+	WaitingSince int64        `json:"waitingSince,omitempty"`
+
+	Statuses    []statusRecord `json:"statuses,omitempty"`
+	ResumeToken string         `json:"resumeToken,omitempty"`
+	ResumedPID  int            `json:"resumedPid,omitempty"`
+	ResumedAt   int64          `json:"resumedAt,omitempty"`
 }
 
 // handoffWait bounds each wait of a handoff on a session: for its clients to
@@ -232,7 +239,13 @@ func (h *hostSession) handOver(fds *[]int) (handoffSession, error) {
 		LastBell:     h.lastBell.Load(),
 		LastOutputAt: h.lastOutputAt.Load(),
 		LastInputAt:  h.lastInputAt.Load(),
+		WaitingSince: h.waitingSince.Load(),
+		ResumeToken:  h.resumeToken,
 	}
+	h.statusMu.Lock()
+	hs.Statuses = slices.Clone(h.statuses)
+	hs.ResumedPID, hs.ResumedAt = h.resumed.pid, h.resumed.time
+	h.statusMu.Unlock()
 	*fds = append(*fds, pfd)
 	h.mu.Lock()
 	hs.Cols, hs.Rows = h.cols, h.rows
@@ -453,6 +466,9 @@ func adopt(hs handoffSession, fds []int) (*hostSession, error) {
 	h.lastBell.Store(hs.LastBell)
 	h.lastOutputAt.Store(hs.LastOutputAt)
 	h.lastInputAt.Store(hs.LastInputAt)
+	h.waitingSince.Store(hs.WaitingSince)
+	h.statuses, h.resumeToken = hs.Statuses, hs.ResumeToken
+	h.resumed = resumeReport{pid: hs.ResumedPID, time: hs.ResumedAt}
 	if err := h.openTerminal(hs.Screen); err != nil {
 		ptmx.Close()
 		return nil, err

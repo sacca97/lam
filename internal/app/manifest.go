@@ -26,6 +26,7 @@ type manifestEntry struct {
 	// reported it (report.go) or, for agy, as its open files show.
 	AgentSession *agentSession `json:"agentSession,omitempty"`
 	Created      time.Time     `json:"created"`
+	Screen       string        `json:"screen,omitempty"` // its saved screen (screens.go), "" for none
 }
 
 func manifestPath() string { return filepath.Join(stateDir(), "sessions.json") }
@@ -132,7 +133,8 @@ func updateManifest(fn func([]manifestEntry) []manifestEntry) error {
 }
 
 // writeManifest applies fn to the manifest under an exclusive lock, since
-// every session host writes to it.
+// every session host writes to it. The saved screens no entry names any
+// more go with it.
 func writeManifest(fn func([]manifestEntry) []manifestEntry) error {
 	if err := os.MkdirAll(stateDir(), 0o755); err != nil {
 		return err
@@ -147,12 +149,23 @@ func writeManifest(fn func([]manifestEntry) []manifestEntry) error {
 	}
 	// Closing lock releases the lock.
 
-	entries := fn(readManifestFile())
+	entries := readManifestFile()
+	screens := screensOf(entries)
+	entries = fn(entries)
 	data, err := json.MarshalIndent(entries, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(manifestPath(), data, 0o600)
+	if err := writeFileAtomic(manifestPath(), data, 0o600); err != nil {
+		return err
+	}
+	for id := range screensOf(entries) {
+		delete(screens, id)
+	}
+	for id := range screens {
+		os.Remove(screenPath(id))
+	}
+	return nil
 }
 
 func manifestRecord(entry manifestEntry) {
@@ -187,6 +200,11 @@ func manifestSetAgent(name, agent string) {
 // It is queued without waiting: the session's lock is held.
 func manifestSetAgentSession(name string, s agentSession) {
 	manifestEditLater(name, func(e *manifestEntry) { e.AgentSession = &s })
+}
+
+// manifestClearAgentSession forgets the conversation of a session's agent.
+func manifestClearAgentSession(name string) {
+	manifestEditLater(name, func(e *manifestEntry) { e.AgentSession = nil })
 }
 
 // manifestEdit applies edit to the entry of the session called name.
@@ -278,7 +296,7 @@ func restoreSessions(entries []manifestEntry) (restored int, failures []string) 
 				continue
 			}
 		}
-		if err := newSession(e.Name, e.CWD, e.restoreCommand()); err != nil {
+		if err := serverCreateReq(createRequest{Name: e.Name, CWD: e.CWD, Command: e.restoreCommand(), Restore: true}); err != nil {
 			failures = append(failures, e.Name+": "+err.Error())
 			continue
 		}

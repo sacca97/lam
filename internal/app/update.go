@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -137,30 +138,35 @@ var updateTarget = func() (string, error) {
 	return filepath.EvalSymlinks(exe)
 }
 
+// downloadAsset downloads the file called name of a release, checked against
+// the digest GitHub recorded for it.
+func downloadAsset(r release, name string) ([]byte, error) {
+	i := slices.IndexFunc(r.Assets, func(a releaseAsset) bool { return a.Name == name })
+	if i < 0 {
+		return nil, fmt.Errorf("release %s has no build called %s", r.Tag, name)
+	}
+	data, err := httpGet(r.Assets[i].URL, maxReleaseDownload)
+	if err != nil {
+		return nil, fmt.Errorf("download %s: %w", name, err)
+	}
+	want, ok := strings.CutPrefix(r.Assets[i].Digest, "sha256:")
+	if !ok {
+		return nil, fmt.Errorf("release %s publishes no SHA-256 for %s: not installing it", r.Tag, name)
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != strings.ToLower(want) {
+		return nil, fmt.Errorf("checksum mismatch for %s: not installing it", name)
+	}
+	return data, nil
+}
+
 // installRelease downloads and installs the executable of a release for this
-// platform. It is checked against the digest GitHub recorded for the asset.
+// platform.
 func installRelease(r release) error {
 	name := installAssetName()
-	var asset *releaseAsset
-	for i := range r.Assets {
-		if r.Assets[i].Name == name {
-			asset = &r.Assets[i]
-		}
-	}
-	if asset == nil {
-		return fmt.Errorf("release %s has no build for %s/%s (%s)", r.Tag, runtime.GOOS, runtime.GOARCH, name)
-	}
-	binary, err := httpGet(asset.URL, maxReleaseDownload)
+	binary, err := downloadAsset(r, name)
 	if err != nil {
-		return fmt.Errorf("download %s: %w", name, err)
-	}
-	want, ok := strings.CutPrefix(asset.Digest, "sha256:")
-	if !ok {
-		return fmt.Errorf("release %s publishes no SHA-256 for %s: not installing it", r.Tag, name)
-	}
-	sum := sha256.Sum256(binary)
-	if hex.EncodeToString(sum[:]) != strings.ToLower(want) {
-		return fmt.Errorf("checksum mismatch for %s: not installing it", name)
+		return err
 	}
 	target, err := updateTarget()
 	if err != nil {

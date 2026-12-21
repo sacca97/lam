@@ -106,6 +106,7 @@ type createRequest struct {
 	Command string   `json:"command"`
 	Env     []string `json:"env"`
 	Named   bool     `json:"named,omitempty"`
+	Restore bool     `json:"restore,omitempty"` // start under the screen saved for the name
 }
 
 // attachRequest asks for a session's stream. With History the first frame

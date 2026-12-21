@@ -156,6 +156,7 @@ func runServer(takeover bool) error {
 			return err
 		}
 		s.ln = ln
+		removeStrayScreens()
 	}
 	logEvent("server %d started (takeover %v, %d sessions)", os.Getpid(), adopted, len(s.sessions))
 
@@ -513,7 +514,7 @@ func (s *lamServer) create(req createRequest) error {
 	}
 	s.starting[req.Name] = struct{}{}
 	s.mu.Unlock()
-	h, err := startHostSession(req.Name, req.CWD, req.Command, req.Env, req.Named)
+	h, err := startHostSession(req)
 	s.mu.Lock()
 	delete(s.starting, req.Name)
 	if err == nil {
@@ -924,7 +925,20 @@ func serverCreate(name, cwd, command string) error {
 }
 
 func serverCreateNamed(name, cwd, command string, named bool) error {
-	req, _ := json.Marshal(createRequest{Name: name, CWD: cwd, Command: command, Env: os.Environ(), Named: named})
+	return serverCreateReq(createRequest{Name: name, CWD: cwd, Command: command, Named: named})
+}
+
+// serverCreateReq asks for the session r describes, with this process's
+// environment.
+func serverCreateReq(r createRequest) error {
+	if err := validSessionName(r.Name); err != nil {
+		return err
+	}
+	if r.CWD == "" {
+		r.CWD, _ = startDirectory() // the server's own folder is not this lam's
+	}
+	r.Env = os.Environ()
+	req, _ := json.Marshal(r)
 	var lastErr error
 	for range 50 {
 		err := ensureServer()

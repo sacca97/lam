@@ -2139,52 +2139,66 @@ func TestGUIAHostConnectedAgainShowsItsSplits(t *testing.T) {
 	}
 }
 
-// TestGUICtrlCCopiesASelection: where Cmd+C arrives as Ctrl+C (a Mac
-// keyboard whose setup does not take lam for a terminal), Ctrl+C copies what
-// is selected; with nothing selected it still interrupts the program.
-func TestGUICtrlCCopiesASelection(t *testing.T) {
-	if guiMac {
-		t.Skip("Cmd+C copies on a Mac")
-	}
+// Letting go of a selection copies it and keeps it; a click copies nothing,
+// and Ctrl+C is the program's, selection or not.
+func TestGUISelectingCopies(t *testing.T) {
 	e := testPane(t, 80, 24)
 	e.out = make(chan hostFrame, 16)
 	g := newTestApp(t, e)
 	d := &guiDriver{t: t, g: g}
 	d.frame()
 	v := g.focusedPane().view
+	var copied []string
+	v.writeClipboard = func(s string) bool { copied = append(copied, s); return true }
 	e.em.Write([]byte("hello world"))
 	v.update()
 	gtx := layout.Context{Ops: new(op.Ops), Now: time.Now()}
-	v.beginSelection(gtx, image.Pt(1, 0), 0)
-	v.beginSelection(gtx, image.Pt(1, 0), 0) // a double click: the word
-	if v.selectionText() != "hello" {
-		t.Fatalf("selected %q", v.selectionText())
+	size := image.Pt(800, 480)
+	mouse := func(kind pointer.Kind, col int) {
+		t.Helper()
+		pos := f32.Pt((float32(col)+0.5)*float32(v.font.cellW), float32(v.font.cellH)/2)
+		v.pointerEvent(gtx, pointer.Event{Kind: kind, Position: pos, Buttons: pointer.ButtonPrimary}, size)
 	}
-	sent := func() string {
-		for {
-			select {
-			case f := <-e.out:
-				if f.typ != frameResize {
-					return string(f.payload)
-				}
-			case <-time.After(100 * time.Millisecond):
-				return ""
+	mouse(pointer.Press, 2)
+	mouse(pointer.Release, 2)
+	if len(copied) != 0 {
+		t.Fatalf("a click copied %q", copied)
+	}
+	gtx.Now = gtx.Now.Add(time.Second)
+	mouse(pointer.Press, 0)
+	mouse(pointer.Drag, 4)
+	if len(copied) != 0 {
+		t.Fatalf("copied %q before the button was let go", copied)
+	}
+	mouse(pointer.Release, 4)
+	if len(copied) != 1 || copied[0] != "hello" || !v.sel.active {
+		t.Fatalf("copied %q, still selected %v", copied, v.sel.active)
+	}
+	gtx.Now = gtx.Now.Add(time.Second)
+	for range 2 { // a double click on blank space
+		mouse(pointer.Press, 40)
+		mouse(pointer.Release, 40)
+	}
+	if len(copied) != 1 {
+		t.Errorf("blank space copied %q", copied[1:])
+	}
+	mouse(pointer.Press, 0)
+	mouse(pointer.Drag, 4)
+	d.router.Queue(key.Event{Name: "C", Modifiers: key.ModCtrl, State: key.Press})
+	d.frame()
+	for {
+		select {
+		case f := <-e.out:
+			if f.typ == frameResize {
+				continue
 			}
+			if string(f.payload) != "\x03" {
+				t.Errorf("Ctrl+C sent %q, want ^C", f.payload)
+			}
+		case <-time.After(time.Second):
+			t.Error("Ctrl+C with a selection did not reach the program")
 		}
-	}
-	ctrlC := key.Event{Name: "C", Modifiers: key.ModCtrl, State: key.Press}
-	d.router.Queue(ctrlC)
-	d.frame()
-	if got := sent(); got != "" {
-		t.Errorf("Ctrl+C with a selection sent %q to the program", got)
-	}
-	if v.sel.active {
-		t.Error("the selection stayed after the copy")
-	}
-	d.router.Queue(ctrlC)
-	d.frame()
-	if got := sent(); got != "\x03" {
-		t.Errorf("Ctrl+C with nothing selected sent %q, want ^C", got)
+		return
 	}
 }
 

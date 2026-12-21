@@ -152,7 +152,7 @@ func TestProcessOpenFilesShowAgysConversation(t *testing.T) {
 
 func TestHostEnvNamesTheReportSocket(t *testing.T) {
 	t.Setenv("HERDR_PANE_ID", "theirs")
-	env := hostEnv(nil, "p1")
+	env := hostEnv(nil, "p1", "tok")
 	for _, want := range []string{"HERDR_ENV=1", "HERDR_SOCKET_PATH=" + reportSocket(), "HERDR_PANE_ID=p1"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("%s missing from %v", want, env)

@@ -42,7 +42,10 @@ type sessionInfo struct {
 	Host      string    `json:"-"`                 // the remote machine it runs on; empty for this one
 	HostPID   int       `json:"hostPid,omitempty"` // the process hosting it, on its machine
 	Named     bool      `json:"named,omitempty"`   // someone gave it its name: it keeps it
-	Label     string    `json:"-"`                 // what it is called on screen (see labelSessions)
+	// WaitingSince is when it began waiting for someone, blocked or done;
+	// zero while it does not (or its server predates it).
+	WaitingSince time.Time `json:"waitingSince"`
+	Label        string    `json:"-"` // what it is called on screen (see labelSessions)
 }
 
 // sessionRef names a session: the machine it runs on ("" for this one) and
@@ -189,16 +192,13 @@ func cleanRemoteSessions(list []sessionInfo) []sessionInfo {
 // environment; a host's server starts it with its own, in its home folder
 // when cwd is empty.
 func (c *lamClient) Create(name, cwd, command string) error {
-	if err := validSessionName(name); err != nil {
-		return err
-	}
 	if !c.local() {
+		if err := validSessionName(name); err != nil {
+			return err
+		}
 		req, _ := json.Marshal(createRequest{Name: name, CWD: cwd, Command: command})
 		_, err := c.ask(reqCreate, req, 5*time.Second)
 		return err
-	}
-	if cwd == "" {
-		cwd, _ = startDirectory() // the server's own folder is not this lam's
 	}
 	return serverCreate(name, cwd, command)
 }

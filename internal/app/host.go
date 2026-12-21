@@ -231,6 +231,18 @@ type hostSession struct {
 	rawTitle     atomic.Pointer[string]     // the terminal title as the program set it
 	progress     atomic.Pointer[string]     // the last OSC 9;4 progress report, for the agent rules
 
+	waitingSince atomic.Int64 // unix nanoseconds: when it began waiting for someone; 0 while it does not
+
+	saveMu        sync.Mutex // held while the screen is saved; guards the two below
+	savedGen      uint64     // termGen of the screen last saved
+	screenDropped bool       // the session ended for good: its screen is not saved again
+
+	resumeToken   string         // signs its programs' resume reports (program_resume.go); never changes
+	statusMu      sync.Mutex     // guards what programs reported, below; taken last
+	statuses      []statusRecord // program_status.go
+	resumeReports []resumeReport // not looked at yet
+	resumed       resumeReport   // the last one used
+
 	floodTimer *time.Timer // pending snapshot for clients withheld output; guarded by mu
 
 	exited   chan struct{} // closed when the session command has exited
@@ -279,12 +291,13 @@ func (h *hostSession) setReason(reason string) {
 // dropped because it would point at a server that is not the session's.
 // The HERDR_ variables let the agents' herdr integrations report their
 // conversation to the pane called pane (report.go).
-func hostEnv(base []string, pane string) []string {
+// token signs the resume reports of its programs (program_resume.go).
+func hostEnv(base []string, pane, token string) []string {
 	if base == nil {
 		base = os.Environ()
 	}
-	env := envFilter(base, "TMUX", "TMUX_PANE", "TERM", "COLORTERM", "PI_CLIPBOARD_OSC52", "HERDR_ENV", "HERDR_SOCKET_PATH", "HERDR_PANE_ID")
-	env = append(env, "HERDR_ENV=1", "HERDR_SOCKET_PATH="+reportSocket(), "HERDR_PANE_ID="+pane)
+	env := envFilter(base, "TMUX", "TMUX_PANE", "TERM", "COLORTERM", "PI_CLIPBOARD_OSC52", "HERDR_ENV", "HERDR_SOCKET_PATH", "HERDR_PANE_ID", resumeTokenVar)
+	env = append(env, "HERDR_ENV=1", "HERDR_SOCKET_PATH="+reportSocket(), "HERDR_PANE_ID="+pane, resumeTokenVar+"="+token)
 	// Pi sends a copy to the terminal (OSC 52) only when it sees an SSH
 	// session or this variable, which it documents for multiplexers. The
 	// window or terminal that shows the session may be on another machine, and
@@ -340,13 +353,23 @@ func (h *hostSession) stopBySignal(sig os.Signal) {
 }
 
 // startHostSession starts a session in this process: its command on a pty,
-// and the emulator. run then serves it until it ends.
-func startHostSession(name, cwd, command string, env []string, named bool) (*hostSession, error) {
+// and the emulator, holding what the session showed before when it is
+// restored. run then serves it until it ends.
+func startHostSession(req createRequest) (*hostSession, error) {
+	name, cwd, command := req.Name, req.CWD, req.Command
+	cols, rows, screen := hostDefaultCols, hostDefaultRows, ""
+	var old savedScreen
+	if req.Restore {
+		if s, ok := screenToRestore(name); ok {
+			old = s
+			cols, rows, screen = s.Cols, s.Rows, s.restored()
+		}
+	}
 	cmd := exec.Command("sh", "-c", paneCommand(command))
 	cmd.Dir = cwd
-	pane := rand.Text()
-	cmd.Env = hostEnv(env, pane)
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: hostDefaultRows, Cols: hostDefaultCols})
+	pane, token := rand.Text(), rand.Text()
+	cmd.Env = hostEnv(req.Env, pane, token)
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
 	if err == nil {
 		ptmx, err = pollablePTY(ptmx)
 		if err != nil {
@@ -361,15 +384,20 @@ func startHostSession(name, cwd, command string, env []string, named bool) (*hos
 	if cwd == "" {
 		cwd, _ = startDirectory()
 	}
-	meta := sessionMeta{Name: name, PID: cmd.Process.Pid, CWD: cwd, Command: command, Created: time.Now(), Named: named, Pane: pane}
-	h := newHostSessionState(meta, ptmx, hostDefaultCols, hostDefaultRows)
-	if err := h.openTerminal(""); err != nil {
+	meta := sessionMeta{Name: name, PID: cmd.Process.Pid, CWD: cwd, Command: command, Created: time.Now(), Named: req.Named, Pane: pane}
+	h := newHostSessionState(meta, ptmx, cols, rows)
+	h.resumeToken = token
+	if err := h.openTerminal(screen); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		ptmx.Close()
 		return nil, err
 	}
-	manifestRecord(manifestEntry{Name: name, CWD: cwd, Command: command, Created: meta.Created})
+	entry := manifestEntry{Name: name, CWD: cwd, Command: command, Created: meta.Created}
+	if screen != "" && writeScreen(pane, old) == nil {
+		entry.Screen = pane // saved again before its old file goes with the old entry
+	}
+	manifestRecord(entry)
 
 	go func() {
 		waitErr := cmd.Wait()
@@ -429,6 +457,7 @@ func (h *hostSession) closeTerminal() {
 func (h *hostSession) startLoops() {
 	go h.readPty()
 	go h.watchPane()
+	go h.saveScreens()
 }
 
 // run waits for the session's command to exit, then cleans up, unless the
@@ -454,8 +483,11 @@ func (h *hostSession) run() {
 	}
 	reason, _ := h.reason.Load().(string)
 	logEvent("host %s ended: %s", name, reason)
-	if !h.signaled.Load() {
+	if h.signaled.Load() {
+		h.saveScreen()
+	} else {
 		manifestForget(name)
+		h.dropScreen()
 	}
 	// A stale report from Claude's hooks would also mark a later session of
 	// the same name.
@@ -646,6 +678,9 @@ func (h *hostSession) info() sessionInfo {
 	}
 	if at := h.lastInputAt.Load(); at > 0 {
 		s.LastInput = time.Unix(0, at)
+	}
+	if at := h.waitingSince.Load(); at > 0 {
+		s.WaitingSince = time.Unix(0, at)
 	}
 	return s
 }

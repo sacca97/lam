@@ -50,6 +50,19 @@ func (c *clipboardWriter) write(text string) {
 	}
 }
 
+// wait returns once every copy asked for is made.
+func (c *clipboardWriter) wait() {
+	for {
+		c.mu.Lock()
+		running := c.running
+		c.mu.Unlock()
+		if !running {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 func (c *clipboardWriter) run() {
 	for {
 		c.mu.Lock()
@@ -103,15 +116,18 @@ func copyToSystemClipboard(text string) bool {
 	return false
 }
 
-// waylandClipboard is whether the clipboard is read with wl-paste: on
-// Wayland the toolkit stops pasting for good after one paste found no text
-// (an image, an empty clipboard).
+// waylandClipboard is whether the clipboard is read with wl-paste and
+// written with wl-copy. On Wayland the toolkit stops pasting for good after
+// one paste found no text (an image, an empty clipboard); and its copies
+// are dropped unless they follow a key or a click in the window, and last
+// only while the window answers.
 func waylandClipboard() bool {
 	if runtime.GOOS != "linux" || os.Getenv("WAYLAND_DISPLAY") == "" {
 		return false
 	}
-	_, err := exec.LookPath("wl-paste")
-	return err == nil
+	_, errPaste := exec.LookPath("wl-paste")
+	_, errCopy := exec.LookPath("wl-copy")
+	return errPaste == nil && errCopy == nil
 }
 
 // readWaylandClipboard is the clipboard's text; nothing when it holds none.

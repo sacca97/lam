@@ -32,6 +32,8 @@ type agentSpec struct {
 	// %s its ID (herdr's src/agent_resume.rs plan); "" when lam cannot.
 	resumeID string
 	aliases  []string // other program names it runs as
+	reports  string   // the word before the conversation in the command it reports (program_resume.go)
+	endsIdle bool     // it reports a finished turn as idle, not done (program_status.go)
 }
 
 const continueFlag = "--continue"
@@ -44,21 +46,21 @@ var agents = [...]agentSpec{
 	noAgent: {},
 	claudeAgent: {
 		name: "claude", display: "Claude Code", icon: "claude", rules: "claude.toml", auto: "--permission-mode auto",
-		resume: continueFlag, resumed: []string{"-c", "--resume", "-r"}, resumeID: "--resume %s", aliases: []string{"claude-code"},
+		resume: continueFlag, resumed: []string{"-c", "--resume", "-r"}, resumeID: "--resume %s", reports: "--resume", aliases: []string{"claude-code"},
 	},
 	codexAgent: {
 		name: "codex", display: "Codex", icon: "codex", rules: "codex.toml", auto: "--approve-for-me",
-		resume: "resume --last", resumed: []string{"--last"}, resumeID: "resume %s",
+		resume: "resume --last", resumed: []string{"--last"}, resumeID: "resume %s", reports: "resume",
 	},
 	opencodeAgent: {
 		name: "opencode", display: "OpenCode", icon: "opencode", rules: "opencode.toml",
-		resume: continueFlag, resumed: piSession, resumeID: "--session %s",
+		resume: continueFlag, resumed: piSession, resumeID: "--session %s", reports: "--session", endsIdle: true, aliases: []string{"opencode-native"},
 	},
-	piAgent: {name: "pi", display: "Pi", icon: "pi", rules: "pi.toml", resume: continueFlag, resumed: piSession, resumeID: "--session %s"},
+	piAgent: {name: "pi", display: "Pi", icon: "pi", rules: "pi.toml", resume: continueFlag, resumed: piSession, resumeID: "--session %s", reports: "--session"},
 	// omp has no rules of its own (herdr reads its state only from its integration).
 	ompAgent: {
 		name: "omp", display: "Oh My Pi", icon: "omp",
-		resume: continueFlag, resumed: piSession, resumeID: "--resume=%s", aliases: []string{"oh-my-pi"},
+		resume: continueFlag, resumed: piSession, resumeID: "--resume=%s", reports: "--restore", aliases: []string{"oh-my-pi"},
 	},
 	agyAgent: {
 		name: "agy", display: "Antigravity", icon: "antigravity", rules: "antigravity.toml", auto: "--mode auto",

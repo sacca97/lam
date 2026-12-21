@@ -430,7 +430,7 @@ func (d *restartServerDialog) layout(g *guiApp, gtx layout.Context) {
 		title: "Restart the lam server", ok: "Restart", cancel: "Cancel", danger: true, onOK: func() { d.confirm(g) },
 		body: []string{
 			fmt.Sprintf("The lam server on %s is from another lam version and cannot hand its sessions over.", g.machineName(d.host)),
-			"Restarting it restarts the programs running in its sessions: their screens and scrollback are lost. Agents resume their last conversation.",
+			"Restarting it restarts the programs running in its sessions: what they were doing stops. Agents resume their last conversation.",
 		},
 	})
 }
@@ -448,6 +448,48 @@ func (d *restartServerDialog) confirm(g *guiApp) {
 	go func() {
 		summary, err := restartServerOn(host)
 		g.onUI(func() { g.restarted(host, summary, err) })
+	}()
+}
+
+// installLamDialog offers to install lam on a host that has none, then
+// connects to it.
+type installLamDialog struct {
+	dialogFrame
+	host string
+}
+
+func (d *installLamDialog) layout(g *guiApp, gtx layout.Context) {
+	g.layoutCard(gtx, &d.dialogFrame, card{
+		title: "Install lam on " + d.host, ok: "Install", cancel: "Cancel", onOK: func() { d.confirm(g) },
+		body: []string{
+			fmt.Sprintf("lam is not installed on %s.", d.host),
+			"Installing it copies the lam program to ~/.local/bin there, over your SSH connection.",
+		},
+	})
+}
+
+func (d *installLamDialog) key(g *guiApp, _ layout.Context, ev key.Event) {
+	if isEnter(ev) {
+		d.confirm(g)
+	}
+}
+
+func (d *installLamDialog) confirm(g *guiApp) {
+	host := d.host
+	g.closeDialog()
+	g.say("Installing lam on %s…", host)
+	go func() {
+		tag, err := installLamOn(host)
+		g.onUI(func() {
+			if err != nil {
+				g.say("Install lam on %s: %v", host, err)
+				return
+			}
+			g.say("Installed lam %s on %s", tag, host)
+			if g.overlay == nil {
+				g.connectTo(host)
+			}
+		})
 	}()
 }
 

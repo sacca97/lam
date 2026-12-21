@@ -48,7 +48,7 @@ func TestRemoteToolCommandExplainsMissingInstall(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	var exitErr *exec.ExitError
 	if !strings.Contains(string(output), "LAM is not installed on this SSH host") ||
-		!strings.Contains(string(output), "make install") ||
+		!strings.Contains(string(output), "lam ssh setup") ||
 		!strings.Contains(string(output), "PATH") ||
 		!errors.As(err, &exitErr) || exitErr.ExitCode() != 127 {
 		t.Fatalf("remote command returned (%v), output %q; want an install hint and exit status 127", err, output)
@@ -166,7 +166,7 @@ func TestSSHFailureKinds(t *testing.T) {
 		"Received disconnect from ::1 port 22:2: Too many authentication failures": sshNeedsAnswer,
 		"@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@":                 sshRefused,
 		"ssh: connect to host box port 22: Connection refused":                     sshTransient,
-		"LAM is not installed on this SSH host.":                                   sshTransient,
+		"LAM is not installed on this SSH host.":                                   sshNoLam,
 		"ssh: Could not resolve hostname box: Name or service not":                 sshTransient,
 	} {
 		err := newSSHError("box", 255, msg)

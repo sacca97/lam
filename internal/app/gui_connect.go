@@ -312,6 +312,9 @@ func (d *connectDialog) connected(g *guiApp, host string, link *remoteLink, err 
 		g.closeDialog()
 		g.openSSHLogin(host)
 		return
+	case hostLacksLam(err):
+		g.overlay = &installLamDialog{host: host}
+		return
 	case err != nil:
 		d.err = err.Error()
 		return

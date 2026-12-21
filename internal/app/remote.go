@@ -70,6 +70,9 @@ func validateSSHHost(host string) error {
 	return nil
 }
 
+// noLamMessage begins what a host without lam answers.
+const noLamMessage = "LAM is not installed on this SSH host."
+
 func remoteToolCommand(args ...string) string {
 	quotedArgs := make([]string, len(args))
 	for i, arg := range args {
@@ -80,7 +83,7 @@ func remoteToolCommand(args ...string) string {
 		"exec \"$HOME/.local/bin/lam\" " + command +
 		"; elif command -v lam >/dev/null 2>&1; then " +
 		"exec lam " + command +
-		"; else printf '%s\\n' 'LAM is not installed on this SSH host. Install it there with make install or add its binary to PATH.' >&2; exit 127; fi"
+		"; else printf '%s\\n' '" + noLamMessage + " Install it from your computer with `lam ssh setup HOST`, or add its binary to PATH there.' >&2; exit 127; fi"
 }
 
 // sshArgs is the ssh command line for running a command on host, on lam's
@@ -104,7 +107,10 @@ func sshForwardArgs(managed []string, cmd, host, local, remote string) []string 
 
 // runSSH runs ssh and returns what it printed; a failure says why, as ssh
 // put it.
-func runSSH(host string, args []string) (string, error) {
+func runSSH(host string, args []string) (string, error) { return runSSHInput(host, args, nil) }
+
+// runSSHInput is runSSH with in, if not nil, as the command's input.
+func runSSHInput(host string, args []string, in io.Reader) (string, error) {
 	ssh, err := sshBinary()
 	if err != nil {
 		return "", err
@@ -112,6 +118,7 @@ func runSSH(host string, args []string) (string, error) {
 	cmd := exec.Command(ssh, args...)
 	tail := &stderrTail{}
 	cmd.Stderr = tail
+	cmd.Stdin = in
 	out, err := cmd.Output()
 	if err != nil {
 		status := -1
@@ -156,6 +163,7 @@ const (
 	sshNeedsAnswer                   // ssh would have had to ask something: a password, a new host key
 	sshRefused                       // the host is not the one it was: trying again cannot help
 	sshStaleServer                   // the lam server there is from another version: it must be restarted
+	sshNoLam                         // the host has no lam: it must be installed (ssh_setup.go)
 )
 
 // sshError is a failed ssh command, judged once from its exit status and
@@ -172,6 +180,8 @@ func newSSHError(host string, status int, msg string) *sshError {
 	switch lower := strings.ToLower(msg); {
 	case status == staleServerExit:
 		kind = sshStaleServer
+	case strings.Contains(msg, noLamMessage):
+		kind = sshNoLam
 	case strings.Contains(lower, "host identification has changed"):
 		kind = sshRefused
 	case containsAny(lower, "permission denied", "host key verification failed", "no more authentication methods",
@@ -197,6 +207,8 @@ func (e *sshError) Error() string {
 	case sshStaleServer:
 		return fmt.Sprintf("the lam server on %s is from another lam version and cannot hand its sessions over; "+
 			"restart it there with `lam server --restart`, which brings its sessions back", e.host)
+	case sshNoLam:
+		return fmt.Sprintf("lam is not installed on %s: install it with `lam ssh setup %s`", e.host, e.host)
 	case sshTransient, sshRefused:
 	}
 	return e.msg
@@ -207,6 +219,12 @@ func (e *sshError) Error() string {
 func sshNeedsLogin(err error) bool {
 	var se *sshError
 	return errors.As(err, &se) && se.kind == sshNeedsAnswer
+}
+
+// hostLacksLam is whether err is a host with no lam to connect to.
+func hostLacksLam(err error) bool {
+	var se *sshError
+	return errors.As(err, &se) && se.kind == sshNoLam
 }
 
 // permanentLinkFailure is a failure that waiting will not cure.

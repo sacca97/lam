@@ -112,8 +112,11 @@ func serverCmd(args []string) int {
 
 // sshWindowCmd is `lam ssh HOST`: a window on the host's sessions.
 func sshWindowCmd(args []string) int {
+	if len(args) == 2 && args[0] == "setup" {
+		return report(sshSetupCmd(args[1]), "lam ssh setup: ")
+	}
 	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
-		return exitWith(2, "usage: lam ssh <host>")
+		return exitWith(2, "usage: lam ssh <host> | lam ssh setup <host>")
 	}
 	if !launchGUI("gui", sshSubcommand, args[0]) {
 		return exitWith(1, noWindowMessage())
@@ -211,6 +214,7 @@ func printHelp() {
 	fmt.Println("  server --upgrade    Have this lam take the running server over, if it can; else say how to restart it")
 	fmt.Println("  gui                 Open the window and stay attached to this terminal")
 	fmt.Println("  ssh <host>          Open the window for sessions on an SSH host")
+	fmt.Println("  ssh setup <host>    Install lam on an SSH host, in ~/.local/bin")
 	fmt.Println()
 	fmt.Println("Flags:")
 	fmt.Println("  --version           Print version and exit")

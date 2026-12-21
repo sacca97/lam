@@ -97,6 +97,7 @@ var (
 	keySplitRight = appKey("D")
 	keySplitDown  = macOr(chord{cmdShift, "D"}, appKey("T"))
 	keySidebar    = appKey("B")
+	keyWaiting    = appKey("J")
 	keySettings   = appKey(",")
 	keyHelp       = chord{0, key.NameF1}
 )
@@ -187,6 +188,10 @@ var guiActions = []guiAction{
 	{help: "Previous or next session", keys: macOr([]chord{appKey(key.NameDownArrow), {key.ModCommand, "]"}, {cmdShift, "}"}},
 		[]chord{appKey(key.NameDownArrow), {key.ModCtrl, key.NamePageDown}}), run: do(func(g *guiApp) { g.stepSession(1) })},
 	{
+		help: "Go to the next session waiting for you", label: "Go to the next session waiting for you", icon: icChevronRight, keys: []chord{keyWaiting},
+		run: do((*guiApp).nextWaiting),
+	},
+	{
 		help: "Search sessions", label: "Search sessions", icon: icSearch, keys: []chord{appKey("F")},
 		run: do(func(g *guiApp) { g.focus = focusFilter; g.setHideSide(false) }),
 	},
@@ -195,7 +200,8 @@ var guiActions = []guiAction{
 	// Super+C and Super+V (Cmd+C and Cmd+V on a Mac keyboard) send them.
 	{help: "Copy, paste", target: forView, keys: []chord{appKey("C"), {key.ModCtrl, key.NameInsert}}, run: onView((*termView).copySelection)},
 	{help: "Copy, paste", target: forView, keys: []chord{appKey("V"), {key.ModShift, key.NameInsert}}, run: onView((*termView).paste)},
-	{help: "Copy the selection, or paste", keys: []chord{{0, "Right click"}}},
+	{help: "Copy", keys: []chord{{0, "Select with the mouse"}}},
+	{help: "Paste", keys: []chord{{0, "Right click"}}},
 	{
 		help: "Scroll the history", target: forView, keys: []chord{{key.ModShift, key.NamePageUp}},
 		run: onView(func(v *termView, _ layout.Context) { v.scrollPage(-1) }),
@@ -267,12 +273,13 @@ type shortcutSection struct {
 // shortcutSectionOf files each line of the list of shortcuts under a heading,
 // by what it says; a line not named here goes under Window.
 var shortcutSectionOf = map[string]string{
-	"New session":                  "Sessions",
-	"Previous or next session":     "Sessions",
-	"Search sessions":              "Sessions",
-	"Rename the session":           "Sessions",
-	"Stop the session in the pane": "Sessions",
-	"Connect to a host over SSH":   "Sessions",
+	"New session":                            "Sessions",
+	"Previous or next session":               "Sessions",
+	"Search sessions":                        "Sessions",
+	"Go to the next session waiting for you": "Sessions",
+	"Rename the session":                     "Sessions",
+	"Stop the session in the pane":           "Sessions",
+	"Connect to a host over SSH":             "Sessions",
 
 	"Type into it":                           "Panes",
 	"Split right, split down":                "Panes",
@@ -280,7 +287,8 @@ var shortcutSectionOf = map[string]string{
 	"Zoom the pane, or show the split again": "Panes",
 
 	"Copy, paste":                           "Terminal",
-	"Copy the selection, or paste":          "Terminal",
+	"Copy":                                  "Terminal",
+	"Paste":                                 "Terminal",
 	"Scroll the history":                    "Terminal",
 	"Select in programs that use the mouse": "Terminal",
 	"Open a web address in the browser":     "Terminal",

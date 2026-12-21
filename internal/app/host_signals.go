@@ -62,6 +62,9 @@ func (h *hostSession) signalOptions() []gh.TerminalOption {
 			}
 			h.needsAttention(text)
 		}),
+		gh.WithProgramStatus(h.programReport),
+		gh.WithUnknownSequence(h.unknownSequence),
+		gh.WithUnknownMaxBytes(maxResumeReport),
 	}
 }
 

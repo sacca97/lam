@@ -82,8 +82,12 @@ type termView struct {
 	onPasteError func(error)
 	// readClipboard, when set, reads the clipboard in place of the toolkit
 	// and hands the text to the function it is given (see systemPaste).
-	readClipboard  func(func([]byte)) bool
-	alsoCopy       bool // copy with wl-copy too, as with pbcopy on macOS
+	readClipboard func(func([]byte)) bool
+	// agentInFront, when set, tells whether the program is an agent.
+	agentInFront func() bool
+	// writeClipboard, when set, copies in place of the toolkit, unless it
+	// reports false.
+	writeClipboard func(string) bool
 	onInputError   func(error)
 	lastInputError time.Time
 	link           *shownLink  // the link under the pointer, nil when none
@@ -137,11 +141,18 @@ type (
 	selecting   struct{}                          // drags out a selection
 	draggingBar struct{}                          // moves the scrollbar's thumb
 	toProgram   struct{ buttons pointer.Buttons } // goes to the program, which tracks the mouse
+	// clickOrDrag is a press on an agent that tracks the mouse: the agent
+	// gets it once it proves a click, and lam selects if it is dragged.
+	clickOrDrag struct {
+		cell image.Point
+		mods key.Modifiers
+	}
 )
 
 func (*selecting) isTermGesture()   {}
 func (*draggingBar) isTermGesture() {}
 func (*toProgram) isTermGesture()   {}
+func (*clickOrDrag) isTermGesture() {}
 
 // shownLink is the link under the pointer, in a row of the view.
 type shownLink struct {
@@ -1161,8 +1172,25 @@ func (v *termView) pointerEvent(gtx layout.Context, ev pointer.Event, size image
 		if p, ok := v.gesture.(*toProgram); ok {
 			v.pane.sendMouse(uv.MouseReleaseEvent{X: cell.X, Y: cell.Y, Button: uvButton(p.buttons), Mod: mouseMods(ev.Modifiers)})
 		}
+		if ev.Kind == pointer.Release {
+			v.letGo(gtx)
+		}
 		v.gesture = nil
 	case pointer.Enter:
+	}
+}
+
+// letGo ends a press that lam kept: a selection is copied, and a click on
+// an agent reaches it.
+func (v *termView) letGo(gtx layout.Context) {
+	switch g := v.gesture.(type) {
+	case *selecting:
+		v.copySelection(gtx)
+	case *clickOrDrag:
+		v.clearSelection()
+		v.pane.sendMouse(uv.MouseClickEvent{X: g.cell.X, Y: g.cell.Y, Button: uv.MouseLeft, Mod: mouseMods(g.mods)})
+		v.pane.sendMouse(uv.MouseReleaseEvent{X: g.cell.X, Y: g.cell.Y, Button: uv.MouseLeft, Mod: mouseMods(g.mods)})
+	case *draggingBar, *toProgram, nil:
 	}
 }
 
@@ -1181,7 +1209,8 @@ func (v *termView) hover(gtx layout.Context, ev pointer.Event, cell, size image.
 }
 
 // press starts what a press does: moving the scrollbar, opening a link,
-// reaching the program, or selecting (right click copies or pastes).
+// reaching the program, or selecting, which copies when the button is let go
+// (right and middle click paste).
 func (v *termView) press(gtx layout.Context, ev pointer.Event, size image.Point) {
 	if v.onPress != nil {
 		v.onPress()
@@ -1198,6 +1227,12 @@ func (v *termView) press(gtx layout.Context, ev pointer.Event, size image.Point)
 		}
 	}
 	if v.modes.mouse && !ev.Modifiers.Contain(key.ModShift) {
+		if primary && v.agentInFront != nil && v.agentInFront() {
+			// Agents differ in whether and how a drag copies, and cannot reach
+			// this computer's clipboard from every host: lam selects instead.
+			v.gesture = &clickOrDrag{cell, ev.Modifiers}
+			return
+		}
 		v.gesture = &toProgram{ev.Buttons}
 		v.pane.sendMouse(uv.MouseClickEvent{X: cell.X, Y: cell.Y, Button: uvButton(ev.Buttons), Mod: mouseMods(ev.Modifiers)})
 		return
@@ -1206,10 +1241,7 @@ func (v *termView) press(gtx layout.Context, ev pointer.Event, size image.Point)
 	case primary:
 		v.gesture = &selecting{}
 		v.beginSelection(gtx, cell, ev.Modifiers)
-	case ev.Buttons.Contain(pointer.ButtonSecondary) && v.sel.active:
-		v.copySelection(gtx)
-		v.clearSelection()
-	case ev.Buttons&(pointer.ButtonSecondary|pointer.ButtonTertiary) != 0: // without a selection
+	case ev.Buttons&(pointer.ButtonSecondary|pointer.ButtonTertiary) != 0:
 		v.paste(gtx)
 	}
 }
@@ -1219,6 +1251,11 @@ func (v *termView) press(gtx layout.Context, ev pointer.Event, size image.Point)
 // other side.
 func (v *termView) drag(gtx layout.Context, ev pointer.Event, size image.Point) {
 	cell := v.cellAt(ev.Position)
+	if g, ok := v.gesture.(*clickOrDrag); ok && cell != g.cell {
+		v.sel.lastClick = time.Time{} // a drag selects characters, however soon after another
+		v.beginSelection(gtx, g.cell, 0)
+		v.gesture = &selecting{}
+	}
 	switch g := v.gesture.(type) {
 	case *draggingBar:
 		track, thumb, _ := v.scrollbarAt(gtx, size, ev.Position)
@@ -1237,7 +1274,7 @@ func (v *termView) drag(gtx layout.Context, ev pointer.Event, size image.Point) 
 		}
 		v.extendSelection(cell)
 		gtx.Execute(op.InvalidateCmd{})
-	case nil:
+	case *clickOrDrag, nil:
 	}
 }
 
@@ -1535,9 +1572,14 @@ func (v *termView) selectionText() string {
 	return text
 }
 
+// copySelection copies what is selected; blank space alone is not worth
+// what the clipboard holds.
 func (v *termView) copySelection(gtx layout.Context) {
 	text := v.selectionText()
-	if text == "" {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	if v.writeClipboard != nil && v.writeClipboard(text) {
 		return
 	}
 	gtx.Execute(clipboard.WriteCmd{Type: mimeText, Data: io.NopCloser(strings.NewReader(text))})
@@ -1545,8 +1587,8 @@ func (v *termView) copySelection(gtx layout.Context) {
 	// none: the text then reached the clipboard only after something else
 	// (a paste, typically) woke the window.
 	gtx.Execute(op.InvalidateCmd{})
-	if guiMac || v.alsoCopy {
-		go copyToSystemClipboard(text) // pbcopy or wl-copy as well, should the toolkit's write not land
+	if guiMac {
+		go copyToSystemClipboard(text) // pbcopy as well, should the toolkit's write not land
 	}
 }
 
