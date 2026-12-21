@@ -421,7 +421,7 @@ func (g *guiApp) adoptPane(name sessionRef, p *embedded) *guiPane {
 	v.onPress = func() { g.focusPane(name) }
 	v.onLink = g.openTerminalLink
 	v.onPasteError = func(err error) { g.say("Paste failed: %v", err) }
-	v.readClipboard, v.writeClipboard = g.systemPaste, g.systemCopy
+	v.readClipboard, v.writeClipboard = g.systemPaste, g.copySelection
 	v.agentInFront = func() bool {
 		all := g.allSessions()
 		i := slices.IndexFunc(all, func(s sessionInfo) bool { return s.ref() == name })

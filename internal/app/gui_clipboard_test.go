@@ -22,7 +22,8 @@ func TestGUICopiesWithWlCopyAlone(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	clip, wlCopy := filepath.Join(dir, "clip"), filepath.Join(dir, "wl-copy")
-	if err := os.WriteFile(wlCopy, []byte("#!/bin/sh\n/bin/sleep 0.05\n/bin/cat >"+clip+"\n"), 0o755); err != nil {
+	// Like the real one it leaves a child behind that serves the copy.
+	if err := os.WriteFile(wlCopy, []byte("#!/bin/sh\n/bin/sleep 0.05\n/bin/cat >"+clip+"\n/bin/sleep 2 &\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	old := readWaylandClipboard
@@ -46,7 +47,6 @@ func TestGUICopiesWithWlCopyAlone(t *testing.T) {
 		return <-got
 	}
 	v := g.focusedPane().view
-	v.writeClipboard = g.systemCopy // as adoptPane sets it
 	v.pane.em.Write([]byte("hello world"))
 	v.update()
 	gtx := layout.Context{Ops: new(op.Ops), Now: time.Now()}
@@ -57,10 +57,17 @@ func TestGUICopiesWithWlCopyAlone(t *testing.T) {
 	if got := pasted(); got != "hello world" {
 		t.Errorf("a selection pasted %q", got)
 	}
+	if len(g.toasts) != 1 || g.toasts[0].text != "Copied" {
+		t.Errorf("after a selection the window says %+v", g.toasts)
+	}
+	g.toasts = nil
 	programCopy("from the program")
 	d.frame()
 	if got := pasted(); got != "from the program" {
 		t.Errorf("a program's copy pasted %q", got)
+	}
+	if len(g.toasts) != 0 {
+		t.Errorf("a program's copy says %+v", g.toasts)
 	}
 	if got := toolkit(); got != "" {
 		t.Errorf("the toolkit copied %q too", got)

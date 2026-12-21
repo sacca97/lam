@@ -29,10 +29,30 @@ func (g *guiApp) systemCopy(text string) bool {
 	return g.wlPaste
 }
 
+// copySelection copies what was selected in a pane, and says so once it is
+// on the clipboard. It reports false where the toolkit is to copy it.
+func (g *guiApp) copySelection(text string) bool {
+	if !g.wlPaste {
+		g.sayCopied()
+		return false
+	}
+	g.copyMu.Lock()
+	g.copySelected = &text
+	g.copyMu.Unlock()
+	return g.systemCopy(text)
+}
+
 // writeWayland makes a copy for wlCopy, and leaves one wl-copy refuses to
 // the toolkit, with the next frame.
 func (g *guiApp) writeWayland(text string) bool {
 	if copyToSystemClipboard(text) {
+		g.copyMu.Lock()
+		selected := g.copySelected != nil && *g.copySelected == text
+		g.copySelected = nil
+		g.copyMu.Unlock()
+		if selected {
+			g.onUI(g.sayCopied)
+		}
 		return true
 	}
 	g.copyMu.Lock()

@@ -61,30 +61,31 @@ const (
 )
 
 type guiApp struct {
-	watch       *sessionWatch // this machine's server, telling when its sessions change
-	copyMu      sync.Mutex
-	copyFailed  *string         // the last text wl-copy could not copy, for the toolkit
-	wlCopy      clipboardWriter // copies with wl-copy, when wlPaste
-	copyText    *string         // the last text a program copied with OSC 52, for the next frame
-	copyHooked  bool
-	th          guiTheme
-	win         *app.Window // set before the application starts its workers
-	dirty       *dirtyFlag
-	shaper      *text.Shaper
-	contrast    contrastCache
-	shapes      [2]map[shapeKey]shapedLine // this generation and the last: see shape
-	rowBuf      rowBuffers                 // reused by sidebarRows every frame
-	fb          *fallbackFonts
-	settings    uiSettings
-	launchDir   string
-	localHost   string                     // cached name of this machine
-	autoConnect string                     // a host to connect to once the window is up (lam ssh HOST)
-	link        atomic.Pointer[remoteLink] // the host connected, nil when none
-	upd         guiUpdate                  // the newer release, if any, and the install
-	refreshMu   sync.Mutex                 // orders refresh commits and host switches
-	refreshSeq  uint64
-	appliedSeq  uint64
-	lastRemote  []sessionInfo // the connected host's last successful listing
+	watch        *sessionWatch // this machine's server, telling when its sessions change
+	copyMu       sync.Mutex
+	copySelected *string         // the selection on its way to wl-copy, to confirm
+	copyFailed   *string         // the last text wl-copy could not copy, for the toolkit
+	wlCopy       clipboardWriter // copies with wl-copy, when wlPaste
+	copyText     *string         // the last text a program copied with OSC 52, for the next frame
+	copyHooked   bool
+	th           guiTheme
+	win          *app.Window // set before the application starts its workers
+	dirty        *dirtyFlag
+	shaper       *text.Shaper
+	contrast     contrastCache
+	shapes       [2]map[shapeKey]shapedLine // this generation and the last: see shape
+	rowBuf       rowBuffers                 // reused by sidebarRows every frame
+	fb           *fallbackFonts
+	settings     uiSettings
+	launchDir    string
+	localHost    string                     // cached name of this machine
+	autoConnect  string                     // a host to connect to once the window is up (lam ssh HOST)
+	link         atomic.Pointer[remoteLink] // the host connected, nil when none
+	upd          guiUpdate                  // the newer release, if any, and the install
+	refreshMu    sync.Mutex                 // orders refresh commits and host switches
+	refreshSeq   uint64
+	appliedSeq   uint64
+	lastRemote   []sessionInfo // the connected host's last successful listing
 	// remoteListErr is why the connected host's sessions could not be
 	// listed the last time, while its link is up: they would only be missing.
 	remoteListErr string
@@ -484,7 +485,12 @@ func (g *guiApp) setTheme(name string) {
 
 func (g *guiApp) run() error {
 	// It opens filling the screen; 1240×780 is the size it goes back to.
-	g.win.Option(app.Title("lam"), app.Size(1240, 780), app.MinSize(560, 340), app.Maximized.Option())
+	g.win.Option(app.Title("lam"), app.Size(1240, 780), app.MinSize(560, 340))
+	if os.Getenv("SWAYSOCK") == "" {
+		// Sway leaves the first size to the window, and Gio has none for one
+		// that opens maximized: it crashed. Sway tiles it anyway.
+		g.win.Option(app.Maximized.Option())
+	}
 	if guiOwnTitleBar || guiMac {
 		// On macOS this keeps the native buttons, moved into the sidebar's top
 		// row (see gui_style_darwin.go), and drops the bar they sat in.
@@ -661,10 +667,17 @@ const maxToasts = 4
 
 // sayAction shows a message with a button that runs act, when there is one.
 func (g *guiApp) sayAction(act *toastAction, format string, args ...any) {
-	msg := fmt.Sprintf(format, args...)
-	t := toast{text: msg, until: time.Now().Add(6 * time.Second), action: act}
+	g.showToast(toast{text: fmt.Sprintf(format, args...), until: time.Now().Add(6 * time.Second), action: act})
+}
+
+// sayCopied confirms briefly that a selection is on the clipboard.
+func (g *guiApp) sayCopied() {
+	g.showToast(toast{text: "Copied", until: time.Now().Add(1200 * time.Millisecond)})
+}
+
+func (g *guiApp) showToast(t toast) {
 	for i := range g.toasts {
-		if g.toasts[i].text == msg { // the same thing again: keep one, refreshed
+		if g.toasts[i].text == t.text { // the same thing again: keep one, refreshed
 			g.toasts[i] = t
 			return
 		}

@@ -102,10 +102,9 @@ func copyToSystemClipboard(text string) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		command := exec.CommandContext(ctx, path, candidate.args...)
 		command.Stdin = strings.NewReader(text)
-		command.Stdout = io.Discard
-		command.Stderr = io.Discard
-		// wl-copy and xclip leave a child serving the selection that keeps the
-		// output pipes open; without this Run would wait for it indefinitely.
+		// No output, not even io.Discard: that is a pipe, which the child that
+		// wl-copy and xclip leave to serve the selection keeps open, and Run
+		// then reports a copy that was made as failed.
 		command.WaitDelay = 200 * time.Millisecond
 		err = command.Run()
 		cancel()
