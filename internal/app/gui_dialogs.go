@@ -650,13 +650,6 @@ var settingRows = []settingRow{
 		},
 	},
 	{
-		"", "Instant typing", "On a slow connection, show what you type before the host answers", settingToggle,
-		func(g *guiApp) string { return onOff(!g.settings.NoPredictTyping) },
-		func(g *guiApp, _ int) {
-			g.settings.NoPredictTyping = !g.settings.NoPredictTyping
-		},
-	},
-	{
 		"", "Scroll speed", "How far the wheel and trackpad scroll", settingStepper,
 		func(g *guiApp) string {
 			sp := g.settings.GUIScrollSpeed

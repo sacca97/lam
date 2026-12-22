@@ -23,7 +23,6 @@ const emWriteChunk = 16 << 10
 
 type embedded struct {
 	name           string
-	remote         bool // on another machine: an answer takes a round trip
 	identity       string
 	stream         *attachment    // the session's stream from its server
 	out            chan hostFrame // writes for the writer goroutine, with each paste as one item
@@ -49,11 +48,7 @@ func startEmbedded(c *lamClient, name string, cols, rows int, dirty *dirtyFlag) 
 	if err != nil {
 		return nil, err
 	}
-	e, err := startStreamPane(name, stream, cols, rows, dirty)
-	if err == nil {
-		e.remote = !c.local()
-	}
-	return e, err
+	return startStreamPane(name, stream, cols, rows, dirty)
 }
 
 // newEmbedded builds a pane and its emulator. What the terminal sends back

@@ -108,7 +108,7 @@ func (g *guiApp) paletteAll(sessions []sessionInfo) []paletteItem {
 			label += " " + displayName(sel)
 		}
 		items = append(items, paletteItem{
-			label: label, keys: a.keys[0].String(), icon: a.icon,
+			label: label, keys: a.shownKey(), icon: a.icon,
 			run: func(gtx layout.Context) { a.run(g, gtx, key.Event{}) },
 		})
 	}

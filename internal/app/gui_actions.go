@@ -99,6 +99,7 @@ var (
 	keySidebar    = appKey("B")
 	keyWaiting    = appKey("J")
 	keyFiles      = appKey("E")
+	keyFind       = appKey("F")
 	keySettings   = appKey(",")
 	keyHelp       = chord{0, key.NameF1}
 )
@@ -120,6 +121,14 @@ type guiAction struct {
 	target actionTarget
 	keys   []chord // the first is the one shown
 	run    func(g *guiApp, gtx layout.Context, ev key.Event)
+}
+
+// shownKey is the action's main shortcut, "" when it has none.
+func (a *guiAction) shownKey() string {
+	if len(a.keys) == 0 {
+		return ""
+	}
+	return a.keys[0].String()
 }
 
 func (a *guiAction) available(g *guiApp) bool {
@@ -197,8 +206,12 @@ var guiActions = []guiAction{
 		run: do((*guiApp).nextWaiting),
 	},
 	{
-		help: "Search sessions", label: "Search sessions", icon: icSearch, keys: []chord{appKey("F")},
+		label: "Search sessions", icon: icSearch, // the palette finds them too
 		run: do(func(g *guiApp) { g.focus = focusFilter; g.setHideSide(false) }),
+	},
+	{
+		help: "Find in the terminal and its history", label: "Find in the terminal", icon: icSearch, target: forView, keys: []chord{keyFind},
+		run: onView(func(v *termView, _ layout.Context) { v.startFind() }),
 	},
 	{help: "Connect to a host over SSH", label: "Connect to a host", icon: icServer, keys: []chord{keyConnect}, run: do((*guiApp).openConnect)},
 	// Ctrl+Insert and Shift+Insert too, as in other terminals: Omarchy's
@@ -280,7 +293,6 @@ type shortcutSection struct {
 var shortcutSectionOf = map[string]string{
 	"New session":                            "Sessions",
 	"Previous or next session":               "Sessions",
-	"Search sessions":                        "Sessions",
 	"Go to the next session waiting for you": "Sessions",
 	"Rename the session":                     "Sessions",
 	"Stop the session in the pane":           "Sessions",
@@ -292,6 +304,7 @@ var shortcutSectionOf = map[string]string{
 	"Zoom the pane, or show the split again": "Panes",
 
 	"Copy, paste":                           "Terminal",
+	"Find in the terminal and its history":  "Terminal",
 	"Copy":                                  "Terminal",
 	"Paste":                                 "Terminal",
 	"Scroll the history":                    "Terminal",

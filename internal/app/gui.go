@@ -1364,6 +1364,8 @@ func (g *guiApp) pasteText(data []byte) {
 		g.filesInsert(pasted)
 	case g.shownPreview() != nil:
 		g.shownPreview().text(pasted)
+	case g.findView() != nil:
+		g.findView().find.field.insert(pasted)
 	}
 }
 
@@ -1379,7 +1381,7 @@ func (g *guiApp) keyPress(gtx layout.Context, ev key.Event) {
 		ev.Name == key.NameInsert && ev.Modifiers&chordMods == key.ModShift
 	inDialog, preview := g.dlg() != nil, g.preview
 	switch {
-	case pasteKey && (inDialog || g.focus != focusMain || g.shownPreview() != nil):
+	case pasteKey && (inDialog || g.focus != focusMain || g.shownPreview() != nil || g.findView() != nil):
 		if !g.systemPaste(g.pasteText) {
 			gtx.Execute(clipboard.ReadCmd{Tag: &g.keyTag})
 		}
@@ -1394,6 +1396,8 @@ func (g *guiApp) keyPress(gtx layout.Context, ev key.Event) {
 		g.filesKey(ev)
 	case g.shownPreview() != nil:
 		g.shownPreview().key(g, gtx, ev)
+	case g.findView() != nil:
+		g.findView().findKey(gtx, ev)
 	default:
 		g.keyToPane(ev)
 	}
@@ -1429,6 +1433,8 @@ func (g *guiApp) edit(ev key.EditEvent) {
 		g.filesInsert(ev.Text)
 	case g.shownPreview() != nil:
 		g.shownPreview().text(ev.Text)
+	case g.findView() != nil:
+		g.findView().find.field.insert(ev.Text)
 	default:
 		if v := g.focusedView(); v != nil {
 			v.text(ev.Text)

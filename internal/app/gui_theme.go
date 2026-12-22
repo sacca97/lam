@@ -24,6 +24,7 @@ type guiTheme struct {
 	Text, TextDim, TextFaint                               color.NRGBA
 	Accent, AccentText, Idle, Unread, Danger               color.NRGBA
 	TermFg, TermBg, Cursor, Selection                      color.NRGBA
+	Match, MatchCurrent                                    color.NRGBA // over the text found, and over the match gone to
 	Palette16                                              [16]color.NRGBA
 	// Tags colour a session's square. They stay clear of the state colours
 	// (red, yellow, teal, green), so a square is never read as a state.
@@ -87,6 +88,7 @@ func (t *guiTheme) applyLight() {
 	t.Accent, t.AccentText = rgb(0x2a7f53), rgb(0xffffff)
 	t.Idle, t.Unread, t.Danger = rgb(0xaeb3bb), rgb(0xd0603f), rgb(0xd0372f)
 	t.TermFg, t.TermBg, t.Cursor, t.Selection = rgb(0x24272d), rgb(0xffffff), rgb(0x2f8a5b), rgb(0xbad7f5)
+	t.Match, t.MatchCurrent = color.NRGBA{R: 0xe0, G: 0xa8, B: 0x00, A: 70}, color.NRGBA{R: 0xd9, G: 0x74, B: 0x00, A: 80}
 	t.Tags = [5]color.NRGBA{rgb(0x2563c4), rgb(0x8a3fb0), rgb(0xc2417f), rgb(0x5458d0), rgb(0x5f6b80)}
 	t.Palette16 = [16]color.NRGBA{
 		rgb(0x24272d), rgb(0xc9302c), rgb(0x2e8b4a), rgb(0x9a6b00),
@@ -98,29 +100,31 @@ func (t *guiTheme) applyLight() {
 
 func darkGUITheme() guiTheme {
 	return guiTheme{
-		Dark:       true,
-		Shadow:     1,
-		Scrim:      color.NRGBA{R: 13, G: 14, B: 16, A: 170},
-		Bg:         rgb(0x0d0e10),
-		Sidebar:    rgb(0x121316),
-		Raised:     rgb(0x16181b),
-		Surface:    rgb(0x1a1c20),
-		Selected:   rgb(0x23262b),
-		Hover:      rgb(0x1c1e22),
-		Divider:    rgb(0x24272c),
-		Border:     rgb(0x2b2e34),
-		Text:       rgb(0xe7e8eb),
-		TextDim:    rgb(0xadb1b7),
-		TextFaint:  rgb(0x8a8e96),
-		Accent:     rgb(0x7dc69a),
-		AccentText: rgb(0x0b1610),
-		Idle:       rgb(0x4a4f57),
-		Unread:     rgb(0xe8866f),
-		Danger:     rgb(0xe5534b),
-		TermFg:     rgb(0xd8dbe1),
-		TermBg:     rgb(0x0d0e10),
-		Cursor:     rgb(0xcfe9d9),
-		Selection:  rgb(0x264f78),
+		Dark:         true,
+		Shadow:       1,
+		Scrim:        color.NRGBA{R: 13, G: 14, B: 16, A: 170},
+		Bg:           rgb(0x0d0e10),
+		Sidebar:      rgb(0x121316),
+		Raised:       rgb(0x16181b),
+		Surface:      rgb(0x1a1c20),
+		Selected:     rgb(0x23262b),
+		Hover:        rgb(0x1c1e22),
+		Divider:      rgb(0x24272c),
+		Border:       rgb(0x2b2e34),
+		Text:         rgb(0xe7e8eb),
+		TextDim:      rgb(0xadb1b7),
+		TextFaint:    rgb(0x8a8e96),
+		Accent:       rgb(0x7dc69a),
+		AccentText:   rgb(0x0b1610),
+		Idle:         rgb(0x4a4f57),
+		Unread:       rgb(0xe8866f),
+		Danger:       rgb(0xe5534b),
+		TermFg:       rgb(0xd8dbe1),
+		TermBg:       rgb(0x0d0e10),
+		Cursor:       rgb(0xcfe9d9),
+		Selection:    rgb(0x264f78),
+		Match:        color.NRGBA{R: 0xe5, G: 0xc0, B: 0x7b, A: 60},
+		MatchCurrent: color.NRGBA{R: 0xf0, G: 0x9a, B: 0x3c, A: 80},
 		Palette16: [16]color.NRGBA{
 			rgb(0x22252b), rgb(0xe06c75), rgb(0x8cc88c), rgb(0xe5c07b),
 			rgb(0x61afef), rgb(0xc678dd), rgb(0x56b6c2), rgb(0xc8ccd4),

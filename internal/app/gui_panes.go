@@ -650,14 +650,15 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name sessionRef, r image.Rectang
 	}
 	gp.seen, gp.rect = true, full
 	gp.view.noSmooth = g.settings.NoSmoothScroll
-	gp.view.noPredict = g.settings.NoPredictTyping
 	gp.view.scrollSpeed = g.settings.GUIScrollSpeed
 	gp.view.setFont(tf)
 	cols, rows = gp.view.gridSize(inner.Size())
 	if gp.p.em.Width() != cols || gp.p.em.Height() != rows {
 		gp.p.resize(cols, rows)
 	}
-	g.drawView(gtx, gp.view, inner, focused && g.focus == focusMain && g.shownPreview() == nil)
+	keys := focused && g.focus == focusMain && g.shownPreview() == nil
+	g.drawView(gtx, gp.view, inner, keys && (gp.view.find == nil || !gp.view.find.typing))
+	g.layoutFind(gtx, name, gp.view, full, inner.Min, keys)
 	if multi {
 		g.layoutPaneGrip(gtx, name, gp, full)
 	}

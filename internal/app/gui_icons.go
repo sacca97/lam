@@ -66,6 +66,7 @@ const (
 	icChevronLeft
 	icChevronRight
 	icChevronDown
+	icChevronUp
 	icMonitor
 	icPower
 	icTakeOut
@@ -113,6 +114,7 @@ var iconSource = map[iconID][]string{
 	icChevronLeft:  {"m15 18-6-6 6-6"},
 	icChevronRight: {"m9 18 6-6-6-6"},
 	icChevronDown:  {"m6 9 6 6 6-6"},
+	icChevronUp:    {"m18 15-6-6-6 6"},
 	icMonitor:      {lucideRect(2, 3, 20, 14, 2), "M8 21h8", "M12 17v4"},
 	icPower:        {"M12 2v10", "M18.4 6.6a9 9 0 1 1-12.77.04"},
 	icRefresh:      {"M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8", "M21 3v5h-5"}, // rotate-cw

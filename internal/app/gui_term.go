@@ -103,23 +103,13 @@ type termView struct {
 
 	contrast *contrastCache
 	style    ghosttyStyle
-
-	// Typing shown before a host far away has answered (gui_predict.go);
-	// predict is nil for a session of this machine.
-	predict    *predictor
-	noPredict  bool
-	early      *prediction
-	earlyAt    time.Time
-	earlyRow   int
-	earlyLine  termLine // the cursor's row with it
-	earlyCells []termCell
-	earlyFont  *termFont
+	find     *termFind // the search, nil without one (gui_find.go)
 }
 
 type termModes struct {
 	mouse, buttonMouse, anyMouse  bool
 	altScreen, altScroll, cursorK bool
-	bracketed, focus, syncing     bool
+	bracketed, focus              bool
 }
 
 // termLine is one screen row: its cells as last read, and the image they
@@ -209,12 +199,8 @@ func (v *termView) attach(p *embedded) {
 	}
 	v.detach()
 	v.pane = p
-	v.predict, v.early = nil, nil
 	if p == nil {
 		return
-	}
-	if p.remote {
-		v.predict = &predictor{}
 	}
 	v.rs, _ = gh.NewRenderState()
 	if v.rs != nil {
@@ -251,6 +237,7 @@ func (v *termView) applyColors() {
 }
 
 func (v *termView) detach() {
+	v.dropSearch()
 	if v.kev != nil {
 		v.kev.Close()
 	}
@@ -292,7 +279,6 @@ func (v *termView) key(name key.Name, mods key.Modifiers) bool {
 		return false
 	}
 	if v.sendInput(out) {
-		v.predictKey(name, mods)
 		v.typed()
 	}
 	return true
@@ -304,7 +290,6 @@ func (v *termView) text(s string) {
 		return
 	}
 	if v.sendInput([]byte(s)) {
-		v.predictText(s)
 		v.typed()
 	}
 }
@@ -346,9 +331,11 @@ func (v *termView) update() {
 	}
 	var dirty gh.RenderStateDirty
 	v.withTerminal(func(t *gh.Terminal) {
+		v.updateFind(t) // may scroll to a match
 		_ = v.rs.Update(t)
 		dirty, _ = v.rs.Dirty()
 		v.readModes(t)
+		v.readHits(t)
 	})
 	if g := v.fb.gen.Load(); g != v.fbGen {
 		v.fbGen, v.full = g, true
@@ -392,10 +379,6 @@ func (v *termView) readScreenState() {
 	if int(cols) != v.cols || int(rows) != v.rows || len(v.lines) != int(rows)+1 {
 		v.cols, v.rows = int(cols), int(rows)
 		v.lines = make([]termLine, v.rows+1) // [0] is the row above the viewport
-		v.earlyLine = termLine{}
-		if v.predict != nil {
-			v.predict.reset()
-		}
 		v.full = true
 	}
 }
@@ -474,7 +457,6 @@ func (v *termView) readModes(t *gh.Terminal) {
 		cursorK:     mode(gh.ModeDECCKM),
 		bracketed:   mode(gh.ModeBracketedPaste),
 		focus:       mode(gh.ModeFocusEvent),
-		syncing:     mode(gh.ModeSyncOutput),
 		altScreen:   screen == gh.ScreenAlternate,
 	}
 	v.modes.mouse = v.modes.buttonMouse || v.modes.anyMouse || mode(gh.ModeNormalMouse) || mode(gh.ModeX10Mouse)
@@ -946,7 +928,6 @@ func (v *termView) Layout(gtx layout.Context, focused bool) layout.Dimensions {
 	if v.pane == nil || v.font == nil {
 		return layout.Dimensions{Size: size}
 	}
-	v.updatePrediction(gtx)
 	defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
 
 	// The pointer area: text selection cursor over the grid.
@@ -964,9 +945,6 @@ func (v *termView) Layout(gtx layout.Context, focused bool) layout.Dimensions {
 		if !line.valid || (i == 0 && sub == 0) {
 			continue
 		}
-		if v.early != nil && i == v.earlyRow+1 {
-			line = &v.earlyLine
-		}
 		st := op.Offset(image.Pt(0, (i-1)*ch+sub)).Push(gtx.Ops)
 		cl := clip.Rect{Max: line.op.Size()}.Push(gtx.Ops)
 		line.op.Add(gtx.Ops)
@@ -974,6 +952,7 @@ func (v *termView) Layout(gtx layout.Context, focused bool) layout.Dimensions {
 		cl.Pop()
 		st.Pop()
 	}
+	v.drawHits(gtx, cw, ch, sub)
 	v.drawLink(gtx, cw, ch, sub)
 	v.drawCursor(gtx, focused, cw, ch)
 	v.drawScrollbar(gtx, size)
@@ -983,12 +962,8 @@ func (v *termView) Layout(gtx layout.Context, focused bool) layout.Dimensions {
 const cursorBlink = 530 * time.Millisecond
 
 func (v *termView) drawCursor(gtx layout.Context, focused bool, cw, ch int) {
-	c, lines := v.cursor, v.lines
-	if v.early != nil { // after what is shown early, whether the program shows one or not
-		c.ViewportX, c.ViewportY = uint16(v.early.cursor), uint16(v.earlyRow)
-		c.WideTail, c.Visible = false, true
-	}
-	if !c.ViewportHasValue || !c.Visible || int(c.ViewportY)+1 >= len(lines) {
+	c := v.cursor
+	if !c.ViewportHasValue || !c.Visible || int(c.ViewportY)+1 >= len(v.lines) {
 		return
 	}
 	if focused && c.Blinking && v.blinkOff(gtx) {
@@ -999,11 +974,7 @@ func (v *termView) drawCursor(gtx layout.Context, focused bool, cw, ch int) {
 		x--
 	}
 	cell := termCell{span: 1}
-	cells := lines[y+1].cells
-	if v.early != nil {
-		cells = v.earlyLine.cells
-	}
-	if x < len(cells) {
+	if cells := v.lines[y+1].cells; x < len(cells) {
 		cell = cells[x]
 	}
 	col := v.cursorColor()
@@ -1248,6 +1219,9 @@ func (v *termView) hover(gtx layout.Context, ev pointer.Event, cell, size image.
 func (v *termView) press(gtx layout.Context, ev pointer.Event, size image.Point) {
 	if v.onPress != nil {
 		v.onPress()
+	}
+	if v.find != nil {
+		v.find.typing = false // the bar stays, with its matches
 	}
 	cell, primary := v.cellAt(ev.Position), ev.Buttons.Contain(pointer.ButtonPrimary)
 	if track, thumb, onBar := v.scrollbarAt(gtx, size, ev.Position); onBar && primary {
@@ -1657,9 +1631,6 @@ func (v *termView) pasteBytes(data []byte) error {
 	}
 	if err := v.pane.queueFrame(framePasteStart, out); err != nil {
 		return err
-	}
-	if v.predict != nil {
-		v.predict.other()
 	}
 	v.clearSelection()
 	v.scrollToBottom()
