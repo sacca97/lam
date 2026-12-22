@@ -73,20 +73,31 @@ SDKFLAGS=""
 LDF="-F$STUBS -L$STUBS"
 [ -z "$SDK" ] || LDF="-F$SDK/System/Library/Frameworks -L$SDK/usr/lib"
 
-# Go passes "-framework CoreFoundation" once for every package that needs it
-# and Zig's linker records each one, which dyld rejects as a duplicate dylib.
-# The wrapper keeps the first of each framework.
+# Go passes "-framework CoreFoundation" and "-lobjc" once for every package
+# that needs them, and Zig's linker records each one, which dyld rejects as a
+# duplicate dylib. The wrapper keeps the first of each framework and library.
 cat > "$STUBS/cc" <<EOF
 #!/bin/sh
 n=\$#
-seen=" "
+seen_fw=" "
+seen_lib=" "
 while [ \$n -gt 0 ]; do
     a="\$1"; shift; n=\$((n - 1))
     if [ "\$a" = -framework ] && [ \$n -gt 0 ]; then
         name="\$1"; shift; n=\$((n - 1))
-        case "\$seen" in *" \$name "*) continue ;; esac
-        seen="\$seen\$name "
+        case "\$seen_fw" in *" \$name "*) continue ;; esac
+        seen_fw="\$seen_fw\$name "
         set -- "\$@" -framework "\$name"
+    elif [ "\$a" = -l ] && [ \$n -gt 0 ]; then
+        name="\$1"; shift; n=\$((n - 1))
+        case "\$seen_lib" in *" \$name "*) continue ;; esac
+        seen_lib="\$seen_lib\$name "
+        set -- "\$@" -l "\$name"
+    elif [ "\${a#-l}" != "\$a" ]; then
+        name="\${a#-l}"
+        case "\$seen_lib" in *" \$name "*) continue ;; esac
+        seen_lib="\$seen_lib\$name "
+        set -- "\$@" "\$a"
     else
         set -- "\$@" "\$a"
     fi
@@ -98,4 +109,27 @@ chmod +x "$STUBS/cc"
 PKG_CONFIG_PATH="$PREFIX/share/pkgconfig" GOOS=darwin GOARCH=arm64 CGO_ENABLED=1 CC="$STUBS/cc" \
     CGO_LDFLAGS="$LDF" \
     go build ${TAGS:+-tags "$TAGS"} -trimpath -ldflags "-s -w -X github.com/sacca97/lam/internal/app.version=$VERSION" -o "$OUT" ./cmd/lam
+
+# Fail fast if the Mach-O header has any duplicate LC_LOAD_DYLIB entries (dyld aborts on launch).
+python3 - "$OUT" <<'PY'
+import struct, sys
+with open(sys.argv[1], "rb") as f:
+    data = f.read()
+magic, _, _, _, ncmds, _, _, _ = struct.unpack_from("<IIIIIIII", data, 0)
+if magic != 0xFEEDFACF:
+    sys.exit(0)
+off, seen, dups = 32, set(), []
+for _ in range(ncmds):
+    cmd, cmdsize = struct.unpack_from("<II", data, off)
+    if cmd in (0xC, 0x80000018, 0x8000001F):
+        name_off = struct.unpack_from("<I", data, off + 8)[0]
+        end = data.find(b"\x00", off + name_off, off + cmdsize)
+        name = data[off + name_off:end].decode()
+        if name in seen:
+            dups.append(name)
+        seen.add(name)
+    off += cmdsize
+if dups:
+    sys.exit(f"duplicate linked dylib(s) in {sys.argv[1]}: {', '.join(dups)}")
+PY
 echo "  built $OUT ($VERSION)"
