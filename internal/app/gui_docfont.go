@@ -4,6 +4,7 @@ package app
 
 import (
 	"bytes"
+	"image"
 	"image/color"
 	"os"
 	"runtime"
@@ -45,6 +46,37 @@ type docShaped struct {
 type docFonts struct {
 	shaper   *text.Shaper
 	now, old map[docShapeKey]docShaped
+	emoji    map[docEmojiKey]paint.ImageOp
+}
+
+type docEmojiKey struct {
+	text string
+	px   int
+}
+
+// drawDocEmoji draws an emoji of a page in the middle of r, false when there
+// is no picture of it (yet).
+func (g *guiApp) drawDocEmoji(gtx layout.Context, it mdItem, r image.Rectangle) bool {
+	k := docEmojiKey{it.Text, int(it.Size*1.2 + 0.5)}
+	img, ok := g.docFonts.emoji[k]
+	if !ok {
+		f := g.fb.emojiFont()
+		if f == nil {
+			return false
+		}
+		if pic := f.picture(it.Text, k.px); pic != nil {
+			img = paint.NewImageOp(pic)
+		}
+		if g.docFonts.emoji == nil || len(g.docFonts.emoji) >= 512 {
+			g.docFonts.emoji = map[docEmojiKey]paint.ImageOp{}
+		}
+		g.docFonts.emoji[k] = img
+	}
+	if img == (paint.ImageOp{}) {
+		return false
+	}
+	drawImage(gtx, img, image.Pt((r.Min.X+r.Max.X-k.px)/2, (r.Min.Y+r.Max.Y-k.px)/2))
+	return true
 }
 
 // docShaperOnce is the shaper of the text of files, made the first time.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/draw"
 	"io"
 	"math"
 	"os"
@@ -90,7 +91,8 @@ type termView struct {
 	writeClipboard func(string) bool
 	onInputError   func(error)
 	lastInputError time.Time
-	link           *shownLink  // the link under the pointer, nil when none
+	link           *shownLink // the link under the pointer, nil when none
+	showTarget     func(gtx layout.Context, size image.Point, dest string, top bool)
 	linkKey        func() bool // whether Ctrl (or Cmd) is down now
 	// Smooth scrolling: sub is how many pixels of the row above the viewport
 	// show at the top, and pending is scrolling still to animate, in pixels
@@ -103,7 +105,11 @@ type termView struct {
 
 	contrast *contrastCache
 	style    ghosttyStyle
-	find     *termFind // the search, nil without one (gui_find.go)
+
+	images    termImages
+	preedit   preedit
+	ligatures bool      // characters such as => are drawn joined, as the font has them
+	find      *termFind // the search, nil without one (gui_find.go)
 }
 
 type termModes struct {
@@ -238,6 +244,8 @@ func (v *termView) applyColors() {
 
 func (v *termView) detach() {
 	v.dropSearch()
+	v.images.close()
+	v.preedit = preedit{}
 	if v.kev != nil {
 		v.kev.Close()
 	}
@@ -332,8 +340,10 @@ func (v *termView) update() {
 	var dirty gh.RenderStateDirty
 	v.withTerminal(func(t *gh.Terminal) {
 		v.updateFind(t) // may scroll to a match
+		v.images.animate(t)
 		_ = v.rs.Update(t)
 		dirty, _ = v.rs.Dirty()
+		v.images.read(v.rs, t)
 		v.readModes(t)
 		v.readHits(t)
 	})
@@ -606,6 +616,9 @@ func (v *termView) readCellText(c *termCell) bool {
 		// would otherwise make a string per cell on every redraw.
 		t, ok := v.graphemes[string(v.gbuf)] // looking up does not allocate
 		if !ok {
+			if strings.HasPrefix(string(v.gbuf), imagePlaceholder) {
+				return false // a picture is drawn there
+			}
 			if v.graphemes == nil || len(v.graphemes) >= 4096 {
 				v.graphemes = make(map[string]string)
 			}
@@ -759,9 +772,20 @@ func (v *termView) drawRow(line *termLine) {
 		line.buf[line.cur] = img
 	}
 	fillRowBackground(img, line.cells, cw, rgbOf(v.colors.Background))
+	joined := 0 // cells before it are part of a ligature drawn already
 	for x, c := range line.cells {
-		if c.skip || c.text == "" {
+		if c.skip || c.text == "" || x < joined {
 			continue
+		}
+		if v.ligatures && ligates(c.text) {
+			if g, n := f.ligature(line.cells[x:]); g != nil {
+				stamp(img, g, x*cw, c.fg)
+				joined = x + n
+				continue
+			} else if n > 1 { // looked at whole: none of it joins
+				joined = v.drawCells(img, line.cells, x, x+n)
+				continue
+			}
 		}
 		if g := f.glyph(c.text, c.style, int(c.span)); g != nil {
 			stamp(img, g, x*cw, c.fg)
@@ -780,6 +804,16 @@ func (v *termView) drawRow(line *termLine) {
 	line.op = paint.NewImageOp(img)
 	line.op.Filter = paint.FilterNearest
 	line.valid = true
+}
+
+// drawCells draws the characters of cells from to to, and returns to.
+func (v *termView) drawCells(img *image.RGBA, cells []termCell, from, to int) int {
+	for x := from; x < to; x++ {
+		if g := v.font.glyph(cells[x].text, cells[x].style, 1); g != nil {
+			stamp(img, g, x*v.font.cellW, cells[x].fg)
+		}
+	}
+	return to
 }
 
 // fillRowBackground paints adjacent cells with the same color in one pass.
@@ -810,6 +844,10 @@ func fillRowBackground(img *image.RGBA, cells []termCell, cellW int, bg color.NR
 // interface for every glyph.
 func stamp(img *image.RGBA, g *glyphMask, x int, c color.NRGBA) {
 	at := image.Pt(x+g.off.X, g.off.Y)
+	if g.img != nil {
+		draw.Draw(img, g.img.Rect.Add(at), g.img, image.Point{}, draw.Over)
+		return
+	}
 	r := g.mask.Rect.Add(at).Intersect(img.Rect)
 	if r.Empty() {
 		return
@@ -952,9 +990,14 @@ func (v *termView) Layout(gtx layout.Context, focused bool) layout.Dimensions {
 		cl.Pop()
 		st.Pop()
 	}
+	v.drawImages(gtx, cw, ch, sub)
 	v.drawHits(gtx, cw, ch, sub)
 	v.drawLink(gtx, cw, ch, sub)
-	v.drawCursor(gtx, focused, cw, ch)
+	if v.preedit.text == "" {
+		v.drawCursor(gtx, focused, cw, ch)
+	}
+	v.drawPreedit(gtx, cw, ch)
+	v.drawLinkTarget(gtx, size)
 	v.drawScrollbar(gtx, size)
 	return layout.Dimensions{Size: size}
 }
@@ -1684,5 +1727,13 @@ func (v *termView) drawLink(gtx layout.Context, cw, ch, sub int) {
 		area := clip.Rect(r).Push(gtx.Ops)
 		pointer.CursorPointer.Add(gtx.Ops)
 		area.Pop()
+	}
+}
+
+// drawLinkTarget says where the link under the pointer goes, in the pane's
+// corner, when its text need not say so.
+func (v *termView) drawLinkTarget(gtx layout.Context, size image.Point) {
+	if l := v.link; l != nil && l.named && v.showTarget != nil {
+		v.showTarget(gtx, size, l.tok, l.row >= v.rows-2)
 	}
 }

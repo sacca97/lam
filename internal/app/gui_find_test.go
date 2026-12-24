@@ -41,7 +41,7 @@ func press(g *guiApp, name key.Name, mods key.Modifiers) {
 
 func typeText(g *guiApp, s string) {
 	g.lastMods = 0
-	g.edit(key.EditEvent{Text: s})
+	g.typeText(s, false)
 }
 
 // settle draws frames until the search is over.

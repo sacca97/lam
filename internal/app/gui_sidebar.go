@@ -266,6 +266,8 @@ func (g *guiApp) layoutSearch(gtx layout.Context, r image.Rectangle) {
 	drawIcon(gtx, icSearch, image.Pt(gtx.Dp(sp3)+is/2, h/2), is, g.th.TextFaint)
 	tx := gtx.Dp(sp3+sp2) + is
 	g.filterEd.sync(g.filter)
+	g.origin = g.origin.Add(r.Min)
+	defer func() { g.origin = g.origin.Sub(r.Min) }()
 	if g.fieldText(gtx, &g.filterEd, image.Rect(tx, 0, r.Dx()-gtx.Dp(28), h), g.th.SmallSize, "Search", focused) {
 		g.focus = focusFilter
 	}

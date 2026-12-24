@@ -420,6 +420,7 @@ func (g *guiApp) adoptPane(name sessionRef, p *embedded) *guiPane {
 	v := newTermView(&g.th, g.fb, &g.contrast)
 	v.onPress = func() { g.focusPane(name) }
 	v.onLink = func(tok string) bool { return g.openTerminalLink(name, tok) }
+	v.showTarget = g.linkTargetLabel
 	v.onPasteError = func(err error) { g.say("Paste failed: %v", err) }
 	v.readClipboard, v.writeClipboard = g.systemPaste, g.copySelection
 	v.agentInFront = func() bool {
@@ -650,6 +651,9 @@ func (g *guiApp) layoutLeaf(gtx layout.Context, name sessionRef, r image.Rectang
 	}
 	gp.seen, gp.rect = true, full
 	gp.view.noSmooth = g.settings.NoSmoothScroll
+	if on := !g.settings.NoLigatures; on != gp.view.ligatures {
+		gp.view.ligatures, gp.view.full = on, true
+	}
 	gp.view.scrollSpeed = g.settings.GUIScrollSpeed
 	gp.view.setFont(tf)
 	cols, rows = gp.view.gridSize(inner.Size())

@@ -296,3 +296,22 @@ func (g *guiApp) iconButton(gtx layout.Context, id clickID, r image.Rectangle, t
 	icon(gtx, image.Pt((r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2), fg)
 	return clicked
 }
+
+// linkTargetLabel shows where a link goes in the bottom left corner of a
+// pane, as browsers do; at the top when the link is down there itself.
+func (g *guiApp) linkTargetLabel(gtx layout.Context, size image.Point, dest string, top bool) {
+	padX, h := gtx.Dp(sp2), gtx.Dp(24)
+	maxW := size.X*3/4 - 2*padX
+	_, tw, _ := g.shape(gtx, g.th.TinySize, font.Normal, dest, maxW)
+	y := size.Y - h
+	if top {
+		y = 0
+	}
+	r := image.Rect(0, y, min(tw, maxW)+2*padX, y+h)
+	g.surface(gtx, r, radSm, g.th.Raised, g.th.Border)
+	g.drawTextMid(gtx, image.Pt(padX, y+h/2), g.th.TinySize, font.Normal, g.th.TextDim, dest, maxW)
+}
+
+func offsetBy(gtx layout.Context, p image.Point) op.TransformStack {
+	return op.Offset(p).Push(gtx.Ops)
+}

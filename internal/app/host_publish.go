@@ -11,6 +11,7 @@ import "time"
 type paneShown struct {
 	reading paneReading
 	cwd     string
+	branch  string
 	title   string
 	notice  string
 	unread  bool
@@ -23,6 +24,9 @@ func (h *hostSession) publish(w *paneWatch, r paneReading) {
 	clients := len(h.clients)
 	h.mu.Unlock()
 	now := paneShown{reading: r, cwd: h.metaSnapshot().CWD, title: h.shownTitle(r), unread: h.unread.Load(), clients: clients}
+	if b := h.branch.Load(); b != nil {
+		now.branch = *b
+	}
 	if n := h.notice.Load(); n != nil {
 		now.notice = n.Text
 	}

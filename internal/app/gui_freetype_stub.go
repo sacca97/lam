@@ -6,4 +6,7 @@ package app
 // draws them unhinted.
 type ftFace = xFace
 
+// haveFreeType says whether fonts are drawn with FreeType.
+const haveFreeType = false
+
 func openFTFace(*fontFile, float64, bool, bool) *ftFace { return nil }

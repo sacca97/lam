@@ -116,6 +116,7 @@ func (g *guiApp) openPreview(ref sessionRef, file string, line int) {
 	if d := g.openDrawer(); d != nil {
 		d.reveal(g, file)
 	}
+	g.filesOver = false // it would hide the document
 	p.load(g)
 }
 
@@ -207,13 +208,13 @@ func (p *previewPane) follow(g *guiApp, gtx layout.Context) {
 	}()
 }
 
-// asMarkdown is whether the page a markdown file makes is shown, not its text.
-func (p *previewPane) asMarkdown() bool {
-	return p.doc != nil && p.doc.kind == previewMarkdown && !p.raw
+// asPage is whether the page a markdown or LaTeX file makes is shown, not its text.
+func (p *previewPane) asPage() bool {
+	return p.doc != nil && p.doc.page() && !p.raw
 }
 
 func (p *previewPane) asText() bool {
-	return p.doc != nil && (p.doc.kind == previewText || p.doc.kind == previewMarkdown && p.raw)
+	return p.doc != nil && (p.doc.kind == previewText || p.doc.page() && p.raw)
 }
 
 func (p *previewPane) toggleRaw() {
@@ -358,21 +359,24 @@ func (p *previewPane) layoutHeader(g *guiApp, gtx layout.Context, r image.Rectan
 		g.closePreview()
 		return
 	}
-	if p.host != "" && btn("download", "Download", icDownload) {
+	if p.host != "" && r.Dx() > gtx.Dp(300) && btn("download", "Download", icDownload) {
 		g.download(p.host, p.path)
 	}
-	if btn("copy", "Copy path", icRestore) {
+	if r.Dx() > gtx.Dp(360) && btn("copy", "Copy path", icRestore) {
 		g.toClipboard(gtx, p.path)
 	}
-	hasText := (p.asText() || p.asMarkdown()) && p.doc.data != ""
-	if hasText && btn("find", "Find  "+macOr("⌘F", "Ctrl+F"), icSearch) {
+	// The name first: with little room, what else can be done with the file
+	// gives way to it. Its keys work all the same.
+	room := func(dp int) bool { return x-r.Min.X-gtx.Dp(18) > gtx.Dp(unit.Dp(dp)) }
+	hasText := (p.asText() || p.asPage()) && p.doc.data != ""
+	if hasText && room(140) && btn("find", "Find  "+macOr("⌘F", "Ctrl+F"), icSearch) {
 		if p.finding {
 			p.finding, p.hits = false, nil
 		} else {
 			p.startFind(g)
 		}
 	}
-	if p.doc != nil && p.doc.kind == previewMarkdown {
+	if p.doc != nil && p.doc.page() && room(180) {
 		label := map[bool]string{false: "Raw", true: "Page"}[p.raw]
 		bw, hit := g.button(gtx, clickID{name: "preview-raw"}, label, image.Pt(x-gtx.Dp(4), cy), true, btnToast)
 		x -= bw + gtx.Dp(8)
@@ -384,12 +388,12 @@ func (p *previewPane) layoutHeader(g *guiApp, gtx layout.Context, r image.Rectan
 		x = p.layoutFind(g, gtx, x-gtx.Dp(4), cy, r.Dx()/3)
 	}
 	left := r.Min.X + gtx.Dp(18)
-	room := x - left - gtx.Dp(12)
-	if room < gtx.Dp(20) {
+	free := x - left - gtx.Dp(12)
+	if free < gtx.Dp(20) {
 		return
 	}
-	tw := g.drawTextMid(gtx, image.Pt(left, cy), g.th.UISize, font.SemiBold, g.th.Text, path.Base(p.path), room)
-	if rest := room - tw - gtx.Dp(12); rest > gtx.Dp(60) {
+	tw := g.drawTextMid(gtx, image.Pt(left, cy), g.th.UISize, font.SemiBold, g.th.Text, path.Base(p.path), free)
+	if rest := free - tw - gtx.Dp(12); rest > gtx.Dp(60) {
 		g.drawTextMid(gtx, image.Pt(left+tw+gtx.Dp(12), cy), g.th.SmallSize, font.Normal, g.th.TextFaint, p.where(g), rest)
 	}
 }
@@ -467,7 +471,7 @@ func (p *previewPane) layoutBody(g *guiApp, gtx layout.Context, r image.Rectangl
 		p.contentH = 0
 		p.drawImage(gtx, view)
 		return
-	case p.asMarkdown():
+	case p.asPage():
 		p.layoutMarkdown(g, gtx, view)
 	default:
 		p.layoutRows(g, gtx, view)
@@ -486,7 +490,7 @@ func (p *previewPane) layoutBody(g *guiApp, gtx layout.Context, r image.Rectangl
 	p.scrollY = max(0, min(p.scrollY, p.contentH-p.viewH))
 	p.origin.Y = float32(p.top(gtx)) - float32(int(p.scrollY))
 	p.links = p.links[:0]
-	if p.asMarkdown() {
+	if p.asPage() {
 		p.drawMarkdown(g, gtx)
 	} else {
 		p.drawRows(g, gtx, view)
@@ -498,7 +502,7 @@ func (p *previewPane) layoutBody(g *guiApp, gtx layout.Context, r image.Rectangl
 
 // top is the room over the first line.
 func (p *previewPane) top(gtx layout.Context) int {
-	if p.asMarkdown() {
+	if p.asPage() {
 		return gtx.Dp(24)
 	}
 	return gtx.Dp(10)
@@ -513,9 +517,13 @@ func (p *previewPane) drawImage(gtx layout.Context, view image.Rectangle) {
 	// Scaled down to fit; a small one is shown as big as it is.
 	k := min(float32(max(1, view.Dx()-2*pad))/float32(s.X), float32(max(1, view.Dy()-2*pad))/float32(s.Y), max(1, gtx.Metric.PxPerDp))
 	at := f32.Pt(float32(int((float32(view.Dx())-float32(s.X)*k)/2)), float32(int((float32(view.Dy())-float32(s.Y)*k)/2)))
+	drawScaled(gtx, p.doc.op, at, k)
+}
+
+func drawScaled(gtx layout.Context, img paint.ImageOp, at f32.Point, k float32) {
 	defer op.Affine(f32.AffineId().Scale(f32.Point{}, f32.Pt(k, k)).Offset(at)).Push(gtx.Ops).Pop()
-	defer clip.Rect{Max: s}.Push(gtx.Ops).Pop()
-	p.doc.op.Add(gtx.Ops)
+	defer clip.Rect{Max: img.Size()}.Push(gtx.Ops).Pop()
+	img.Add(gtx.Ops)
 	paint.PaintOp{}.Add(gtx.Ops)
 }
 
@@ -670,9 +678,14 @@ func (p *previewPane) layoutMarkdown(g *guiApp, gtx layout.Context, view image.R
 	p.origin.X = float32((view.Dx() - w) / 2)
 	if p.md == nil || float32(w) != p.mdW {
 		p.mdW, p.hasSel, p.dragging, p.refind = float32(w), false, false, true
-		p.md = layoutMarkdown([]byte(p.doc.data), p.mdW, px, func(s string, size float32, bold, italic, mono bool) float32 {
+		ruler := func(s string, size float32, bold, italic, mono bool) float32 {
 			return g.docShape(s, size, bold, italic, mono).w
-		})
+		}
+		if p.doc.tex != nil {
+			p.md = layoutLatex(p.doc.tex, p.mdW, px, ruler, newTexSetter())
+		} else {
+			p.md = layoutMarkdown([]byte(p.doc.data), p.mdW, px, ruler)
+		}
 	}
 	p.contentH = p.md.Height + float32(2*p.top(gtx))
 }
@@ -683,7 +696,15 @@ func (p *previewPane) drawMarkdown(g *guiApp, gtx layout.Context) {
 	slack := p.rowH * 3
 	for i, it := range p.md.Items {
 		y := it.Y + p.origin.Y
-		if y+it.H < -slack || y > p.viewH+slack {
+		over, under := float32(0), it.H
+		if it.Math != nil {
+			over, under = it.Math.Asc, it.Math.Desc
+		}
+		if y+under < -slack || y-over > p.viewH+slack {
+			continue
+		}
+		if it.Kind == mdPicture {
+			drawScaled(gtx, it.Pic.op, f32.Pt(p.origin.X+it.X, y), it.W/float32(max(1, it.Pic.op.Size().X)))
 			continue
 		}
 		col := g.th.docColor(it.Color)
@@ -692,10 +713,15 @@ func (p *previewPane) drawMarkdown(g *guiApp, gtx layout.Context) {
 			paint.FillShape(gtx.Ops, col, clip.UniformRRect(r, int(it.Radius+0.5)).Op(gtx.Ops))
 			continue
 		}
-		s := g.docShape(it.Text, it.Size, it.Bold, it.Italic, it.Mono)
 		x, base := p.origin.X+it.X, int(y+0.5)
-		line := image.Rect(int(x), base-int(it.Size), int(x+s.w+0.5), base+int(it.Size*0.32))
+		line := image.Rect(int(x), base-int(it.Size), int(x+g.itemWidth(it, len(it.Text))+0.5), base+int(it.Size*0.32))
+		if m := it.Math; m != nil {
+			line.Min.Y, line.Max.Y = min(line.Min.Y, base-int(m.Asc)), max(line.Max.Y, base+int(m.Desc+1))
+		}
 		band := func(from, to int, c color.NRGBA) {
+			if it.whole() && to > from {
+				from, to = 0, len(it.Text)
+			}
 			r := image.Rect(int(x+g.itemWidth(it, from)), line.Min.Y, int(x+g.itemWidth(it, to)+0.5), line.Max.Y)
 			paint.FillShape(gtx.Ops, c, clip.Rect(r).Op())
 		}
@@ -714,7 +740,11 @@ func (p *previewPane) drawMarkdown(g *guiApp, gtx layout.Context) {
 			}
 			band(from, to, g.th.Selection)
 		}
-		g.paintDoc(gtx, s, x, base, col)
+		if it.Math != nil {
+			it.Math.draw(gtx, x, float32(base), col, g.th.Danger)
+		} else if !it.Emoji || !g.drawDocEmoji(gtx, it, line) {
+			g.paintDoc(gtx, g.docShape(it.Text, it.Size, it.Bold, it.Italic, it.Mono), x, base, col)
+		}
 		rule := func(y int) {
 			paint.FillShape(gtx.Ops, col, clip.Rect(image.Rect(line.Min.X, y, line.Max.X, y+max(1, gtx.Dp(1)))).Op())
 		}
@@ -732,6 +762,12 @@ func (p *previewPane) drawMarkdown(g *guiApp, gtx layout.Context) {
 
 // itemWidth is how far into a text item its first off bytes reach.
 func (g *guiApp) itemWidth(it mdItem, off int) float32 {
+	if it.whole() {
+		if off <= 0 {
+			return 0
+		}
+		return it.W
+	}
 	return g.docShape(it.Text[:max(0, min(off, len(it.Text)))], it.Size, it.Bold, it.Italic, it.Mono).w
 }
 
@@ -753,6 +789,22 @@ func (t *guiTheme) docColor(c color.NRGBA) color.NRGBA {
 	}
 	if k, ok := mdSyn[c]; ok {
 		return t.synColor(k)
+	}
+	return readableOn(c, t.Raised, t.Text)
+}
+
+// readableOn is a colour a document chose, nearer to the text's until it can
+// be read on the page.
+func readableOn(c, page, text color.NRGBA) color.NRGBA {
+	lum := func(c color.NRGBA) float32 {
+		return 0.2126*float32(c.R) + 0.7152*float32(c.G) + 0.0722*float32(c.B)
+	}
+	mix := func(a, b uint8) uint8 { return uint8((int(a)*3 + int(b)) / 4) }
+	for range 6 {
+		if d := lum(c) - lum(page); d > 95 || d < -95 {
+			break
+		}
+		c = color.NRGBA{R: mix(c.R, text.R), G: mix(c.G, text.G), B: mix(c.B, text.B), A: 255}
 	}
 	return c
 }
@@ -792,7 +844,7 @@ func (p *previewPane) followLink(g *guiApp, dest string) {
 // Finding.
 
 func (p *previewPane) startFind(g *guiApp) {
-	if !p.asText() && !p.asMarkdown() || p.doc.data == "" {
+	if !p.asText() && !p.asPage() || p.doc.data == "" {
 		return
 	}
 	g.focus = focusMain
@@ -977,7 +1029,11 @@ func (p *previewPane) place(g *guiApp, gtx layout.Context, at f32.Point) docPos 
 		if it.Kind != mdText_ || it.Text == "" {
 			continue
 		}
-		dy := max(it.Y-it.Size-y, y-it.Y-it.Size*0.3, 0)
+		asc, desc := it.Size, it.Size*0.3
+		if it.Math != nil {
+			asc, desc = max(asc, it.Math.Asc), max(desc, it.Math.Desc)
+		}
+		dy := max(it.Y-asc-y, y-it.Y-desc, 0)
 		if dy > bestDY+0.5 {
 			continue // a farther line cannot win: do not measure it
 		}
@@ -990,6 +1046,12 @@ func (p *previewPane) place(g *guiApp, gtx layout.Context, at f32.Point) docPos 
 		return docPos{}
 	}
 	it := p.md.Items[best]
+	if it.whole() {
+		if x-it.X < it.W/2 {
+			return docPos{best, 0}
+		}
+		return docPos{best, len(it.Text)}
+	}
 	return docPos{best, nearestOffset(it.Text, x-it.X, func(n int) float32 { return g.itemWidth(it, n) })}
 }
 
@@ -998,7 +1060,7 @@ func (p *previewPane) selectAll() {
 	case p.asText() && len(p.rows) > 0:
 		last := len(p.rows) - 1
 		p.selA, p.selB = docPos{}, docPos{last, len(p.rowText(last))}
-	case p.asMarkdown() && p.md != nil && len(p.md.Items) > 0:
+	case p.asPage() && p.md != nil && len(p.md.Items) > 0:
 		last := len(p.md.Items) - 1
 		p.selA, p.selB = docPos{}, docPos{last, len(p.md.Items[last].Text)}
 	default:

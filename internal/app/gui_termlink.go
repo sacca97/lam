@@ -3,10 +3,13 @@
 package app
 
 import (
+	"net/url"
 	"os/exec"
 	"regexp"
 	"strings"
 	"unicode"
+
+	gh "go.mitchellh.com/libghostty"
 )
 
 // Ctrl+click (⌘+click on a Mac) on a web address in a terminal opens the
@@ -17,6 +20,7 @@ import (
 type termLink struct {
 	tok    string
 	lo, hi int
+	named  bool // the program said where it goes (OSC 8): the text may not
 }
 
 // isWebLink is whether tok is an address for the browser.
@@ -57,7 +61,7 @@ func linkAtCells(cells []termCell, x int) (termLink, bool) {
 	if x > hi {
 		return termLink{}, false
 	}
-	return termLink{tok, lo, hi}, true
+	return termLink{tok: tok, lo: lo, hi: hi}, true
 }
 
 // pathAtCells is the path under column x. Brackets and commas end one, as a
@@ -94,7 +98,7 @@ func pathAtCells(cells []termCell, x int) (termLink, bool) {
 	if !looksLikePath(tok) {
 		return termLink{}, false
 	}
-	return termLink{tok, lo, hi}, true
+	return termLink{tok: tok, lo: lo, hi: hi}, true
 }
 
 // fileName is a name with an extension that starts with a letter: main.go,
@@ -142,7 +146,61 @@ func (v *termView) linkAtCell(cell, row int) (termLink, bool) {
 	if row+1 < 0 || row+1 >= len(v.lines) {
 		return termLink{}, false
 	}
+	if l, ok := v.namedLinkAt(cell, row); ok {
+		return l, l.tok != ""
+	}
 	return linkAtCells(v.lines[row+1].cells, cell)
+}
+
+// namedLinkAt is the link a program put on the text under a cell, whatever
+// the text says. Its tok is empty when it goes somewhere lam does not open.
+func (v *termView) namedLinkAt(cell, row int) (l termLink, ok bool) {
+	if row < 0 {
+		return l, false
+	}
+	v.withTerminal(func(t *gh.Terminal) {
+		at := func(x int) string {
+			ref, err := t.GridRef(gh.Point{Tag: gh.PointTagViewport, X: uint16(x), Y: uint32(row)})
+			if err != nil {
+				return ""
+			}
+			if c, err := ref.Cell(); err != nil {
+				return ""
+			} else if has, err := c.HasHyperlink(); err != nil || !has {
+				return ""
+			}
+			uri, _ := ref.HyperlinkURI()
+			return uri
+		}
+		uri := at(cell)
+		if uri == "" {
+			return
+		}
+		l, ok = termLink{tok: linkTarget(uri), lo: cell, hi: cell, named: true}, true
+		for l.lo > 0 && at(l.lo-1) == uri {
+			l.lo--
+		}
+		for l.hi+1 < v.cols && at(l.hi+1) == uri {
+			l.hi++
+		}
+	})
+	return l, ok
+}
+
+// linkTarget is an address as openTerminalLink takes it: a web address, or
+// the path and line of a file. Other kinds could start any program.
+func linkTarget(uri string) string {
+	if isWebLink(uri) {
+		return uri
+	}
+	u, err := url.Parse(uri)
+	if err != nil || !strings.EqualFold(u.Scheme, "file") || u.Path == "" {
+		return ""
+	}
+	if line := strings.TrimPrefix(u.Fragment, "L"); line != "" && strings.Trim(line, "0123456789") == "" {
+		return u.Path + ":" + line
+	}
+	return u.Path
 }
 
 // openTerminalLink opens what was clicked in a session's terminal.

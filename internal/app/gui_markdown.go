@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -47,6 +48,7 @@ type mdKind int
 const (
 	mdText_ mdKind = iota // text with its baseline at (X, Y)
 	mdBox                 // a filled rectangle
+	mdPicture
 )
 
 // mdItem is one thing to paint.
@@ -58,10 +60,16 @@ type mdItem struct {
 	Bold, Italic bool
 	Mono         bool
 	Strike       bool
+	Emoji        bool // Text is one emoji, W wide, drawn as a picture
 	Color        color.NRGBA
-	Link         string  // the destination, for text that is a link
-	Radius       float32 // a box's corner radius
+	Link         string   // the destination, for text that is a link
+	Radius       float32  // a box's corner radius
+	Math         *texMath // a formula, drawn in place of Text, its source
+	Pic          *texImage
 }
+
+// whole is whether an item is one thing to select, not letters.
+func (it mdItem) whole() bool { return it.Emoji || it.Math != nil }
 
 // mdLayout is a laid-out document.
 type mdLayout struct {
@@ -118,6 +126,7 @@ type mdBuilder struct {
 	ruler   mdRuler
 	size    float32
 	y       float32
+	math    *texSetter // of a LaTeX document
 	out     *mdLayout
 }
 
@@ -298,17 +307,23 @@ func (b *mdBuilder) code(n ast.Node, x, width float32) {
 		seg := n.Lines().At(i)
 		sb.Write(seg.Value(b.src))
 	}
+	lang := ""
+	if f, ok := n.(*ast.FencedCodeBlock); ok {
+		lang = strings.ToLower(string(f.Language(b.src)))
+	}
+	b.codeBlock(sb.String(), lang, x, width)
+}
+
+func (b *mdBuilder) codeBlock(src, language string, x, width float32) {
 	pad := b.size // 16px
 	sz := b.size * 0.85
-	lines := wrapMono(strings.TrimRight(sb.String(), "\n"), width-2*pad, sz, b.ruler)
+	lines := wrapMono(strings.TrimRight(src, "\n"), width-2*pad, sz, b.ruler)
 	lh := sz * 1.45
 	h := float32(len(lines))*lh + 2*pad
 	b.add(mdItem{Kind: mdBox, X: x, Y: b.y, W: width, H: h, Color: mdCodeBg, Radius: b.size * 0.375})
 	var spans [][]synSpan
-	if f, ok := n.(*ast.FencedCodeBlock); ok {
-		if lang := languages[strings.ToLower(string(f.Language(b.src)))]; lang != nil {
-			spans = lang.highlight(lines)
-		}
+	if lang := languages[language]; lang != nil {
+		spans = lang.highlight(lines)
 	}
 	for i, l := range lines {
 		pieces := []synSpan{{0, len(l), synPlain}}
@@ -359,10 +374,14 @@ type mdWord struct {
 	link         string
 	space        bool // whitespace between words
 	newline      bool // a hard break
+	emoji        bool // one emoji
 	width        float32
 	color        color.NRGBA
 	background   bool
 	size         float32
+	math         bool     // text is a formula in LaTeX
+	box          *texMath // set
+	raise        float32  // over the line, in sizes of the page's text
 }
 
 // paragraph flows the inline content of n into lines.
@@ -441,9 +460,7 @@ func (b *mdBuilder) splitWords(s string, st mdWord, out *[]mdWord) {
 	start := -1 // where the word being read began
 	flush := func(end int) {
 		if start >= 0 {
-			w := st
-			w.text = s[start:end]
-			*out = append(*out, w)
+			splitEmoji(s[start:end], st, out)
 			start = -1
 		}
 	}
@@ -460,6 +477,47 @@ func (b *mdBuilder) splitWords(s string, st mdWord, out *[]mdWord) {
 		}
 	}
 	flush(len(s))
+}
+
+// emojiEm is the room an emoji takes, in sizes of the text around it.
+const emojiEm = 1.3
+
+// splitEmoji adds a word, its emoji as words of their own: they are drawn as
+// pictures.
+func splitEmoji(s string, st mdWord, out *[]mdWord) {
+	add := func(text string, emoji bool) {
+		if text != "" {
+			w := st
+			w.text, w.emoji = text, emoji
+			*out = append(*out, w)
+		}
+	}
+	from := 0
+	for i := 0; i < len(s) && !st.mono; {
+		if s[i] < 0x80 && (i+1 == len(s) || s[i+1] < 0x80) {
+			i++
+			continue
+		}
+		c, wide := ansi.FirstGraphemeCluster(s[i:], ansi.GraphemeWidth)
+		if wide == 2 && isEmoji(c) {
+			add(s[from:i], false)
+			add(c, true)
+			from = i + len(c)
+		}
+		i += max(1, len(c))
+	}
+	add(s[from:], false)
+}
+
+// wordWidth is how wide a word is at size ws.
+func (b *mdBuilder) wordWidth(w mdWord, ws float32) float32 {
+	if w.box != nil {
+		return w.box.W
+	}
+	if w.emoji {
+		return ws * emojiEm
+	}
+	return b.ruler(w.text, ws, w.bold, w.italic, w.mono)
 }
 
 // flow wraps words into lines and emits them.
@@ -484,6 +542,16 @@ func (b *mdBuilder) flow(words []mdWord, x, width, size float32) {
 		// Neighbours in one style are drawn as one run, so the font's own
 		// spacing and kerning apply across the words.
 		baseline := lineTop + (lh-size*1.2)/2 + size*0.95
+		// A tall formula pushes the lines around it apart.
+		var up, down float32
+		for _, p := range line {
+			if m := p.w.box; m != nil {
+				up = max(up, m.Asc-(baseline-lineTop)+size*0.25)
+				down = max(down, m.Desc-(lineTop+lh-baseline)+size*0.25)
+			}
+		}
+		baseline += up
+		lineTop += up + down
 		// Each run starts where the one before it measured out, not at the sum
 		// of its words' rounded widths, which drifts by a pixel or so a word.
 		cur := float32(0)
@@ -493,7 +561,7 @@ func (b *mdBuilder) flow(words []mdWord, x, width, size float32) {
 		for i := 0; i < len(line); {
 			j := i
 			text := ""
-			for j < len(line) && sameRun(line[i].w, line[j].w) {
+			for j < len(line) && (j == i || sameRun(line[i].w, line[j].w)) {
 				if line[j].w.space {
 					text += " "
 				} else {
@@ -510,7 +578,7 @@ func (b *mdBuilder) flow(words []mdWord, x, width, size float32) {
 				ws *= 0.85
 			}
 			rx := cur
-			rw := b.ruler(text, ws, first.bold, first.italic, first.mono)
+			rw := b.wordWidth(mdWord{text: text, bold: first.bold, italic: first.italic, mono: first.mono, emoji: first.emoji, box: first.box}, ws)
 			cur += rw
 			if first.background && !first.space {
 				rx += size * 0.34 // inside the box's padding
@@ -518,9 +586,9 @@ func (b *mdBuilder) flow(words []mdWord, x, width, size float32) {
 				b.add(mdItem{Kind: mdBox, X: rx - size*0.34, Y: baseline - size*0.92, W: b.ruler(strings.TrimRight(text, " "), ws, first.bold, first.italic, first.mono) + size*0.68, H: size * 1.25, Color: mdInlineB, Radius: size * 0.375})
 			}
 			if strings.TrimSpace(text) != "" {
-				b.add(mdItem{Kind: mdText_, X: rx, Y: baseline, W: rw, Text: text, Size: ws,
-					Bold: first.bold, Italic: first.italic, Mono: first.mono, Strike: first.strike,
-					Color: first.color, Link: first.link})
+				b.add(mdItem{Kind: mdText_, X: rx, Y: baseline - first.raise*size, W: rw, Text: text, Size: ws,
+					Bold: first.bold, Italic: first.italic, Mono: first.mono, Strike: first.strike, Emoji: first.emoji,
+					Color: first.color, Link: first.link, Math: first.box})
 			}
 			i = j
 		}
@@ -528,7 +596,37 @@ func (b *mdBuilder) flow(words []mdWord, x, width, size float32) {
 		cx = 0
 		lineTop += lh
 	}
-	for _, w := range words {
+	// box is the room around inline code, taken once by each run of it.
+	box := func(w mdWord) float32 {
+		if !w.background || w.space || len(line) > 0 && sameRun(line[len(line)-1].w, w) {
+			return 0
+		}
+		return size * 0.68
+	}
+	// What has no blank in it stays on one line when it fits on one: the comma
+	// after a word in bold, or after a formula.
+	together := func(from int) (w float32) {
+		for i, one := range words[from:] {
+			if one.space || one.newline {
+				break
+			}
+			ws := one.size
+			if ws == 0 {
+				ws = size
+			}
+			if one.mono {
+				ws *= 0.85
+			}
+			if one.background && (i == 0 || !sameRun(words[from+i-1], one)) {
+				w += size * 0.68
+			}
+			if w += b.wordWidth(one, ws); w > width {
+				break
+			}
+		}
+		return w
+	}
+	for i, w := range words {
 		ws := w.size
 		if ws == 0 {
 			ws = size
@@ -546,20 +644,25 @@ func (b *mdBuilder) flow(words []mdWord, x, width, size float32) {
 			}
 			w.width = b.ruler(" ", ws, w.bold, w.italic, w.mono)
 		default:
-			w.width = b.ruler(w.text, ws, w.bold, w.italic, w.mono)
-			if cx > 0 && cx+w.width > width {
+			w.width = b.wordWidth(w, ws)
+			if cx > 0 && cx+box(w)+w.width > width {
 				flush()
+			} else if cx > 0 && words[i-1].space && i+1 < len(words) {
+				if all := together(i); all <= width && cx+all > width {
+					flush()
+				}
 			}
 			// A word wider than the line is cut between characters.
 			rest := []rune(w.text)
-			for w.width > width && len(rest) > 1 {
+			for w.box == nil && box(w)+w.width > width && len(rest) > 1 {
+				room := width - box(w)
 				// Bisect for the longest head that fits. Only a window of the word
 				// is measured, so a line of megabytes without a space is cut in a
 				// moment, not in time that grows with its square.
 				lo, hi := 1, min(len(rest)-1, 2048)
 				for lo < hi {
 					mid := (lo + hi + 1) / 2
-					if b.ruler(string(rest[:mid]), ws, w.bold, w.italic, w.mono) <= width {
+					if b.ruler(string(rest[:mid]), ws, w.bold, w.italic, w.mono) <= room {
 						lo = mid
 					} else {
 						hi = mid - 1
@@ -577,10 +680,11 @@ func (b *mdBuilder) flow(words []mdWord, x, width, size float32) {
 				}
 			}
 			w.text = string(rest)
-			w.width = b.ruler(w.text, ws, w.bold, w.italic, w.mono)
+			w.width = b.wordWidth(w, ws)
 		}
+		end := cx + box(w) + w.width
 		line = append(line, placed{w, cx})
-		cx += w.width
+		cx = end
 	}
 	if len(line) > 0 {
 		flush()
@@ -616,19 +720,7 @@ func (b *mdBuilder) table(t *east.Table, x, width float32) {
 		for i, c := range r {
 			var words []mdWord
 			b.inline(c, mdWord{color: mdText, size: b.size}, &words)
-			var w float32
-			for _, wd := range words {
-				if wd.space {
-					w += b.ruler(" ", b.size, false, false, false)
-				} else {
-					ws := b.size
-					if wd.mono {
-						ws *= 0.85
-					}
-					w += b.ruler(wd.text, ws, wd.bold, wd.italic, wd.mono)
-				}
-			}
-			natural[i] = max(natural[i], w+2*pad)
+			natural[i] = max(natural[i], b.wordsWidth(words)+2*pad)
 		}
 	}
 	var total float32
@@ -689,12 +781,53 @@ func (b *mdBuilder) table(t *east.Table, x, width float32) {
 	b.add(mdItem{Kind: mdBox, X: x, Y: top, W: sumF(colW), H: 1, Color: mdRule})
 }
 
+// wordsWidth is how wide words are on one line, or the widest of their lines.
+func (b *mdBuilder) wordsWidth(words []mdWord) float32 {
+	var w, most float32
+	for i, wd := range words {
+		if wd.newline {
+			w = 0
+			continue
+		}
+		if wd.background && !wd.space && (i == 0 || !sameRun(words[i-1], wd)) {
+			w += b.size * 0.68 // the box around inline code
+		}
+		ws := wd.size
+		if ws == 0 {
+			ws = b.size
+		}
+		if wd.mono {
+			ws *= 0.85
+		}
+		if wd.space {
+			w += b.ruler(" ", ws, false, false, false)
+		} else {
+			w += b.wordWidth(wd, ws)
+		}
+		most = max(most, w)
+	}
+	return most
+}
+
 // alignCell moves the lines of a table's cell to the side its column asks
 // for.
 func alignCell(items []mdItem, cell ast.Node, x, width float32) {
 	c, ok := cell.(*east.TableCell)
-	if !ok || c.Alignment != east.AlignRight && c.Alignment != east.AlignCenter {
+	if !ok {
 		return
+	}
+	switch c.Alignment { //nolint:exhaustive // the rest are on the left
+	case east.AlignRight:
+		alignLines(items, texRight, x, width)
+	case east.AlignCenter:
+		alignLines(items, texCenter, x, width)
+	}
+}
+
+// alignLines moves lines to the right of width, or to its middle.
+func alignLines(items []mdItem, align texAlign, x, width float32) []mdItem {
+	if align == texLeft {
+		return items
 	}
 	for i := 0; i < len(items); {
 		j, end := i, x
@@ -704,7 +837,7 @@ func alignCell(items []mdItem, cell ast.Node, x, width float32) {
 		}
 		j = max(j, i+1)
 		by := x + width - end
-		if c.Alignment == east.AlignCenter {
+		if align == texCenter {
 			by /= 2
 		}
 		for k := i; k < j; k++ {
@@ -712,6 +845,7 @@ func alignCell(items []mdItem, cell ast.Node, x, width float32) {
 		}
 		i = j
 	}
+	return items
 }
 
 func sumF(v []float32) (s float32) {
@@ -723,6 +857,9 @@ func sumF(v []float32) (s float32) {
 
 // sameRun says whether two words are drawn in one style, so a run can carry both.
 func sameRun(a, b mdWord) bool {
+	if a.emoji || b.emoji || a.math || b.math || a.raise != b.raise {
+		return false
+	}
 	if a.space != b.space && (a.link != "" || a.background || b.link != "" || b.background) {
 		// A space between two linked or coded words belongs to the run; one
 		// beside a plain word does not.

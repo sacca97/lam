@@ -35,6 +35,7 @@ type previewKind int
 const (
 	previewText previewKind = iota
 	previewMarkdown
+	previewLatex
 	previewImage
 	previewBinary
 )
@@ -49,7 +50,11 @@ type previewDoc struct {
 	cut   bool        // only the start of the file is here
 	op    paint.ImageOp
 	size  image.Point // of the picture in the file
+	tex   *texDoc     // of a LaTeX document
 }
+
+// page is whether the file is shown as the page it describes.
+func (d *previewDoc) page() bool { return d.kind == previewMarkdown || d.kind == previewLatex }
 
 // docPos is a place in the text shown: an item (a row, or an item of the
 // markdown's layout) and a byte in it.
@@ -67,6 +72,8 @@ func isMarkdownName(name string) bool {
 	}
 	return false
 }
+
+func isLatexName(name string) bool { return strings.EqualFold(path.Ext(name), ".tex") }
 
 func isImageName(name string) bool {
 	switch strings.ToLower(path.Ext(name)) {
@@ -87,7 +94,19 @@ func readPreview(c *lamClient, p string) (*previewDoc, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newPreviewDoc(info, b.Bytes())
+	d, err := newPreviewDoc(info, b.Bytes())
+	if err == nil && d.kind == previewLatex {
+		newTexSetter() // reads its font here, not while drawing
+		d.tex = parseLatex(d.data, newTexFiles(p, func(name string, limit int64) ([]byte, error) {
+			var b bytes.Buffer
+			info, err := c.CopyFile(&b, name, limit)
+			if err == nil && info.Size > limit {
+				err = fmt.Errorf("%s is too big", name)
+			}
+			return b.Bytes(), err
+		}))
+	}
+	return d, err
 }
 
 func newPreviewDoc(info fileInfo, data []byte) (*previewDoc, error) {
@@ -116,6 +135,9 @@ func newPreviewDoc(info fileInfo, data []byte) (*previewDoc, error) {
 	}
 	if isMarkdownName(info.Path) && !d.cut && len(d.data) <= previewMDMax {
 		d.kind = previewMarkdown
+	}
+	if isLatexName(info.Path) && !d.cut && len(d.data) <= previewMDMax {
+		d.kind = previewLatex
 	}
 	return d, nil
 }

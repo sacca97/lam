@@ -109,6 +109,7 @@ func newTermEmu(cols, rows int, cb termCallbacks) (*termEmu, error) {
 		term.Close()
 		return nil, err
 	}
+	enableImages(term, cols, rows)
 	enc.SetOptTrackLastCell(true) // motion inside one cell is not reported again
 	e.term, e.enc, e.mouseEv = term, enc, mouseEv
 	e.setEncoderSize()

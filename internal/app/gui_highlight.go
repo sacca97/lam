@@ -60,6 +60,7 @@ var (
 	langRuby   = &language{[]string{"#"}, nil, `"'`, nil, words(`alias and begin break case class def do else elsif end ensure false for if in module next nil not or redo require rescue retry return self super then true undef unless until when while yield`)}
 	langConf   = &language{[]string{"#", ";"}, nil, `"'`, []string{`"""`, `'''`}, words(`true false null yes no on off`)}
 	langMake   = &language{[]string{"#"}, nil, `"'`, nil, words(`ifeq ifneq ifdef ifndef else endif include define endef export override .PHONY FROM RUN CMD COPY ADD ENV ARG WORKDIR ENTRYPOINT EXPOSE USER VOLUME LABEL AS`)}
+	langTeX    = &language{line: []string{"%"}}
 	langJSON   = &language{[]string{"//"}, cBlock, `"`, nil, words(`true false null`)}
 	langCSS    = &language{nil, cBlock, `"'`, nil, words(`@media @import @keyframes @font-face @supports !important`)}
 	langSQL    = &language{[]string{"--"}, cBlock, `'"`, nil, words(`add all alter and as asc begin between by case check column commit constraint create cross default delete desc distinct drop else end exists foreign from full group having in index inner insert into is join key left like limit not null offset on or order outer primary references right rollback select set table then transaction union unique update values view when where with ADD ALL ALTER AND AS ASC BEGIN BETWEEN BY CASE CHECK COLUMN COMMIT CONSTRAINT CREATE CROSS DEFAULT DELETE DESC DISTINCT DROP ELSE END EXISTS FOREIGN FROM FULL GROUP HAVING IN INDEX INNER INSERT INTO IS JOIN KEY LEFT LIKE LIMIT NOT NULL OFFSET ON OR ORDER OUTER PRIMARY REFERENCES RIGHT ROLLBACK SELECT SET TABLE THEN TRANSACTION UNION UNIQUE UPDATE VALUES VIEW WHEN WHERE WITH`)}
@@ -76,6 +77,7 @@ var languages = map[string]*language{
 	"py": langPython, "python": langPython, "pyi": langPython, "sh": langShell, "bash": langShell, "zsh": langShell, "fish": langShell, "shell": langShell,
 	"rb": langRuby, "ruby": langRuby, "yml": langConf, "yaml": langConf, "toml": langConf, "ini": langConf, "conf": langConf, "cfg": langConf, "service": langConf, "desktop": langConf,
 	"makefile": langMake, "mk": langMake, "dockerfile": langMake, "containerfile": langMake, "cmake": langMake,
+	"tex": langTeX, "sty": langTeX, "cls": langTeX, "bib": langTeX,
 	"json": langJSON, "jsonc": langJSON, "css": langCSS, "scss": langJS, "sql": langSQL, "lua": langLua,
 	"html": langMarkup, "xml": langMarkup, "svg": langMarkup, "vue": langMarkup, "plist": langMarkup,
 }

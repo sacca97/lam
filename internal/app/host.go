@@ -294,6 +294,7 @@ type hostSession struct {
 	clients      map[*hostClient]struct{}
 	lastOutputAt atomic.Int64
 	lastInputAt  atomic.Int64               // unix nanoseconds: when someone last typed, pasted or sent text to it
+	branch       atomic.Pointer[string]     // the git branch of its folder
 	notice       atomic.Pointer[hostNotice] // the last desktop notification it sent
 	lastBell     atomic.Int64               // unix nanoseconds
 	rawTitle     atomic.Pointer[string]     // the terminal title as the program set it
@@ -392,6 +393,11 @@ func newHostTerminal(cols, rows int, writePty func([]byte), extra ...gh.Terminal
 		// display them, so the screen's cell widths match the layout.
 		gh.WithModeDefault(gh.ModeGraphemeCluster, true),
 		gh.WithWritePty(func(_ *gh.Terminal, data []byte) { writePty(data) }),
+		gh.WithSizeReport(func(t *gh.Terminal) (gh.SizeReportSize, bool) {
+			c, err1 := t.Cols()
+			r, err2 := t.Rows()
+			return gh.SizeReportSize{Rows: r, Columns: c, CellWidth: cellPixelsX, CellHeight: cellPixelsY}, err1 == nil && err2 == nil
+		}),
 	}, extra...)...)
 	if err != nil {
 		return nil, err
@@ -399,6 +405,7 @@ func newHostTerminal(cols, rows int, writePty func([]byte), extra ...gh.Terminal
 	fg, bg := hostDefaultForeground, hostDefaultBackground
 	_ = term.SetColorForeground(&fg)
 	_ = term.SetColorBackground(&bg)
+	enableImages(term, cols, rows)
 	return term, nil
 }
 
@@ -437,7 +444,7 @@ func startHostSession(req createRequest) (*hostSession, error) {
 	cmd.Dir = cwd
 	pane, token := rand.Text(), rand.Text()
 	cmd.Env = hostEnv(req.Env, pane, token)
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols), X: uint16(cols * cellPixelsX), Y: uint16(rows * cellPixelsY)})
 	if err == nil {
 		ptmx, err = pollablePTY(ptmx)
 		if err != nil {
@@ -741,6 +748,9 @@ func (h *hostSession) info() sessionInfo {
 		HostPID:  os.Getpid(),
 		Named:    meta.Named,
 	}
+	if b := h.branch.Load(); b != nil {
+		s.Branch = *b
+	}
 	if n := h.notice.Load(); n != nil {
 		s.Notice, s.NoticeAt = n.Text, n.At
 	}
@@ -972,7 +982,7 @@ func (h *hostSession) resizeLocked(cols, rows int) {
 	if h.termClosed {
 		return
 	}
-	_ = h.term.Resize(uint16(cols), uint16(rows), 8, 16)
+	_ = h.term.Resize(uint16(cols), uint16(rows), cellPixelsX, cellPixelsY)
 	h.termGen.Add(1)
 	setPTYSize(h.ptmx, cols, rows)
 }
@@ -1043,10 +1053,99 @@ func (h *hostSession) formatLocked(vt, screenOnly bool) string {
 	if err != nil || !vt {
 		return s
 	}
+	s = h.joinWrapped(s, screenOnly)
+	// These change how the text above would be drawn (with the wrapping off,
+	// lines are cut at the end of the row): they go after it.
+	for _, m := range []struct {
+		mode  gh.Mode
+		seq   string
+		drawn bool // how it has to be for the text
+	}{{gh.ModeWraparound, "\x1b[?7l", true}, {gh.ModeInsert, "\x1b[4h", false}} {
+		if on, err := h.term.Mode(m.mode); err == nil && on != m.drawn {
+			s = strings.Replace(s, m.seq, "", 1) + m.seq
+		}
+	}
+	s += h.snapshotImages()
 	if visible, err := h.term.CursorVisible(); err == nil && !visible {
 		return s + "\x1b[?25l"
 	}
 	return s + "\x1b[?25h"
+}
+
+// joinWrapped takes out of the rows of formatLocked the line ends that are
+// only the end of a row, so that a long line is one again where it is drawn:
+// it wraps anew when the size changes, and is copied and found whole.
+//
+// The formatter's own unwrapping trusts each row's mark, which stays behind
+// when a program inserts or erases rows, and then draws other rows than there
+// are. Here a line goes on only from a full row into one that begins with a
+// character, which draws the same.
+func (h *hostSession) joinWrapped(s string, screenOnly bool) string {
+	const end = "\r\n"
+	tag := gh.PointTagScreen
+	if screenOnly {
+		tag = gh.PointTagActive
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for y := uint32(0); ; y++ {
+		i := strings.Index(s, end)
+		if i < 0 {
+			b.WriteString(s)
+			return b.String()
+		}
+		b.WriteString(s[:i])
+		if !h.goesOn(tag, y) {
+			b.WriteString(end)
+		}
+		s = s[i+len(end):]
+	}
+}
+
+// goesOn is whether the line in row y goes on in the next row.
+func (h *hostSession) goesOn(tag gh.PointTag, y uint32) bool {
+	cell := func(x int, y uint32) (*gh.Row, *gh.Cell) {
+		ref, err := h.term.GridRef(gh.Point{Tag: tag, X: uint16(x), Y: y})
+		if err != nil {
+			return nil, nil
+		}
+		row, err1 := ref.Row()
+		c, err2 := ref.Cell()
+		if err1 != nil || err2 != nil {
+			return nil, nil
+		}
+		return row, c
+	}
+	row, last := cell(h.cols-1, y)
+	if row == nil {
+		return false
+	}
+	if wraps, err := row.Wrap(); err != nil || !wraps {
+		return false
+	}
+	next, first := cell(0, y+1)
+	if next == nil {
+		return false
+	}
+	if goes, err := next.WrapContinuation(); err != nil || !goes {
+		return false
+	}
+	text, _ := first.HasText()
+	if wide, _ := last.Wide(); wide == gh.CellWideSpacerHead {
+		// The row ends a cell early, as a wide character did not fit.
+		w, _ := first.Wide()
+		_, before := cell(max(0, h.cols-2), y)
+		if before == nil {
+			return false
+		}
+		full, _ := before.HasText()
+		tail, _ := before.Wide()
+		return text && w == gh.CellWideWide && (full || tail == gh.CellWideSpacerTail)
+	} else if wide == gh.CellWideSpacerTail {
+		return text
+	}
+	full, _ := last.HasText()
+	return text && full
 }
 
 // formatted is formatLocked, taking h.mu.
@@ -1176,7 +1275,7 @@ func setPTYSize(f *os.File, cols, rows int) {
 		return
 	}
 	_ = raw.Control(func(fd uintptr) {
-		_ = unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, &unix.Winsize{Row: uint16(rows), Col: uint16(cols)})
+		_ = unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, &unix.Winsize{Row: uint16(rows), Col: uint16(cols), Xpixel: uint16(cols * cellPixelsX), Ypixel: uint16(rows * cellPixelsY)})
 	})
 }
 

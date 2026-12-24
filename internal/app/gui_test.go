@@ -652,7 +652,8 @@ func TestGUIMouseReachesProgram(t *testing.T) {
 	d.frame()
 	cw, ch := g.focusedPane().view.font.cellW, g.focusedPane().view.font.cellH
 	// The terminal starts below the header; aim at cell (5, 3) of the pane.
-	origin := f32.Pt(float32(g.sidebarWidth(layout.Context{Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}, 1100)+1+gtx14()), float32(int(g.th.HeaderH)+int(g.th.TermPad)/2))
+	sideW, _ := g.sidebarWidth(layout.Context{Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}, 1100)
+	origin := f32.Pt(float32(sideW+1+gtx14()), float32(int(g.th.HeaderH)+int(g.th.TermPad)/2))
 	at := origin.Add(f32.Pt(float32(5*cw+cw/2), float32(3*ch+ch/2)))
 	d.router.Queue(
 		pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: at},
@@ -1121,8 +1122,12 @@ func TestAgentPaneHighlightsLinks(t *testing.T) {
 // secondary text clear 7:1, the faint labels 4.5:1 and the state colours
 // 3:1, on the grounds they are drawn on.
 func TestGUIThemesAreReadable(t *testing.T) {
-	for _, name := range []string{"dark", "light"} {
-		th := themeNamed(name)
+	for _, scheme := range colorSchemes {
+		name, th := scheme.name, scheme.theme()
+		term := 7.0
+		if scheme.id != "" {
+			term = 4 // as its author made it
+		}
 		if luminance(th.Bg) < 0.2 != th.Dark {
 			t.Errorf("%s: Dark = %v on a ground of luminance %.2f", name, th.Dark, luminance(th.Bg))
 		}
@@ -1133,7 +1138,7 @@ func TestGUIThemesAreReadable(t *testing.T) {
 		}{
 			{"text", th.Text, th.Bg, 7},
 			{"text on the sidebar", th.Text, th.Sidebar, 7},
-			{"terminal text", th.TermFg, th.TermBg, 7},
+			{"terminal text", th.TermFg, th.TermBg, term},
 			{"secondary text", th.TextDim, th.Sidebar, 7},
 			{"secondary text on a selected row", th.TextDim, th.Selected, 7},
 			{"text on a raised panel", th.Text, th.Raised, 7},
@@ -1151,8 +1156,8 @@ func TestGUIThemesAreReadable(t *testing.T) {
 			}
 		}
 	}
-	if !themeNamed("catppuccin").Dark {
-		t.Error("an unknown theme should fall back to dark")
+	if s := schemeNamed(false, "gone"); s.name != "Paper" {
+		t.Errorf("an unknown scheme gave %q", s.name)
 	}
 }
 
@@ -1239,7 +1244,7 @@ func TestPaletteRunsAnAction(t *testing.T) {
 		t.Fatalf("matches for shortcuts = %v", got)
 	}
 	g.dialogKey(d.gtx(), key.Event{Name: key.NameReturn, State: key.Press})
-	if _, ok := g.overlay.(*helpDialog); !ok {
+	if d, ok := g.overlay.(*settingsDialog); !ok || d.page != pageKeyboard {
 		t.Fatalf("%T after Enter", g.overlay)
 	}
 }
@@ -1498,13 +1503,13 @@ func TestGUINewSessionFollowsTheSelectedMachine(t *testing.T) {
 func TestGUISettingsScrollOnAShortWindow(t *testing.T) {
 	e := testPane(t, 100, 30)
 	g := newTestApp(t, e)
-	sd := &settingsDialog{}
+	sd := &settingsDialog{page: pageKeyboard}
 	g.overlay = sd
 	renderGUI(t, g, 900, 330, 1)
 	if sd.scroll != 0 {
 		t.Fatalf("scrolled before anything moved: %d", sd.scroll)
 	}
-	sd.row, sd.reveal = len(settingRows)-1, true
+	sd.row, sd.reveal = len(sd.rows(g))-1, true
 	for range 3 {
 		renderGUI(t, g, 900, 330, 1)
 	}
@@ -1849,12 +1854,12 @@ func TestGUIPanesInNoRoomKeepTheirSize(t *testing.T) {
 func TestGUISettingsFirstKeyOnlyMarksTheRow(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	g := newTestApp(t, testPane(t, 100, 30))
-	sd := &settingsDialog{}
+	sd := &settingsDialog{page: pageTerminal}
 	g.overlay = sd
-	dark := g.th.Dark
+	dark := g.settings.NoSmoothScroll
 	sd.key(g, layout.Context{}, key.Event{Name: key.NameReturn, State: key.Press})
-	if g.th.Dark != dark || !sd.keyed || sd.row != 0 {
-		t.Fatalf("first Enter: dark %v→%v, keyed %v, row %d", dark, g.th.Dark, sd.keyed, sd.row)
+	if g.settings.NoSmoothScroll != dark || !sd.keyed || sd.row != 0 {
+		t.Fatalf("first Enter: smooth scrolling changed, keyed %v, row %d", sd.keyed, sd.row)
 	}
 	sd.key(g, layout.Context{}, key.Event{Name: key.NameDownArrow, State: key.Press})
 	if sd.row != 1 {

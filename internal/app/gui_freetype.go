@@ -34,8 +34,7 @@ static int lam_ft_set_weight(FT_Library lib, FT_Face face, FT_Fixed weight) {
 	return found;
 }
 
-static FT_GlyphSlot lam_ft_load(FT_Face face, FT_ULong cp, int bold, int oblique, FT_Pos *advance) {
-	FT_UInt idx = FT_Get_Char_Index(face, cp);
+static FT_GlyphSlot lam_ft_load(FT_Face face, FT_UInt idx, int bold, int oblique, FT_Pos *advance) {
 	if (idx == 0) return NULL;
 	// Light hinting is what the desktop uses (hintslight): vertical
 	// positions snap to the pixel grid, glyph shapes stay as designed.
@@ -56,6 +55,9 @@ import (
 	"math"
 	"unsafe" //nolint:gocritic // dupImport: cgo's generated code imports unsafe a second time, as _cgo_unsafe
 )
+
+// haveFreeType says whether fonts are drawn with FreeType.
+const haveFreeType = true
 
 // ftLib is the FreeType library of the UI goroutine.
 var ftLib C.FT_Library
@@ -137,8 +139,13 @@ func (f *ftFace) advance(r rune) (float64, bool) {
 // draw renders r with its origin at (x, baseline) into dst, combining with
 // what is there, and reports whether the font has it.
 func (f *ftFace) draw(dst *image.Alpha, r rune, x, baseline int) bool {
+	return f.drawIndex(dst, uint32(C.FT_Get_Char_Index(f.face, C.FT_ULong(r))), x, baseline)
+}
+
+// drawIndex is draw for a glyph by its number in the font.
+func (f *ftFace) drawIndex(dst *image.Alpha, gid uint32, x, baseline int) bool {
 	var adv C.FT_Pos
-	slot := C.lam_ft_load(f.face, C.FT_ULong(r), boolC(f.bold), boolC(f.oblique), &adv)
+	slot := C.lam_ft_load(f.face, C.FT_UInt(gid), boolC(f.bold), boolC(f.oblique), &adv)
 	if slot == nil {
 		return false
 	}

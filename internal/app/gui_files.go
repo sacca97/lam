@@ -88,17 +88,30 @@ func (g *guiApp) drawerFor(s sessionInfo) *fileDrawer {
 }
 
 func (g *guiApp) toggleFiles() {
-	g.settings.GUIFiles = !g.settings.GUIFiles
-	saveSettings(g.settings)
-	if !g.settings.GUIFiles && g.focus == focusFiles {
+	if g.filesNarrow {
+		g.filesOver = !g.filesOver
+	} else {
+		g.settings.GUIFiles = !g.settings.GUIFiles
+		saveSettings(g.settings)
+	}
+	if !g.filesShown() && g.focus == focusFiles {
 		g.keyboardToPane()
 	}
+}
+
+// filesShown is whether the drawer is wanted: in a window without room for it
+// only when just asked for, as it hides what is under it.
+func (g *guiApp) filesShown() bool {
+	if g.filesNarrow {
+		return g.filesOver
+	}
+	return g.settings.GUIFiles
 }
 
 // openDrawer is the drawer in the window, nil when there is none.
 func (g *guiApp) openDrawer() *fileDrawer {
 	s, ok := g.selectedInfo()
-	if !ok || !g.settings.GUIFiles {
+	if !ok || !g.filesShown() {
 		return nil
 	}
 	return g.drawerFor(s)
@@ -297,27 +310,34 @@ func (g *guiApp) filesInsert(s string) {
 	}
 }
 
-func (g *guiApp) filesWidth(gtx layout.Context, total int) int {
-	w := g.settings.GUIFilesWidth
-	if w <= 0 {
-		w = defaultFilesDp
+// filesWidth is how wide the drawer is, and whether it goes over the panes
+// for want of room next to them.
+func (g *guiApp) filesWidth(gtx layout.Context, total int) (w int, over bool) {
+	dp := g.settings.GUIFilesWidth
+	if dp <= 0 {
+		dp = defaultFilesDp
 	}
-	return min(max(gtx.Dp(unit.Dp(w)), gtx.Dp(minFilesDp)), total/2)
+	least := gtx.Dp(minFilesDp)
+	w = max(gtx.Dp(unit.Dp(dp)), least)
+	room := total - gtx.Dp(minMainDp)
+	if room < least {
+		return min(w, total*4/5), true
+	}
+	return min(w, room, total/2), false
 }
 
 // layoutFiles draws the drawer in the right of r, and returns what is left
 // for the panes.
-func (g *guiApp) layoutFiles(gtx layout.Context, r image.Rectangle) image.Rectangle {
+func (g *guiApp) layoutFiles(gtx layout.Context, r image.Rectangle, w int) image.Rectangle {
 	d := g.openDrawer()
 	if d == nil {
 		return r
 	}
 	s, _ := g.selectedInfo()
-	w := g.filesWidth(gtx, r.Dx())
 	at := image.Rect(r.Max.X-w, r.Min.Y, r.Max.X, r.Max.Y)
 	func() {
 		defer clip.Rect(at).Push(gtx.Ops).Pop()
-		defer op.Offset(at.Min).Push(gtx.Ops).Pop()
+		defer g.shift(gtx, at.Min)()
 		dg := gtx
 		dg.Constraints = layout.Exact(at.Size())
 		paint.FillShape(gtx.Ops, g.th.Sidebar, clip.Rect{Max: at.Size()}.Op())
@@ -683,7 +703,7 @@ func (g *guiApp) showFolder(ref sessionRef, dir string) {
 		return // another session was picked meanwhile
 	}
 	g.preview = nil
-	if !g.settings.GUIFiles {
+	if !g.filesShown() {
 		g.toggleFiles()
 	}
 	if d := g.openDrawer(); d != nil {

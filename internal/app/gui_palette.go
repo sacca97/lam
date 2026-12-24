@@ -12,7 +12,6 @@ import (
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
-	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/widget"
@@ -266,7 +265,7 @@ func (d *paletteDialog) layout(g *guiApp, gtx layout.Context) {
 	}
 	d.scroll = max(0, min(d.scroll+step, maxTop))
 
-	defer op.Offset(card.Min).Push(gtx.Ops).Pop()
+	defer g.shift(gtx, card.Min)()
 	inner := w - 2*pad
 	// The query, unboxed, over a rule: the panel is the field.
 	is := iconSize(gtx)

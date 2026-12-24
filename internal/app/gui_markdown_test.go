@@ -103,3 +103,31 @@ func TestMarkdownTableFitsThePage(t *testing.T) {
 		}
 	}
 }
+
+// Emoji are items of their own, and the text around them stays whole.
+func TestMarkdownEmoji(t *testing.T) {
+	var got []string
+	for _, it := range layoutMarkdown([]byte("ok ✅ and 👩‍💻👍 é日本, `✅ x` 🇮🇹."), 4000, 16, fakeRuler).Items {
+		if it.Kind == mdText_ {
+			if it.Emoji {
+				got = append(got, "<"+it.Text+">")
+			} else {
+				got = append(got, it.Text)
+			}
+		}
+	}
+	if s, want := strings.Join(got, "|"), "ok |<✅>| and |<👩‍💻>|<👍>| é日本, |✅ x|<🇮🇹>|."; s != want {
+		t.Errorf("%q, want %q", s, want)
+	}
+}
+
+// Inline code keeps inside the page with the box around it.
+func TestMarkdownCodeStaysInside(t *testing.T) {
+	for width := float32(120); width < 500; width += 7 {
+		for _, it := range layoutMarkdown([]byte("Some `code one` and `a longer piece of code` and `more` `yet more of it` and `averyveryverylongwordwithoutanyspaceinitatall` end, `last`."), width, 16, fakeRuler).Items {
+			if it.X < 0 || it.X+it.W > width+0.5 {
+				t.Fatalf("width %v: %q goes from %v to %v", width, it.Text, it.X, it.X+it.W)
+			}
+		}
+	}
+}

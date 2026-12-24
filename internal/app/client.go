@@ -29,6 +29,7 @@ type sessionInfo struct {
 	PanePID  string
 	Command  string // the program in its foreground, which makes it an agent or a terminal (agent)
 	CWD      string
+	Branch   string `json:"branch,omitempty"` // the git branch checked out there
 	Unread   bool
 	Activity agentState `json:"activity,omitempty"`
 	Created  time.Time  `json:"created"`

@@ -79,6 +79,11 @@ const (
 	icTerminal
 	icEye
 	icFiles
+	icPalette
+	icBell
+	icBranch
+	icCheck
+	icUndo
 )
 
 // lucideRect and lucideCircle are Lucide's <rect> and <circle> as path data.
@@ -124,10 +129,18 @@ var iconSource = map[iconID][]string{
 	icArrowUp:      {"m5 12 7-7 7 7", "M12 19V5"},
 	icTerminal:     {"m4 17 6-6-6-6", "M12 19h8"},
 	icEye:          {"M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0", lucideCircle(12, 12, 3)},
-	icFiles:        {lucideRect(3, 3, 18, 18, 2), "M15 3v18"},                                                      // panel-right
-	icUpdate:       {lucideCircle(12, 12, 10), "m16 12-4-4-4 4", "M12 16V8"},                                       // circle-arrow-up
-	icTakeOut:      {lucideRect(3, 3, 18, 18, 2), "M15 3v18", "m8 9 3 3-3 3"},                                      // panel-right-close
-	icSortName:     {"m3 16 4 4 4-4", "M7 20V4", "M20 8h-5", "M15 10V6.5a2.5 2.5 0 0 1 5 0V10", "M15 14h5l-5 6h5"}, // arrow-down-a-z
+	icPalette: {
+		"M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z",
+		lucideCircle(13.5, 6.5, 0.5), lucideCircle(17.5, 10.5, 0.5), lucideCircle(6.5, 12.5, 0.5), lucideCircle(8.5, 7.5, 0.5),
+	},
+	icBell:     {"M10.268 21a2 2 0 0 0 3.464 0", "M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"},
+	icBranch:   {"M6 3v12", lucideCircle(18, 6, 3), lucideCircle(6, 18, 3), "M18 9a9 9 0 0 1-9 9"},
+	icCheck:    {"M20 6 9 17l-5-5"},
+	icUndo:     {"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8", "M3 3v5h5"},                              // rotate-ccw
+	icFiles:    {lucideRect(3, 3, 18, 18, 2), "M15 3v18"},                                                      // panel-right
+	icUpdate:   {lucideCircle(12, 12, 10), "m16 12-4-4-4 4", "M12 16V8"},                                       // circle-arrow-up
+	icTakeOut:  {lucideRect(3, 3, 18, 18, 2), "M15 3v18", "m8 9 3 3-3 3"},                                      // panel-right-close
+	icSortName: {"m3 16 4 4 4-4", "M7 20V4", "M20 8h-5", "M15 10V6.5a2.5 2.5 0 0 1 5 0V10", "M15 14h5l-5 6h5"}, // arrow-down-a-z
 }
 
 // iconSeg is one drawing step on the 24-unit grid: a move, a line, a cubic

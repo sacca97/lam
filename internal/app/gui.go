@@ -155,7 +155,15 @@ type guiApp struct {
 	revealSel   bool     // the sidebar scrolls the selected row into view on the next layout
 	keyTag      bool
 	lastMods    key.Modifiers
-	skipEdits   bool // drop typed text until the next key press
+	composer    composer        // what an input method is composing
+	origin      image.Point     // where what is being drawn starts, in the window
+	caretRect   image.Rectangle // the caret, in the window
+	imeOpen     bool            // input methods were told text is wanted
+	skipEdits   bool            // drop typed text until the next key press
+	sideNarrow  bool            // the window has no room for the sidebar next to a terminal
+	sideOver    bool            // the sidebar is shown over a window too narrow for both
+	filesOver   bool            // and so is the file drawer
+	filesNarrow bool            // the drawer has no room of its own
 	hideSide    bool
 	sideShown   bool                     // whether the sidebar is drawn in the current frame
 	sideHost    string                   // the machine whose sessions the sidebar lists; "" is this one
@@ -172,13 +180,32 @@ type guiApp struct {
 
 	// The tooltip waiting to show: its text, since when, and the frame it was
 	// last asked for; tipDelay is how long the pointer rests before it shows.
-	tipText   string
-	tipSince  time.Time
-	tipFrame  uint64
-	tipDelay  time.Duration
+	tipText  string
+	tipSince time.Time
+	tipFrame uint64
+	tipDelay time.Duration
+	systemFollow
+	fontList  fontList
 	finishes  *finishWatcher
 	notices   noticeWatcher
 	maximized bool
+}
+
+// setTermFont changes the terminal's font family, "" for the bundled one.
+func (g *guiApp) setTermFont(family string) {
+	g.settings.GUIFont = family
+	saveSettings(g.settings)
+	go func() { // it asks fontconfig and reads the files
+		useTermFont(family)
+		saveFontCache()
+		g.onUI(func() {
+			if g.settings.GUIFont == family && g.termFont != nil {
+				g.termFont.close()
+				g.termFont = nil // made anew when the panes are next drawn
+			}
+			g.wake()
+		})
+	}()
 }
 
 // sharedTermFont returns the terminal font at px device pixels, recreating it
@@ -252,12 +279,14 @@ func newGUIState() *guiApp {
 	if g.settings.GUIFontSize < minGUIFontSize || g.settings.GUIFontSize > maxGUIFontSize {
 		g.settings.GUIFontSize = 0 // follow the desktop
 	}
-	g.mute = g.settings.MuteNotifications
-	name := g.settings.GUITheme
-	if env := os.Getenv("LAM_GUI_THEME"); env != "" {
-		name = env
+	termFontFiles.Lock()
+	if termFontFiles.family != g.settings.GUIFont {
+		termFontFiles.family, termFontFiles.read = g.settings.GUIFont, false
 	}
-	g.th = themeNamed(name)
+	termFontFiles.Unlock()
+	g.mute = g.settings.MuteNotifications
+	g.th = g.currentTheme()
+	applyShortcuts(g.settings.GUIKeys)
 	for _, host := range g.settings.FoldedHosts {
 		g.foldedHosts[host] = true
 	}
@@ -480,18 +509,6 @@ func (g *guiApp) pollInterval() time.Duration {
 
 var guiAwake = newKeepAwake()
 
-// setTheme switches between the dark and the light look while running.
-func (g *guiApp) setTheme(name string) {
-	g.th = themeNamed(name)
-	for _, st := range g.panes {
-		if gp, ok := st.(*guiPane); ok {
-			gp.view.applyColors()
-		}
-	}
-	g.styleWindow()
-	g.win.Invalidate()
-}
-
 func (g *guiApp) run() error {
 	// It opens filling the screen; 1240×780 is the size it goes back to.
 	g.win.Option(app.Title("lam"), app.Size(1240, 780), app.MinSize(560, 340))
@@ -515,6 +532,9 @@ func (g *guiApp) run() error {
 	g.watch = newSessionWatchUntil(finished)
 	go g.pollSessions(finished)
 	g.startUpdateChecks()
+	if g.themeChoice() == themeSystem {
+		g.followSystem()
+	}
 	// Killed rather than closed: close the window the normal way, so the
 	// temporary shell is still cleaned up.
 	stop := make(chan os.Signal, 1)
@@ -590,6 +610,9 @@ func (g *guiApp) configure(c app.Config) {
 // shutdown leaves every session running, as detaching from the TUI does.
 func (g *guiApp) shutdown() {
 	saveFontCache() // fallback fonts found while it ran
+	if g.stopSystem != nil {
+		g.stopSystem()
+	}
 	for name := range g.panes {
 		g.dropPane(name)
 	}
@@ -710,6 +733,7 @@ func (g *guiApp) selectSession(name sessionRef) {
 		hold = g.holdName
 	}
 	g.selected = name
+	g.sideOver, g.filesOver = false, false
 	g.revealSel = true
 	cloned := false
 	for i := range g.sessions {
@@ -930,11 +954,15 @@ func (g *guiApp) layout(gtx layout.Context) {
 	}
 
 	paint.Fill(gtx.Ops, g.th.Bg)
+	g.origin, g.caretRect = image.Point{}, image.Rectangle{}
 	g.handleKeys(gtx)
 	x := 0
-	g.sideShown = !g.hideSide
-	if g.sideShown {
-		sideW := g.sidebarWidth(gtx, size.X)
+	sideW, over := g.sidebarWidth(gtx, size.X)
+	if g.sideNarrow = over; !over {
+		g.sideOver = false
+	}
+	g.sideShown = !g.hideSide && !over
+	drawSide := func() {
 		func() {
 			defer clip.Rect{Max: image.Pt(sideW, size.Y)}.Push(gtx.Ops).Pop()
 			sg := gtx
@@ -943,14 +971,24 @@ func (g *guiApp) layout(gtx layout.Context) {
 		}()
 		paint.FillShape(gtx.Ops, g.th.Divider, clip.Rect{Min: image.Pt(sideW, 0), Max: image.Pt(sideW+max(1, gtx.Dp(1)), size.Y)}.Op())
 		edgeHandle(gtx, image.Rect(sideW-gtx.Dp(3), 0, sideW+gtx.Dp(4), size.Y), &g.sideTag, pointer.CursorColResize)
+	}
+	if g.sideShown {
+		drawSide()
 		x = sideW + max(1, gtx.Dp(1))
 	}
 	func() {
-		defer op.Offset(image.Pt(x, 0)).Push(gtx.Ops).Pop()
+		defer g.shift(gtx, image.Pt(x, 0))()
 		mg := gtx
 		mg.Constraints = layout.Exact(image.Pt(size.X-x, size.Y))
 		g.layoutMain(mg)
 	}()
+	if g.sideOver {
+		if g.coverMain(gtx, image.Rect(sideW, 0, size.X, size.Y)) {
+			g.sideOver = false
+		}
+		blockArea(gtx, image.Rect(0, 0, sideW, size.Y))
+		drawSide()
+	}
 	if m, ok := g.overlay.(*menu); ok {
 		stop := g.appear(gtx, &m.opened, m.at)
 		g.layoutMenu(gtx, m)
@@ -963,6 +1001,7 @@ func (g *guiApp) layout(gtx layout.Context) {
 		d.layout(g, gtx)
 		stop()
 	}
+	g.tellInputMethod(gtx)
 	g.layoutRowDrag(gtx)
 	g.handleDrags(gtx)
 	// Watch presses without taking them from what is under the pointer.
@@ -1017,6 +1056,13 @@ func (g *guiApp) pruneClickables() {
 }
 
 func (g *guiApp) setHideSide(hide bool) {
+	if g.sideNarrow {
+		g.sideOver = !hide
+		if g.win != nil {
+			g.win.Invalidate()
+		}
+		return
+	}
 	if g.hideSide == hide {
 		return
 	}
@@ -1026,13 +1072,40 @@ func (g *guiApp) setHideSide(hide bool) {
 	}
 }
 
-func (g *guiApp) sidebarWidth(gtx layout.Context, total int) int {
-	w := g.settings.GUISidebarWidth
-	if w <= 0 {
-		w = defaultSidebarDp
+// minMainDp is the least room a terminal is left: some 50 columns.
+const minMainDp = 420
+
+// sidebarWidth is how wide the sidebar is. In a small window it gives way to
+// the terminal, and below its least width it goes over it, when asked for.
+func (g *guiApp) sidebarWidth(gtx layout.Context, total int) (w int, over bool) {
+	dp := g.settings.GUISidebarWidth
+	if dp <= 0 {
+		dp = defaultSidebarDp
 	}
-	px := gtx.Dp(unit.Dp(w))
-	return min(max(px, gtx.Dp(minSidebarDp)), total/2)
+	least := gtx.Dp(minSidebarDp)
+	w = max(gtx.Dp(unit.Dp(dp)), least)
+	room := total - gtx.Dp(minMainDp)
+	if room < least {
+		return min(w, total*4/5), true
+	}
+	return min(w, room, total/2), false
+}
+
+// coverMain dims r, under something shown over it, and reports a press there.
+func (g *guiApp) coverMain(gtx layout.Context, r image.Rectangle) (pressed bool) {
+	paint.FillShape(gtx.Ops, color.NRGBA{A: 90}, clip.Rect(r).Op())
+	c := g.clickable(clickID{name: "cover"})
+	if pressed = c.Clicked(gtx); pressed {
+		gtx.Execute(op.InvalidateCmd{})
+	}
+	clickArea(gtx, c, r, func(layout.Context) {})
+	return pressed
+}
+
+// blockArea keeps the pointer from what was drawn under r.
+func blockArea(gtx layout.Context, r image.Rectangle) {
+	defer clip.Rect(r).Push(gtx.Ops).Pop()
+	event.Op(gtx.Ops, new(int))
 }
 
 // edgeHandle is a draggable strip with a resize cursor.
@@ -1094,10 +1167,22 @@ func (g *guiApp) layoutMain(gtx layout.Context) {
 	g.layoutHeader(gtx, size.X, headerH)
 	body := image.Rect(0, headerH, size.X, size.Y)
 	if _, ok := g.selectedInfo(); ok || g.starting(g.selected) {
-		body = g.layoutFiles(gtx, body)
+		all := body
+		filesW, over := g.filesWidth(gtx, body.Dx())
+		if g.filesNarrow = over; !over {
+			g.filesOver = false
+			body = g.layoutFiles(gtx, body, filesW)
+		}
 		g.layoutPanes(gtx, body)
 		if p := g.shownPreview(); p != nil {
 			p.layout(g, gtx, body)
+		}
+		if over && g.openDrawer() != nil {
+			if g.coverMain(gtx, image.Rect(all.Min.X, all.Min.Y, all.Max.X-filesW, all.Max.Y)) {
+				g.toggleFiles()
+			}
+			blockArea(gtx, image.Rect(all.Max.X-filesW, all.Min.Y, all.Max.X, all.Max.Y))
+			g.layoutFiles(gtx, all, filesW)
 		}
 		return
 	}
@@ -1122,13 +1207,22 @@ func (g *guiApp) layoutMain(gtx layout.Context) {
 }
 
 func (g *guiApp) drawView(gtx layout.Context, v *termView, r image.Rectangle, focused bool) {
-	defer op.Offset(r.Min).Push(gtx.Ops).Pop()
+	defer g.shift(gtx, r.Min)()
+	v.preedit = preedit{}
+	if focused {
+		v.preedit = g.composer.preedit()
+	}
 	vg := gtx
 	vg.Constraints = layout.Exact(r.Size())
 	g.mu.Lock()
 	windowFocused := g.windowFocused
 	g.mu.Unlock()
 	v.Layout(vg, focused && windowFocused && g.dlg() == nil)
+	if focused && v.font != nil {
+		x, y := v.caretCell()
+		cw, ch := v.font.cellW, v.font.cellH
+		g.caretAt(image.Rect(x*cw, y*ch, x*cw+1, (y+1)*ch))
+	}
 }
 
 // layoutToasts stacks the messages up from the bottom centre of the window.
@@ -1260,8 +1354,7 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 		g.splitPane(splitRight)
 	}
 
-	// The session's name, as herdr names its tab; its state is in the sidebar.
-	g.drawTextMid(gtx, image.Pt(pad, cy), g.th.UISize, font.SemiBold, g.th.Text, displayName(s), x-pad-gtx.Dp(20))
+	g.layoutHeaderInfo(gtx, s, pad, x-gtx.Dp(16), cy)
 }
 
 // layoutShowSidebar draws, with the sidebar away, the button that brings it
@@ -1317,6 +1410,10 @@ func (g *guiApp) handleKeys(gtx layout.Context) {
 	key.InputHintOp{Tag: tag, Hint: key.HintText}.Add(gtx.Ops)
 	area.Pop()
 	gtx.Execute(key.FocusCmd{Tag: tag})
+	if !g.imeOpen { // on Wayland they stay away otherwise
+		g.imeOpen = true
+		gtx.Execute(key.SoftKeyboardCmd{Show: true})
+	}
 
 	if g.keyFilters == nil {
 		mods := key.ModCtrl | key.ModAlt | key.ModShift | key.ModSuper | key.ModCommand
@@ -1330,15 +1427,21 @@ func (g *guiApp) handleKeys(gtx layout.Context) {
 	for {
 		ev, ok := gtx.Event(g.keyFilters...)
 		if !ok {
+			g.settle()
 			return
 		}
-		switch ev := ev.(type) { //nolint:exhaustive // focus and selection events need nothing from lam
+		switch ev := ev.(type) { //nolint:exhaustive // focus and snippet events need nothing from lam
 		case transfer.DataEvent:
 			g.paste(ev)
 		case key.Event:
+			g.settle()
 			g.keyPress(gtx, ev)
 		case key.EditEvent:
-			g.edit(ev)
+			g.composer.replace(ev.Range, ev.Text)
+		case key.CompositionEvent:
+			g.composer.setCompose(key.Range(ev))
+		case key.SelectionEvent:
+			g.composer.caret = ev.End
 		}
 	}
 }
@@ -1381,6 +1484,7 @@ func (g *guiApp) keyPress(gtx layout.Context, ev key.Event) {
 		ev.Name == key.NameInsert && ev.Modifiers&chordMods == key.ModShift
 	inDialog, preview := g.dlg() != nil, g.preview
 	switch {
+	case g.recordKey(ev): // a shortcut being chosen in the settings
 	case pasteKey && (inDialog || g.focus != focusMain || g.shownPreview() != nil || g.findView() != nil):
 		if !g.systemPaste(g.pasteText) {
 			gtx.Execute(clipboard.ReadCmd{Tag: &g.keyTag})
@@ -1419,25 +1523,25 @@ func (g *guiApp) keyToPane(ev key.Event) {
 	}
 }
 
-// edit types text into a dialog, the filter or the pane.
-func (g *guiApp) edit(ev key.EditEvent) {
-	if g.skipEdits || g.lastMods&(keyMods()|key.ModCommand) != 0 {
+// typeText types text into a dialog, the filter or the pane.
+func (g *guiApp) typeText(text string, composed bool) {
+	if !composed && (g.skipEdits || g.lastMods&(keyMods()|key.ModCommand) != 0) {
 		return // the key that closed a dialog, or already sent as a key
 	}
 	switch {
 	case g.dlg() != nil:
-		g.dialogText(ev.Text)
+		g.dialogText(text)
 	case g.focus == focusFilter:
-		g.filterInsert(ev.Text)
+		g.filterInsert(text)
 	case g.focus == focusFiles:
-		g.filesInsert(ev.Text)
+		g.filesInsert(text)
 	case g.shownPreview() != nil:
-		g.shownPreview().text(ev.Text)
+		g.shownPreview().text(text)
 	case g.findView() != nil:
-		g.findView().find.field.insert(ev.Text)
+		g.findView().find.field.insert(text)
 	default:
 		if v := g.focusedView(); v != nil {
-			v.text(ev.Text)
+			v.text(text)
 		}
 	}
 }

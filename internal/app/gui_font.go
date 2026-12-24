@@ -3,6 +3,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"image"
@@ -19,10 +20,13 @@ import (
 	"time"
 	"unicode"
 
+	fontapi "github.com/go-text/typesetting/font"
+	gotext "github.com/go-text/typesetting/font/opentype"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
+	"golang.org/x/image/vector"
 )
 
 // The terminal is drawn the way terminal emulators draw it: every glyph is
@@ -40,7 +44,7 @@ const (
 // The terminal's font is JetBrains Mono, the same on every machine (the
 // SIL Open Font License is in fonts/). LAM_GUI_FONT names another.
 //
-//go:embed fonts/JetBrainsMono-*.ttf fonts/LICENSE-JetBrainsMono.txt
+//go:embed fonts/JetBrainsMono-*.ttf fonts/LICENSE-JetBrainsMono.txt fonts/STIXTwoMath-Regular.otf fonts/LICENSE-STIXTwoMath.txt
 var bundledFonts embed.FS
 
 // desktopFont is the font the desktop is set to use for the interface:
@@ -104,6 +108,7 @@ type fontFile struct {
 	path  string
 	index int    // within a collection
 	data  []byte // in-memory font bytes for bundled fonts
+	shape shapeFace
 }
 
 var (
@@ -123,24 +128,59 @@ func loadFontFile(path string, index int) *fontFile {
 	return ff
 }
 
-// parseFontFile reads a font file, or the font at index in a collection.
+// parseFontFile reads a font file, or the font at index in a collection. In
+// fontconfig's numbers what is over 16 bits is a variable font's named style.
 func parseFontFile(path string, index int) *fontFile {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
-	if c, err := opentype.ParseCollection(data); err == nil && index < c.NumFonts() {
-		f, err := c.Font(index)
-		if err != nil {
-			return nil
-		}
-		return &fontFile{f: f, path: path, index: index}
+	ff := &fontFile{path: path, index: index}
+	var f *sfnt.Font
+	if c, cerr := opentype.ParseCollection(data); cerr == nil && index&0xffff < c.NumFonts() {
+		f, err = c.Font(index & 0xffff)
+	} else {
+		f, err = opentype.Parse(data)
 	}
-	f, err := opentype.Parse(data)
+	if err == nil {
+		ff.f = f
+		return ff
+	}
+	// x/image does not read the outlines of variable CJK fonts (CFF2), as
+	// Fedora has them; FreeType does.
+	if haveFreeType && readableFont(data, index) != nil {
+		return ff
+	}
+	return nil
+}
+
+// readableFont is the font at index of a file as go-text reads it, nil when
+// it is none.
+func readableFont(data []byte, index int) *fontapi.Face {
+	lds, err := gotext.NewLoaders(bytes.NewReader(data))
+	if err != nil || index&0xffff >= len(lds) {
+		return nil
+	}
+	f, err := fontapi.NewFont(lds[index&0xffff])
 	if err != nil {
 		return nil
 	}
-	return &fontFile{f: f, path: path, index: index}
+	return fontapi.NewFace(f)
+}
+
+// covers reports whether the font has r. Any goroutine may ask.
+func (f *fontFile) covers(r rune) bool {
+	if f.f != nil {
+		var buf sfnt.Buffer
+		g, err := f.f.GlyphIndex(&buf, r)
+		return err == nil && g != 0
+	}
+	face := f.shaped()
+	if face == nil {
+		return false
+	}
+	g, ok := face.Font.NominalGlyph(r)
+	return ok && g != 0
 }
 
 // bundledFont is one of the fonts built into lam.
@@ -215,18 +255,24 @@ func fcFind(family, generic string) (path string, index int) {
 
 // monoFiles finds the regular, bold, italic and bold italic files of the
 // terminal font. A missing style is nil and is synthesized from regular.
-func monoFiles() [4]*fontFile {
+// family is the one chosen in the settings, "" for the bundled font.
+func monoFiles(family string) [4]*fontFile {
 	// LAM_GUI_FONT is the path of a font file or the name of an installed family.
-	if env := strings.TrimSpace(os.Getenv("LAM_GUI_FONT")); env != "" {
+	if env := termFontEnv(); env != "" {
 		if f := loadFontFile(env, 0); f != nil {
 			return [4]*fontFile{styleRegular: f}
 		}
-		if files, ok := fcMonoFiles(env); ok {
+		family = env
+	}
+	if family != "" {
+		if files, ok := installedMono(family); ok {
 			return files
 		}
 	}
 	return jetBrainsMono()
 }
+
+func termFontEnv() string { return strings.TrimSpace(os.Getenv("LAM_GUI_FONT")) }
 
 // fcMonoFiles is a monospace family's files in each style, if it is installed.
 func fcMonoFiles(family string) ([4]*fontFile, bool) {
@@ -305,6 +351,7 @@ type glyphKey struct {
 type glyphMask struct {
 	mask *image.Alpha
 	off  image.Point
+	img  *image.RGBA // a picture, drawn as it is, in place of the mask
 }
 
 // glyphFace is a font file at one size: FreeType's where it is available,
@@ -315,6 +362,8 @@ type glyphFace interface {
 	// draw renders r with its origin at (x, baseline) into dst, combining
 	// with what is there, and reports whether the font has it.
 	draw(dst *image.Alpha, r rune, x, baseline int) bool
+	// drawIndex is draw for a glyph by its number in the font.
+	drawIndex(dst *image.Alpha, gid uint32, x, baseline int) bool
 	metrics() (ascent, descent int)
 	close()
 }
@@ -325,11 +374,14 @@ func openFace(f *fontFile, px float64, bold, italic bool) glyphFace {
 	if face := openFTFace(f, px, bold, italic); face != nil {
 		return face
 	}
+	if f.f == nil {
+		return nil
+	}
 	face, err := opentype.NewFace(f.f, &opentype.FaceOptions{Size: px, DPI: 72, Hinting: font.HintingFull})
 	if err != nil {
 		return nil
 	}
-	return &xFace{f: f.f, face: face, bold: bold, italic: italic, thin: max(1, int(math.Round(px/14)))}
+	return &xFace{f: f.f, face: face, px: px, bold: bold, italic: italic, thin: max(1, int(math.Round(px/14)))}
 }
 
 // xFace draws with x/image, which does not hint. Unhinted text on a dark
@@ -338,6 +390,7 @@ func openFace(f *fontFile, px float64, bold, italic bool) glyphFace {
 type xFace struct {
 	f            *sfnt.Font
 	face         font.Face
+	px           float64
 	buf          sfnt.Buffer
 	bold, italic bool
 	thin         int
@@ -377,6 +430,44 @@ func (x *xFace) draw(dst *image.Alpha, r rune, at, baseline int) bool {
 	}
 	g := image.NewAlpha(dst.Rect)
 	draw.Draw(g, dr, mask, mp, draw.Src)
+	x.finish(dst, g, baseline)
+	return true
+}
+
+func (x *xFace) drawIndex(dst *image.Alpha, gid uint32, at, baseline int) bool {
+	segs, err := x.f.LoadGlyph(&x.buf, sfnt.GlyphIndex(gid), fixed.Int26_6(x.px*64), nil)
+	if err != nil {
+		return false
+	}
+	z := vector.NewRasterizer(dst.Rect.Dx(), dst.Rect.Dy())
+	pt := func(p fixed.Point26_6) (float32, float32) {
+		return float32(at) + float32(p.X)/64, float32(baseline) + float32(p.Y)/64
+	}
+	for _, s := range segs {
+		ax, ay := pt(s.Args[0])
+		bx, by := pt(s.Args[1])
+		cx, cy := pt(s.Args[2])
+		switch s.Op {
+		case sfnt.SegmentOpMoveTo:
+			z.ClosePath()
+			z.MoveTo(ax, ay)
+		case sfnt.SegmentOpLineTo:
+			z.LineTo(ax, ay)
+		case sfnt.SegmentOpQuadTo:
+			z.QuadTo(ax, ay, bx, by)
+		case sfnt.SegmentOpCubeTo:
+			z.CubeTo(ax, ay, bx, by, cx, cy)
+		}
+	}
+	z.ClosePath()
+	g := image.NewAlpha(dst.Rect)
+	z.Draw(g, g.Rect, image.Opaque, image.Point{})
+	x.finish(dst, g, baseline)
+	return true
+}
+
+// finish gives a glyph's coverage the style asked for and adds it to dst.
+func (x *xFace) finish(dst, g *image.Alpha, baseline int) {
 	if x.bold { // smeared sideways by a line's width
 		for y := range g.Rect.Dy() {
 			row := g.Pix[y*g.Stride : y*g.Stride+g.Rect.Dx()]
@@ -392,7 +483,6 @@ func (x *xFace) draw(dst *image.Alpha, r rune, at, baseline int) bool {
 		g.Pix[i] = xGamma[a]
 	}
 	draw.DrawMask(dst, dst.Rect, image.Opaque, image.Point{}, g, image.Point{}, draw.Over)
-	return true
 }
 
 // termFont is the terminal font at one pixel size, with its glyph cache.
@@ -404,6 +494,8 @@ type termFont struct {
 	glyphs                 map[glyphKey]*glyphMask
 	fallback               *fallbackFonts
 	fallbackFaces          map[faceKey]glyphFace
+	files                  [4]*fontFile // the file each face is of
+	ligatures              map[glyphKey]*glyphMask
 }
 
 type faceKey struct {
@@ -412,20 +504,39 @@ type faceKey struct {
 	style uint8
 }
 
+// termFontFiles are the files of the terminal's font: the family chosen in
+// the settings, read once.
 var termFontFiles struct {
-	once  sync.Once
-	files [4]*fontFile
+	sync.Mutex
+	family string
+	read   bool
+	files  [4]*fontFile
 }
 
-// termFonts are the terminal font's files, found once.
 func termFonts() [4]*fontFile {
-	termFontFiles.once.Do(func() { termFontFiles.files = monoFiles() })
+	termFontFiles.Lock()
+	defer termFontFiles.Unlock()
+	if !termFontFiles.read {
+		termFontFiles.files, termFontFiles.read = monoFiles(termFontFiles.family), true
+	}
 	return termFontFiles.files
 }
 
+// useTermFont makes family the terminal's font for the termFonts made from
+// now on. Reading it takes a moment.
+func useTermFont(family string) {
+	files := monoFiles(family)
+	termFontFiles.Lock()
+	defer termFontFiles.Unlock()
+	termFontFiles.family, termFontFiles.files, termFontFiles.read = family, files, true
+}
+
 func newTermFont(px float64, fallback *fallbackFonts) *termFont {
-	files := termFonts()
-	t := &termFont{px: px, glyphs: map[glyphKey]*glyphMask{}, fallback: fallback, fallbackFaces: map[faceKey]glyphFace{}}
+	return newTermFontOf(termFonts(), px, fallback)
+}
+
+func newTermFontOf(files [4]*fontFile, px float64, fallback *fallbackFonts) *termFont {
+	t := &termFont{px: px, glyphs: map[glyphKey]*glyphMask{}, ligatures: map[glyphKey]*glyphMask{}, fallback: fallback, fallbackFaces: map[faceKey]glyphFace{}}
 	for s := range files {
 		// A missing style is synthesized from the nearest one there is.
 		f, bold, italic := files[s], false, false
@@ -439,8 +550,10 @@ func newTermFont(px float64, fallback *fallbackFonts) *termFont {
 			f, bold, italic = files[styleRegular], s&styleBold != 0, s&styleItalic != 0
 		}
 		if t.faces[s] = openFace(f, px, bold, italic); t.faces[s] == nil {
-			t.faces[s] = openFace(jetBrainsMono()[styleRegular], px, bold, italic)
+			f = jetBrainsMono()[styleRegular]
+			t.faces[s] = openFace(f, px, bold, italic)
 		}
+		t.files[s] = f
 	}
 	t.thin = max(1, int(math.Round(px/14)))
 	adv, ok := t.faces[styleRegular].advance('M')
@@ -508,6 +621,11 @@ func (t *termFont) rasterize(text string, style uint8, span int) *glyphMask {
 	if m := boxGlyph(runes[0], w, h, t.thin); m != nil {
 		return &glyphMask{mask: m}
 	}
+	if span == 2 && isEmoji(text) {
+		if g := t.emoji(text, w, h); g != nil {
+			return g
+		}
+	}
 	baseFace := t.faces[style]
 	if !baseFace.has(runes[0]) {
 		if baseFace = t.fallbackFor(runes[0], w, style); baseFace == nil {
@@ -561,6 +679,21 @@ func (t *termFont) rasterize(text string, style uint8, span int) *glyphMask {
 	dst.Pix = dst.Pix[dst.PixOffset(ink.Min.X, ink.Min.Y):]
 	dst.Rect = ink
 	return &glyphMask{mask: dst, off: image.Pt(-pad, 0)}
+}
+
+// emoji is text as a colour picture in the middle of its cells, nil when
+// there is no font for it, or not yet.
+func (t *termFont) emoji(text string, w, h int) *glyphMask {
+	f := t.fallback.emojiFont()
+	if f == nil {
+		return nil
+	}
+	size := min(w, h)
+	img := f.picture(text, size)
+	if img == nil {
+		return nil
+	}
+	return &glyphMask{img: img, off: image.Pt((w-size)/2, (h-size)/2)}
 }
 
 func alphaBounds(mask *image.Alpha) image.Rectangle {
@@ -634,6 +767,32 @@ type fallbackFonts struct {
 	gen     atomic.Uint64
 	notify  func()
 	lookup  func(rune) *fontFile
+
+	emojiOnce sync.Once
+	emoji     *emojiFont // nil until it is read, or when there is none
+}
+
+// emojiFont is the system's emoji font, read in the background when it is
+// first needed: until then, and without one, it is nil.
+func (fb *fallbackFonts) emojiFont() *emojiFont {
+	fb.emojiOnce.Do(func() {
+		go func() {
+			f := loadEmojiFont()
+			if f == nil {
+				return
+			}
+			fb.mu.Lock()
+			fb.emoji = f
+			fb.mu.Unlock()
+			fb.gen.Add(1)
+			if fb.notify != nil {
+				fb.notify()
+			}
+		}()
+	})
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	return fb.emoji
 }
 
 func newFallbackFonts(notify func()) *fallbackFonts {
@@ -712,7 +871,6 @@ func lookupFallbackFont(r rune) *fontFile {
 	if runtime.GOOS == "android" {
 		candidates = append(candidates, "/system/fonts/NotoSansCJK-Regular.ttc#0", "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf#0", "/system/fonts/DroidSansFallback.ttf#0")
 	}
-	var buf sfnt.Buffer
 	for _, c := range candidates {
 		i := strings.LastIndexByte(c, '#')
 		index, _ := strconv.Atoi(c[i+1:])
@@ -720,7 +878,7 @@ func lookupFallbackFont(r rune) *fontFile {
 		if f == nil {
 			continue
 		}
-		if g, err := f.f.GlyphIndex(&buf, r); err == nil && g != 0 {
+		if f.covers(r) {
 			found = f
 			break
 		}

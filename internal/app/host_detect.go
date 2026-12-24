@@ -79,6 +79,8 @@ type paneWatch struct {
 	fgPID       int
 	fgName      string
 	fgAt        time.Time
+	branchDir   string     // whose branch was read last,
+	branchAt    time.Time  // when
 	cwdPID      int        // whose folder was read last,
 	cwdGen      uint64     // at which output
 	shown       *paneShown // what clients were last told
@@ -148,6 +150,7 @@ func (h *hostSession) look(w *paneWatch, now time.Time) paneReading {
 		h.noteAgentForRestore(w, fg, program)
 		h.noteAgyConversation(w, fg, program, now)
 		h.followFolder(w, fg)
+		h.followBranch(w, now)
 	}
 	r := paneReading{Program: program, Agent: paneAgent(program, meta.Command)}
 	h.noteResumeReports(r.Agent)
@@ -358,6 +361,20 @@ func (h *hostSession) followFolder(w *paneWatch, fg int) {
 	if moved {
 		manifestEdit(name, func(e *manifestEntry) { e.CWD = dir })
 	}
+}
+
+// branchEvery is how often the git branch is read again.
+const branchEvery = 2 * time.Second
+
+// followBranch keeps the git branch of the session's folder.
+func (h *hostSession) followBranch(w *paneWatch, now time.Time) {
+	dir := h.metaSnapshot().CWD
+	if dir == w.branchDir && now.Sub(w.branchAt) < branchEvery {
+		return
+	}
+	w.branchDir, w.branchAt = dir, now
+	branch := gitBranch(dir)
+	h.branch.Store(&branch)
 }
 
 // foreground is foregroundProgram for the session's pty, reused while the

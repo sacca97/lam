@@ -45,16 +45,7 @@ func rgb(c uint32) color.NRGBA {
 	return color.NRGBA{R: uint8(c >> 16), G: uint8(c >> 8), B: uint8(c), A: 255}
 }
 
-func defaultGUITheme() guiTheme { return themeNamed("dark") }
-
-// themeNamed is the theme saved under name: "light", or else the dark one.
-func themeNamed(name string) guiTheme {
-	t := darkGUITheme()
-	if name == "light" {
-		t.applyLight()
-	}
-	return t
-}
+func defaultGUITheme() guiTheme { return darkGUITheme() }
 
 // contrast is the WCAG contrast ratio of two colours.
 func contrast(a, b color.NRGBA) float64 {

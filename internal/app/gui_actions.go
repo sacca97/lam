@@ -114,13 +114,15 @@ const (
 )
 
 type guiAction struct {
-	help   string // its line in the list of shortcuts, "" for none; neighbours with the same line share it
-	label  string // its name in the command palette, "" for none
-	named  bool   // the palette puts the selected session's name after the label
-	icon   iconID // its icon in the palette
-	target actionTarget
-	keys   []chord // the first is the one shown
-	run    func(g *guiApp, gtx layout.Context, ev key.Event)
+	id      string // what a changed shortcut is saved under; "" when its keys are fixed
+	section string // the heading its line in the settings begins, "" when it continues the one above
+	help    string // that line, "" for none
+	label   string // its name in the command palette, "" for none
+	named   bool   // the palette puts the selected session's name after the label
+	icon    iconID // its icon in the palette
+	target  actionTarget
+	keys    []chord // the first is the one shown
+	run     func(g *guiApp, gtx layout.Context, ev key.Event)
 }
 
 // shownKey is the action's main shortcut, "" when it has none.
@@ -164,16 +166,37 @@ func textSize(delta float32) func(*guiApp, layout.Context, key.Event) {
 }
 
 var guiActions = []guiAction{
-	{help: "Type into it", keys: []chord{{0, "Click a pane"}}},
-	{help: "Command palette", keys: []chord{keyPalette, macOr(chord{cmdShift, "P"}, appKey("P"))}, run: do((*guiApp).openPalette)},
-	{help: "New session", label: "New session", icon: icPlus, keys: []chord{keyNew}, run: do((*guiApp).openNewSession)},
+	{id: "new", section: "Sessions", help: "New session", label: "New session", icon: icPlus, keys: []chord{keyNew}, run: do((*guiApp).openNewSession)},
+	{id: "previous", help: "Previous session", keys: macOr([]chord{appKey(key.NameUpArrow), {key.ModCommand, "["}, {cmdShift, "{"}},
+		[]chord{appKey(key.NameUpArrow), {key.ModCtrl, key.NamePageUp}}), run: do(func(g *guiApp) { g.stepSession(-1) })},
+	{id: "next", help: "Next session", keys: macOr([]chord{appKey(key.NameDownArrow), {key.ModCommand, "]"}, {cmdShift, "}"}},
+		[]chord{appKey(key.NameDownArrow), {key.ModCtrl, key.NamePageDown}}), run: do(func(g *guiApp) { g.stepSession(1) })},
 	{
-		help: "Split right, split down", label: "Split right", icon: icSplitRight, keys: []chord{keySplitRight},
+		id: "waiting", help: "Go to the next session waiting for you", label: "Go to the next session waiting for you", icon: icChevronRight, keys: []chord{keyWaiting},
+		run: do((*guiApp).nextWaiting),
+	},
+	{
+		id: "rename", help: "Rename the session", label: "Rename", named: true, icon: icPencil, target: forSession, keys: []chord{keyRename},
+		run: do(func(g *guiApp) { s, _ := g.selectedInfo(); g.openRename(s) }),
+	},
+	{
+		id: "stop", help: "Stop the session in the pane", label: "Stop", named: true, icon: icStop, target: forSession, keys: []chord{keyStop},
+		run: do(func(g *guiApp) { s, _ := g.selectedInfo(); g.openStop(s) }),
+	},
+	{id: "connect", help: "Connect to a host over SSH", label: "Connect to a host", icon: icServer, keys: []chord{keyConnect}, run: do((*guiApp).openConnect)},
+
+	{section: "Panes", help: "Type into it", keys: []chord{{0, "Click a pane"}}},
+	{
+		id: "split-right", help: "Split right", label: "Split right", icon: icSplitRight, keys: []chord{keySplitRight},
 		run: do(func(g *guiApp) { g.splitPane(splitRight) }),
 	},
 	{
-		help: "Split right, split down", label: "Split down", icon: icSplitDown, keys: []chord{keySplitDown},
+		id: "split-down", help: "Split down", label: "Split down", icon: icSplitDown, keys: []chord{keySplitDown},
 		run: do(func(g *guiApp) { g.splitPane(splitDown) }),
+	},
+	{
+		id: "zoom", help: "Zoom the pane, or show the split again", label: "Zoom the pane", icon: icZoomIn, target: forSession, keys: []chord{keyZoom},
+		run: do(func(g *guiApp) { g.zoomed = !g.zoomed }),
 	},
 	{
 		help: "Go to the pane on that side", keys: []chord{{macOr(key.ModCommand, key.ModCtrl) | key.ModAlt, anyArrow}},
@@ -181,68 +204,53 @@ var guiActions = []guiAction{
 			g.moveFocus(arrowSteps[ev.Name].X, arrowSteps[ev.Name].Y)
 		},
 	},
+
+	// Ctrl+Insert and Shift+Insert too, as in other terminals: Omarchy's
+	// Super+C and Super+V (Cmd+C and Cmd+V on a Mac keyboard) send them.
+	{id: "copy", section: "Terminal", help: "Copy", target: forView, keys: []chord{appKey("C"), {key.ModCtrl, key.NameInsert}}, run: onView((*termView).copySelection)},
+	{id: "paste", help: "Paste", target: forView, keys: []chord{appKey("V"), {key.ModShift, key.NameInsert}}, run: onView((*termView).paste)},
+	{help: "Copy", keys: []chord{{0, "Select with the mouse"}}},
+	{help: "Paste", keys: []chord{{0, "Right click"}}},
+	{help: "Select in programs that use the mouse", keys: []chord{{key.ModShift, "Drag"}}},
+	{help: "Open a link, a file or a folder", keys: []chord{{macOr(key.ModCommand, key.ModCtrl), "Click"}}},
 	{
-		help: "Show or hide the files", label: "Files", icon: icFiles, target: forSession, keys: []chord{keyFiles},
-		run: do((*guiApp).toggleFiles),
+		id: "find", help: "Find in the terminal and its history", label: "Find in the terminal", icon: icSearch, target: forView, keys: []chord{keyFind},
+		run: onView(func(v *termView, _ layout.Context) { v.startFind() }),
 	},
 	{
-		help: "Zoom the pane, or show the split again", label: "Zoom the pane", icon: icZoomIn, target: forSession, keys: []chord{keyZoom},
-		run: do(func(g *guiApp) { g.zoomed = !g.zoomed }),
+		id: "page-up", help: "Scroll up a page", target: forView, keys: []chord{{key.ModShift, key.NamePageUp}},
+		run: onView(func(v *termView, _ layout.Context) { v.scrollPage(-1) }),
 	},
 	{
-		help: "Rename the session", label: "Rename", named: true, icon: icPencil, target: forSession, keys: []chord{keyRename},
-		run: do(func(g *guiApp) { s, _ := g.selectedInfo(); g.openRename(s) }),
+		id: "page-down", help: "Scroll down a page", target: forView, keys: []chord{{key.ModShift, key.NamePageDown}},
+		run: onView(func(v *termView, _ layout.Context) { v.scrollPage(1) }),
 	},
+	{id: "top", help: "Go to the start of the history", target: forView, keys: []chord{{key.ModShift, key.NameHome}}, run: onView(func(v *termView, _ layout.Context) { v.scrollToTop() })},
+	{id: "bottom", help: "Go to the end of the history", target: forView, keys: []chord{{key.ModShift, key.NameEnd}}, run: onView(func(v *termView, _ layout.Context) { v.scrollToBottom() })},
+	{id: "larger", help: "Larger text", keys: macOr([]chord{appKey("="), appKey("+"), {cmdShift, "+"}}, []chord{appKey("="), appKey("+")}), run: textSize(1)},
+	{id: "smaller", help: "Smaller text", keys: []chord{appKey("-")}, run: textSize(-1)},
+	{id: "default-size", help: "Default text size", keys: []chord{appKey("0")}, run: textSize(0)},
+
 	{
-		help: "Stop the session in the pane", label: "Stop", named: true, icon: icStop, target: forSession, keys: []chord{keyStop},
-		run: do(func(g *guiApp) { s, _ := g.selectedInfo(); g.openStop(s) }),
-	},
-	{help: "Previous or next session", keys: macOr([]chord{appKey(key.NameUpArrow), {key.ModCommand, "["}, {cmdShift, "{"}},
-		[]chord{appKey(key.NameUpArrow), {key.ModCtrl, key.NamePageUp}}), run: do(func(g *guiApp) { g.stepSession(-1) })},
-	{help: "Previous or next session", keys: macOr([]chord{appKey(key.NameDownArrow), {key.ModCommand, "]"}, {cmdShift, "}"}},
-		[]chord{appKey(key.NameDownArrow), {key.ModCtrl, key.NamePageDown}}), run: do(func(g *guiApp) { g.stepSession(1) })},
-	{
-		help: "Go to the next session waiting for you", label: "Go to the next session waiting for you", icon: icChevronRight, keys: []chord{keyWaiting},
-		run: do((*guiApp).nextWaiting),
+		id: "palette", section: "Window", help: "Command palette", keys: []chord{keyPalette, macOr(chord{cmdShift, "P"}, appKey("P"))},
+		run: do((*guiApp).openPalette),
 	},
 	{
 		label: "Search sessions", icon: icSearch, // the palette finds them too
 		run: do(func(g *guiApp) { g.focus = focusFilter; g.setHideSide(false) }),
 	},
 	{
-		help: "Find in the terminal and its history", label: "Find in the terminal", icon: icSearch, target: forView, keys: []chord{keyFind},
-		run: onView(func(v *termView, _ layout.Context) { v.startFind() }),
-	},
-	{help: "Connect to a host over SSH", label: "Connect to a host", icon: icServer, keys: []chord{keyConnect}, run: do((*guiApp).openConnect)},
-	// Ctrl+Insert and Shift+Insert too, as in other terminals: Omarchy's
-	// Super+C and Super+V (Cmd+C and Cmd+V on a Mac keyboard) send them.
-	{help: "Copy, paste", target: forView, keys: []chord{appKey("C"), {key.ModCtrl, key.NameInsert}}, run: onView((*termView).copySelection)},
-	{help: "Copy, paste", target: forView, keys: []chord{appKey("V"), {key.ModShift, key.NameInsert}}, run: onView((*termView).paste)},
-	{help: "Copy", keys: []chord{{0, "Select with the mouse"}}},
-	{help: "Paste", keys: []chord{{0, "Right click"}}},
-	{
-		help: "Scroll the history", target: forView, keys: []chord{{key.ModShift, key.NamePageUp}},
-		run: onView(func(v *termView, _ layout.Context) { v.scrollPage(-1) }),
+		id: "files", help: "Show or hide the files", label: "Files", icon: icFiles, target: forSession, keys: []chord{keyFiles},
+		run: do((*guiApp).toggleFiles),
 	},
 	{
-		help: "Scroll the history", target: forView, keys: []chord{{key.ModShift, key.NamePageDown}},
-		run: onView(func(v *termView, _ layout.Context) { v.scrollPage(1) }),
-	},
-	{target: forView, keys: []chord{{key.ModShift, key.NameHome}}, run: onView(func(v *termView, _ layout.Context) { v.scrollToTop() })},
-	{target: forView, keys: []chord{{key.ModShift, key.NameEnd}}, run: onView(func(v *termView, _ layout.Context) { v.scrollToBottom() })},
-	{help: "Select in programs that use the mouse", keys: []chord{{key.ModShift, "Drag"}}},
-	{help: "Text size", keys: macOr([]chord{appKey("="), appKey("+"), {cmdShift, "+"}}, []chord{appKey("="), appKey("+")}), run: textSize(1)},
-	{help: "Text size", keys: []chord{appKey("-")}, run: textSize(-1)},
-	{help: "Text size", keys: []chord{appKey("0")}, run: textSize(0)},
-	{
-		help: "Show or hide the sidebar", label: "Toggle the sidebar", icon: icSidebar, keys: []chord{keySidebar, {0, key.NameF2}},
+		id: "sidebar", help: "Show or hide the sidebar", label: "Toggle the sidebar", icon: icSidebar, keys: []chord{keySidebar, {0, key.NameF2}},
 		run: do(func(g *guiApp) { g.setHideSide(!g.hideSide) }),
 	},
-	{help: "Open a web address in the browser", keys: []chord{{macOr(key.ModCommand, key.ModCtrl), "Click"}}},
-	{help: "Settings", label: "Settings", icon: icSettings, keys: []chord{keySettings}, run: do((*guiApp).openSettings)},
-	{label: "Keyboard shortcuts", icon: icKeyboard, keys: []chord{keyHelp, appKey("/")}, run: do((*guiApp).openHelp)},
+	{id: "settings", help: "Settings", label: "Settings", icon: icSettings, keys: []chord{keySettings}, run: do((*guiApp).openSettings)},
+	{id: "help", help: "Keyboard shortcuts", label: "Keyboard shortcuts", icon: icKeyboard, keys: []chord{keyHelp, appKey("/")}, run: do((*guiApp).openHelp)},
 	{
-		help: "Stop all sessions and quit", label: "Stop all sessions and quit", icon: icPower, keys: []chord{macOr(chord{cmdShift, "Q"}, appKey("Q"))},
+		id: "quit-all", help: "Stop all sessions and quit", label: "Stop all sessions and quit", icon: icPower, keys: []chord{macOr(chord{cmdShift, "Q"}, appKey("Q"))},
 		run: do((*guiApp).openQuitAll),
 	},
 	{
@@ -262,66 +270,4 @@ func (g *guiApp) shortcut(gtx layout.Context, ev key.Event) bool {
 		}
 	}
 	return false
-}
-
-// shortcutRows are the lines of the list of shortcuts: the keys, and what
-// they do.
-func shortcutRows() [][2]string {
-	var rows [][2]string
-	for _, a := range guiActions {
-		if a.help == "" {
-			continue
-		}
-		k := a.keys[0].String()
-		if n := len(rows); n > 0 && rows[n-1][1] == a.help {
-			rows[n-1][0] += ", " + k
-			continue
-		}
-		rows = append(rows, [2]string{k, a.help})
-	}
-	return rows
-}
-
-// shortcutSection is a heading of the list of shortcuts and its rows.
-type shortcutSection struct {
-	title string
-	rows  [][2]string
-}
-
-// shortcutSectionOf files each line of the list of shortcuts under a heading,
-// by what it says; a line not named here goes under Window.
-var shortcutSectionOf = map[string]string{
-	"New session":                            "Sessions",
-	"Previous or next session":               "Sessions",
-	"Go to the next session waiting for you": "Sessions",
-	"Rename the session":                     "Sessions",
-	"Stop the session in the pane":           "Sessions",
-	"Connect to a host over SSH":             "Sessions",
-
-	"Type into it":                           "Panes",
-	"Split right, split down":                "Panes",
-	"Go to the pane on that side":            "Panes",
-	"Zoom the pane, or show the split again": "Panes",
-
-	"Copy, paste":                           "Terminal",
-	"Find in the terminal and its history":  "Terminal",
-	"Copy":                                  "Terminal",
-	"Paste":                                 "Terminal",
-	"Scroll the history":                    "Terminal",
-	"Select in programs that use the mouse": "Terminal",
-	"Open a web address in the browser":     "Terminal",
-	"Text size":                             "Terminal",
-}
-
-// shortcutSections is the list of shortcuts under its headings.
-func shortcutSections() []shortcutSection {
-	sections := []shortcutSection{{title: "Sessions"}, {title: "Panes"}, {title: "Terminal"}, {title: "Window"}}
-	for _, r := range shortcutRows() {
-		i := slices.IndexFunc(sections, func(s shortcutSection) bool { return s.title == shortcutSectionOf[r[1]] })
-		if i < 0 {
-			i = len(sections) - 1
-		}
-		sections[i].rows = append(sections[i].rows, r)
-	}
-	return sections
 }
