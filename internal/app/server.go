@@ -343,7 +343,7 @@ func (s *lamServer) answer(req request, payload []byte) ([]byte, error) {
 	switch req {
 	case reqHello:
 		home, _ := os.UserHomeDir()
-		return json.Marshal(serverHello{PID: os.Getpid(), Built: s.built, Version: servedHandoffVersion(), Protocol: protocolVersion, Home: home, ServerHash: serverBuildHash})
+		return json.Marshal(serverHello{PID: os.Getpid(), Built: s.built, Version: handoffVersion, Protocol: protocolVersion, Home: home, ServerHash: serverBuildHash})
 	case reqCreate:
 		var r createRequest
 		if err := json.Unmarshal(payload, &r); err != nil {
@@ -927,7 +927,7 @@ func serverOlder(hello serverHello) bool {
 // serverOutdated reports whether hello is from a lam older than this one
 // that can hand its sessions over to it.
 func serverOutdated(hello serverHello) bool {
-	return handoffSupported && hello.Version == handoffVersion && serverOlder(hello)
+	return hello.Version == handoffVersion && serverOlder(hello)
 }
 
 // upgradeServer has this lam take the running server over, and waits until

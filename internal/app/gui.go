@@ -62,6 +62,7 @@ const (
 )
 
 type guiApp struct {
+	trace        *guiTrace     // nil but when measured
 	watch        *sessionWatch // this machine's server, telling when its sessions change
 	copyMu       sync.Mutex
 	copySelected *string         // the selection on its way to wl-copy, to confirm
@@ -236,12 +237,15 @@ func (g *guiApp) fontSize() float32 {
 const guiBuilt = true
 
 func guiCmd(args []string) {
+	trace := newGUITrace()
 	// Started from the Dock or Finder, the window has no shell's PATH, and the
 	// agents installed in ~/.local/bin or ~/.bun/bin would not be found.
 	go useLoginShellPATH()
 	go func() { _ = upgradeServerIfOlder() }() // a newer lam takes the session server over
 	go refreshFontCache(10 * time.Second)
 	g := newGUIApp()
+	g.trace = trace
+	trace.ready()
 	if len(args) >= 2 && args[0] == sshSubcommand {
 		// Connected from inside the window, so a host key, a password or a
 		// failure is shown there: this process has no terminal of its own.
@@ -370,7 +374,6 @@ func (g *guiApp) applySessions(list []sessionInfo, err error) (changed bool) {
 func (g *guiApp) refreshAsync() {
 	go func() {
 		if g.refreshSessions() {
-			g.dirty.Store(true)
 			g.wake()
 		}
 	}()
@@ -524,11 +527,7 @@ func (g *guiApp) run() error {
 		// row (see gui_style_darwin.go), and drops the bar they sat in.
 		g.win.Option(app.Decorated(false))
 	}
-	go func() {
-		for range g.dirty.wake {
-			g.win.Invalidate()
-		}
-	}()
+	go g.dirty.redraw(g.win.Invalidate)
 	finished := make(chan struct{})
 	defer close(finished)
 	g.watch = newSessionWatchUntil(finished)
@@ -560,14 +559,17 @@ func (g *guiApp) run() error {
 		g.platformEvent(ev)
 		switch e := ev.(type) { //nolint:exhaustive // other events can wake UI tasks without drawing
 		case app.DestroyEvent:
+			g.trace.save()
 			g.shutdown()
 			return e.Err
 		case app.ConfigEvent:
 			g.configure(e.Config)
 		case app.FrameEvent:
+			start := time.Now()
 			gtx := app.NewContext(&ops, e)
 			g.layout(gtx)
 			e.Frame(gtx.Ops)
+			g.trace.frame(g, start)
 		}
 		// A minimized window can receive a wake without a frame.
 		g.runUITasks()
@@ -897,7 +899,6 @@ func (g *guiApp) onUI(f func()) {
 	g.uiMu.Lock()
 	g.uiTasks = append(g.uiTasks, f)
 	g.uiMu.Unlock()
-	g.dirty.Store(true)
 	g.wake()
 }
 
@@ -1341,15 +1342,6 @@ func (g *guiApp) layoutHeader(gtx layout.Context, width, h int) {
 	}
 	if btn(clickID{name: "stop"}, "Close pane  "+keyStop.String(), false, icon(icClosePane)) {
 		g.closePane(s)
-	}
-	if _, split := g.currentLayout().(*paneSplit); split {
-		if btn(clickID{name: "zoom"}, "Zoom  "+keyZoom.String(), false, icon(map[bool]iconID{false: icZoomIn, true: icZoomOut}[g.zoomed])) {
-			g.zoomed = !g.zoomed
-			gtx.Execute(op.InvalidateCmd{})
-		}
-	}
-	if btn(clickID{name: "rename"}, "Rename  "+keyRename.String(), false, icon(icPencil)) {
-		g.openRename(s)
 	}
 	if btn(clickID{name: "split-down"}, "Split down  "+keySplitDown.String(), false, icon(icSplitDown)) {
 		g.splitPane(splitDown)

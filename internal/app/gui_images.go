@@ -160,6 +160,7 @@ func (v *termView) drawPreedit(gtx layout.Context, cw, ch int) {
 	d := termView{th: v.th, fb: v.fb, font: v.font, cols: len(cells), colors: v.colors}
 	d.drawRow(&line)
 	at := image.Pt(x*cw, y*ch+v.subPx())
+	paint.FillShape(gtx.Ops, rgbOf(v.colors.Background), clip.Rect(image.Rectangle{Min: at, Max: at.Add(image.Pt(len(cells)*cw, ch))}).Op())
 	drawImage(gtx, line.op, at)
 	t := max(1, gtx.Dp(1))
 	paint.FillShape(gtx.Ops, v.th.Accent, clip.Rect(image.Rect(at.X, at.Y+ch-t, at.X+len(cells)*cw, at.Y+ch)).Op())

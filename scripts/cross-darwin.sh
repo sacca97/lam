@@ -106,9 +106,12 @@ exec "$ZIG" cc -target $TARGET $SDKFLAGS "\$@"
 EOF
 chmod +x "$STUBS/cc"
 
+# The same server code as the running one needs no takeover (see Makefile).
+SERVER_HASH="$({ ls -1 go.mod go.sum cmd/lam/*.go internal/app/*.go 2>/dev/null | grep -vE '(_test\.go|/gui[^/]*\.go)$' | sort | xargs cat; } | sha256sum | awk '{print $1}')"
+
 PKG_CONFIG_PATH="$PREFIX/share/pkgconfig" GOOS=darwin GOARCH=arm64 CGO_ENABLED=1 CC="$STUBS/cc" \
     CGO_LDFLAGS="$LDF" \
-    go build ${TAGS:+-tags "$TAGS"} -trimpath -ldflags "-s -w -X github.com/sacca97/lam/internal/app.version=$VERSION" -o "$OUT" ./cmd/lam
+    go build ${TAGS:+-tags "$TAGS"} -trimpath -ldflags "-s -w -X github.com/sacca97/lam/internal/app.version=$VERSION -X github.com/sacca97/lam/internal/app.serverBuildHash=$SERVER_HASH" -o "$OUT" ./cmd/lam
 
 # Fail fast if the Mach-O header has any duplicate LC_LOAD_DYLIB entries (dyld aborts on launch).
 python3 - "$OUT" <<'PY'

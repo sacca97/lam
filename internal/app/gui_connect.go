@@ -138,6 +138,7 @@ func (g *guiApp) clearUnread(name sessionRef) {
 
 // wake redraws the window after something happened off the UI goroutine.
 func (g *guiApp) wake() {
+	g.dirty.Store(true)
 	if g.win != nil {
 		g.win.Invalidate()
 	}

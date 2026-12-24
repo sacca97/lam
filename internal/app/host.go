@@ -7,6 +7,7 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/creack/pty"
 	gh "go.mitchellh.com/libghostty"
@@ -274,6 +276,7 @@ type hostSession struct {
 	stateCond     sync.Cond   // signaled on every change of state, with metaMu
 	unread        atomic.Bool // it finished something nobody has looked at yet
 	ptmx          *os.File
+	ptyOut        *ptyReader // reads ptmx
 	inMu          sync.Mutex // guards inBuf, inWake and pasteReserved
 	inBuf         []byte
 	inWake        bool
@@ -486,6 +489,7 @@ func newHostSessionState(meta sessionMeta, ptmx *os.File, cols, rows int) *hostS
 	h := &hostSession{
 		meta:    meta,
 		ptmx:    ptmx,
+		ptyOut:  newPTYReader(ptmx),
 		cols:    cols,
 		rows:    rows,
 		clients: make(map[*hostClient]struct{}),
@@ -577,7 +581,7 @@ func (h *hostSession) run() {
 	}
 	h.clients = nil
 	h.mu.Unlock()
-	h.ptmx.Close()
+	h.ptyOut.Close()
 	select { // the reader stops once the pty is closed; free the emulator after it
 	case <-ptyDone:
 	case <-time.After(2 * time.Second):
@@ -589,10 +593,10 @@ func (h *hostSession) run() {
 func (h *hostSession) readPty() {
 	defer close(h.ptyDone)
 	buf := make([]byte, 32*1024)
-	// A deadline stops the reader for a handoff; the output it has not read
+	// The reader is stopped for a handoff; the output it has not read
 	// stays in the pty for the next server.
 	for {
-		n, err := h.ptmx.Read(buf)
+		n, err := h.ptyOut.Read(buf)
 		if n > 0 {
 			h.output(buf[:n])
 		}
@@ -865,8 +869,8 @@ func (h *hostSession) register(conn net.Conn, r attachRequest) *hostClient {
 		h.resizeLocked(r.Cols, r.Rows)
 	}
 	// A client whose emulator starts empty gets the scrollback too.
-	first := hostSnapshotReset + h.formatLocked(true, !r.History)
-	cl.send(hostFrame{typ: frameSnapshot, payload: []byte(first)})
+	first := h.appendFormatLocked(hostSnapshotReset, true, !r.History)
+	cl.send(hostFrame{typ: frameSnapshot, payload: first})
 	h.clients[cl] = struct{}{}
 	return cl
 }
@@ -1012,7 +1016,7 @@ const hostSnapshotReset = "\x1b[0m\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x
 // snapshotLocked renders the visible screen as VT output that redraws it on
 // an attaching terminal. h.mu must be held.
 func (h *hostSession) snapshotLocked() []byte {
-	return []byte(hostSnapshotReset + h.formatLocked(true, true))
+	return h.appendFormatLocked(hostSnapshotReset, true, true)
 }
 
 // formatLocked renders the emulator with libghostty's formatter: the screen
@@ -1020,8 +1024,17 @@ func (h *hostSession) snapshotLocked() []byte {
 // on another terminal, with modes (alt screen, mouse, bracketed paste),
 // styles, tab stops and the cursor. h.mu must be held.
 func (h *hostSession) formatLocked(vt, screenOnly bool) string {
+	return textOf(h.appendFormatLocked("", vt, screenOnly))
+}
+
+// textOf is b as a string, not copied: nothing may write to b any more.
+func textOf(b []byte) string { return unsafe.String(unsafe.SliceData(b), len(b)) }
+
+// appendFormatLocked is formatLocked after before, made in one piece: a
+// history is megabytes, and each copy of it is memory the server keeps.
+func (h *hostSession) appendFormatLocked(before string, vt, screenOnly bool) []byte {
 	if h.termClosed {
-		return ""
+		return []byte(before)
 	}
 	opts := []gh.FormatterOption{gh.WithFormatterFormat(gh.FormatterFormatPlain), gh.WithFormatterTrim(true)}
 	if vt {
@@ -1040,20 +1053,27 @@ func (h *hostSession) formatLocked(vt, screenOnly bool) string {
 		start, err1 := h.term.GridRef(gh.Point{Tag: gh.PointTagActive, X: 0, Y: 0})
 		end, err2 := h.term.GridRef(gh.Point{Tag: gh.PointTagActive, X: uint16(h.cols - 1), Y: uint32(h.rows - 1)})
 		if err1 != nil || err2 != nil {
-			return ""
+			return []byte(before)
 		}
 		opts = append(opts, gh.WithFormatterSelection(&gh.Selection{Start: *start, End: *end}))
 	}
 	f, err := gh.NewFormatter(h.term, opts...)
 	if err != nil {
-		return ""
+		return []byte(before)
 	}
 	defer f.Close()
-	s, err := f.FormatString()
-	if err != nil || !vt {
-		return s
+	raw, err := f.Format()
+	if err != nil {
+		return []byte(before)
 	}
-	s = h.joinWrapped(s, screenOnly)
+	if !vt {
+		if before == "" {
+			return raw
+		}
+		return append([]byte(before), raw...)
+	}
+	s := make([]byte, 0, len(before)+len(raw)+64)
+	s = h.joinWrapped(append(s, before...), raw, screenOnly)
 	// These change how the text above would be drawn (with the wrapping off,
 	// lines are cut at the end of the row): they go after it.
 	for _, m := range []struct {
@@ -1062,14 +1082,18 @@ func (h *hostSession) formatLocked(vt, screenOnly bool) string {
 		drawn bool // how it has to be for the text
 	}{{gh.ModeWraparound, "\x1b[?7l", true}, {gh.ModeInsert, "\x1b[4h", false}} {
 		if on, err := h.term.Mode(m.mode); err == nil && on != m.drawn {
-			s = strings.Replace(s, m.seq, "", 1) + m.seq
+			if at := bytes.Index(s[len(before):], []byte(m.seq)); at >= 0 {
+				at += len(before)
+				s = append(s[:at], s[at+len(m.seq):]...)
+			}
+			s = append(s, m.seq...)
 		}
 	}
-	s += h.snapshotImages()
+	s = append(s, h.snapshotImages()...)
 	if visible, err := h.term.CursorVisible(); err == nil && !visible {
-		return s + "\x1b[?25l"
+		return append(s, "\x1b[?25l"...)
 	}
-	return s + "\x1b[?25h"
+	return append(s, "\x1b[?25h"...)
 }
 
 // joinWrapped takes out of the rows of formatLocked the line ends that are
@@ -1080,30 +1104,59 @@ func (h *hostSession) formatLocked(vt, screenOnly bool) string {
 // when a program inserts or erases rows, and then draws other rows than there
 // are. Here a line goes on only from a full row into one that begins with a
 // character, which draws the same.
-func (h *hostSession) joinWrapped(s string, screenOnly bool) string {
+func (h *hostSession) joinWrapped(to, s []byte, screenOnly bool) []byte {
 	const end = "\r\n"
 	tag := gh.PointTagScreen
 	if screenOnly {
 		tag = gh.PointTagActive
 	}
-	var b strings.Builder
-	b.Grow(len(s))
 	for y := uint32(0); ; y++ {
-		i := strings.Index(s, end)
+		i := bytes.Index(s, []byte(end))
 		if i < 0 {
-			b.WriteString(s)
-			return b.String()
+			return append(to, s...)
 		}
-		b.WriteString(s[:i])
-		if !h.goesOn(tag, y) {
-			b.WriteString(end)
+		to = append(to, s[:i]...)
+		if !mayFill(s[:i], h.cols) || !h.goesOn(tag, y) {
+			to = append(to, end...)
 		}
 		s = s[i+len(end):]
 	}
 }
 
+// mayFill is whether a row the formatter wrote as line can have text up to its
+// last cell but one: only then can it go on. It saves asking the terminal
+// about every short line of the history.
+func mayFill(line []byte, cols int) bool {
+	room := len(line) // a cell takes a byte or more, but for the blanks
+	for room < cols-1 {
+		i := bytes.Index(line, []byte("\x1b["))
+		if i < 0 {
+			return false
+		}
+		line = line[i+2:]
+		n, at := 0, 0
+		for at < len(line) && line[at] >= '0' && line[at] <= '9' && n < 1<<16 {
+			n = n*10 + int(line[at]-'0')
+			at++
+		}
+		if at < len(line) && line[at] != 'm' && line[at] != ';' { // blanks are skipped: CSI n C
+			room += n
+		}
+	}
+	return true
+}
+
 // goesOn is whether the line in row y goes on in the next row.
 func (h *hostSession) goesOn(tag gh.PointTag, y uint32) bool {
+	// Most rows do not go on, and that is asked first: there is one for every
+	// row of the history.
+	if ref, err := h.term.GridRef(gh.Point{Tag: tag, X: uint16(h.cols - 1), Y: y}); err != nil {
+		return false
+	} else if row, err := ref.Row(); err != nil {
+		return false
+	} else if wraps, err := row.Wrap(); err != nil || !wraps {
+		return false
+	}
 	cell := func(x int, y uint32) (*gh.Row, *gh.Cell) {
 		ref, err := h.term.GridRef(gh.Point{Tag: tag, X: uint16(x), Y: y})
 		if err != nil {
@@ -1118,9 +1171,6 @@ func (h *hostSession) goesOn(tag gh.PointTag, y uint32) bool {
 	}
 	row, last := cell(h.cols-1, y)
 	if row == nil {
-		return false
-	}
-	if wraps, err := row.Wrap(); err != nil || !wraps {
 		return false
 	}
 	next, first := cell(0, y+1)

@@ -23,7 +23,7 @@ APP_DIR     ?= $(HOME)/Applications
 APP_BUNDLE  := $(APP_DIR)/lam.app
 
 .DEFAULT_GOAL := build
-.PHONY: build gui macapp cross-mac-gui install release uninstall test test-race vet lint fmt fmt-check check clean help deps
+.PHONY: bench build gui macapp cross-mac-gui install release uninstall test test-race vet lint fmt fmt-check check clean help deps
 
 help: ## Show targets
 	@grep -E '^[a-z][a-z0-9-]*:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -36,6 +36,9 @@ build: deps ## Build the lam executable
 
 gui: deps ## Build lam-gui, lam with the experimental Gio GUI (needs wayland/egl dev packages)
 	CGO_ENABLED=1 go build -tags '$(GUI_TAGS)' -trimpath -ldflags '$(LDFLAGS)' -o $(GUI_BINARY) ./cmd/lam
+
+bench: build gui ## Measure speed, memory and start times, and compare with the last run: make bench [BENCH=--full]
+	@python3 scripts/perf.py bench --tags '$(GUI_TAGS)' $(BENCH)
 
 install: ## Install lam: lam.app and a lam command pointing into it on macOS; lam with its window on Linux (terminal-only if that does not build)
 	@set -e; \

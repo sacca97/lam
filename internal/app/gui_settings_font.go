@@ -130,6 +130,9 @@ func (d *settingsDialog) layoutFont(g *guiApp, gtx layout.Context, row settingRo
 }
 
 func drawImage(gtx layout.Context, img paint.ImageOp, at image.Point) {
+	if img == (paint.ImageOp{}) {
+		return // a row with nothing in it
+	}
 	defer op.Offset(at).Push(gtx.Ops).Pop()
 	defer clip.Rect{Max: img.Size()}.Push(gtx.Ops).Pop()
 	img.Add(gtx.Ops)

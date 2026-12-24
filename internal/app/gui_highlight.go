@@ -95,12 +95,15 @@ func (l *language) highlight(lines []string) [][]synSpan {
 	out := make([][]synSpan, len(lines))
 	until, kind := "", synPlain // what ends the comment or string left open
 	for i, s := range lines {
-		out[i], until, kind = l.scan(s, until, kind)
+		out[i], until, kind = l.scan(nil, s, until, kind)
 	}
 	return out
 }
 
-func (l *language) scan(s, until string, kind synKind) (spans []synSpan, open string, openKind synKind) {
+// scan colours one line. The spans it returns are in the room of into, whose
+// contents it writes over.
+func (l *language) scan(into []synSpan, s, until string, kind synKind) (spans []synSpan, open string, openKind synKind) {
+	spans = into[:0]
 	add := func(from, to int, k synKind) {
 		if from >= to {
 			return

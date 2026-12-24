@@ -13,7 +13,7 @@ import (
 	"gioui.org/op/paint"
 )
 
-// headerChip is a part of the header after the session's name: where it
+// headerChip is a part of the header after what runs in the session: where it
 // works. A click copies it.
 type headerChip struct {
 	name  string // of its clickable
@@ -41,7 +41,16 @@ func (g *guiApp) headerChips(s sessionInfo) []headerChip {
 	return chips
 }
 
-// layoutHeaderInfo draws the session's name between left and right, and after
+// headerName is what runs in a session: its agent, or a terminal. The folder
+// comes after it, and the sidebar has the session's whole name.
+func headerName(s sessionInfo) string {
+	if a := s.agent(); a != noAgent {
+		return a.String()
+	}
+	return "terminal"
+}
+
+// layoutHeaderInfo draws what runs in the session between left and right, and after
 // it the folder and the branch it works in, as far as there is room: first
 // the folder is shortened, then the branch goes, then the folder. Its state
 // comes first when the sidebar, which shows it, is away.
@@ -50,7 +59,7 @@ func (g *guiApp) layoutHeaderInfo(gtx layout.Context, s sessionInfo, left, right
 		g.stateDot(gtx, image.Pt(left+gtx.Dp(4), cy), g.rowPhase(s))
 		left += gtx.Dp(16)
 	}
-	name := displayName(s)
+	name := headerName(s)
 	_, nameW, _ := g.shape(gtx, g.th.UISize, font.SemiBold, name, 1<<20)
 	is, pad, gap := iconSizeSmall(gtx), gtx.Dp(7), gtx.Dp(5)
 	wide := func(text string) int {

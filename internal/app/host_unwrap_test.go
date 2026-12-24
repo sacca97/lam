@@ -57,6 +57,7 @@ func TestAttachDrawsTheSameRows(t *testing.T) {
 		strings.Repeat("y", 40), strings.Repeat("z", 39) + "語", "  \x1b[5C trailing   ", "\x1b[?7l" + strings.Repeat("n", 60), "\x1b[?7h", "\x1b[4;8r", "\x1b[r", "\x1b[?6h", "\x1b[?6l", "\x1b[4h", "\x1b[4l", "\b\b",
 	}
 	r := rand.New(rand.NewSource(1))
+	goOn := 0
 	for n := range 2000 {
 		h := &hostSession{cols: 40, rows: 12}
 		var err error
@@ -70,6 +71,19 @@ func TestAttachDrawsTheSameRows(t *testing.T) {
 			h.term.VTWrite([]byte(p))
 		}
 		sent := h.formatLocked(true, false)
+		f, err := gh.NewFormatter(h.term, gh.WithFormatterFormat(gh.FormatterFormatVT), gh.WithFormatterTrim(false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain, _ := f.FormatString()
+		f.Close()
+		for y, line := range strings.Split(plain, "\r\n") {
+			if h.goesOn(gh.PointTagScreen, uint32(y)) {
+				if goOn++; !mayFill([]byte(line), h.cols) {
+					t.Errorf("%d: row %d goes on, but not by its text %q", n, y, line)
+				}
+			}
+		}
 		got, err := newHostTerminal(40, 12, func([]byte) {})
 		if err != nil {
 			t.Fatal(err)
@@ -92,6 +106,9 @@ func TestAttachDrawsTheSameRows(t *testing.T) {
 		if t.Failed() {
 			t.FailNow()
 		}
+	}
+	if goOn < 500 {
+		t.Errorf("only %d rows go on", goOn)
 	}
 }
 

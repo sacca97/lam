@@ -4,10 +4,13 @@ import (
 	"embed"
 	"fmt"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 )
@@ -34,7 +37,62 @@ type detectGate struct {
 	Regex     []string     `toml:"regex"`
 	LineRegex []string     `toml:"line_regex"`
 
-	regex, lineRegex []*regexp.Regexp
+	regex, lineRegex []detectRegexp
+}
+
+// detectRegexp is a pattern with the words its every match has. Looking for
+// them is far cheaper than running the pattern, and most are not on screen.
+type detectRegexp struct {
+	*regexp.Regexp
+	words []neededWord
+}
+
+type neededWord struct {
+	text string
+	fold bool // the word is in lowercase, and any case matches
+}
+
+// possible is whether the pattern can match anything in r.
+func (re *detectRegexp) possible(r *cachedRegion) bool {
+	for _, w := range re.words {
+		in := r.text
+		if w.fold {
+			in = r.lowered()
+		}
+		if !strings.Contains(in, w.text) {
+			return false
+		}
+	}
+	return true
+}
+
+// neededWords adds to words the texts that every match of a pattern has.
+func neededWords(words []neededWord, re *syntax.Regexp) []neededWord {
+	switch re.Op {
+	case syntax.OpLiteral:
+		if re.Flags&syntax.FoldCase == 0 {
+			return append(words, neededWord{string(re.Rune), false})
+		}
+		// Not k and s, which have more forms than two: lowering the text does
+		// not bring them all together. Nor what is not ASCII.
+		for _, w := range strings.FieldsFunc(string(re.Rune), func(r rune) bool {
+			return r >= utf8.RuneSelf || unicode.ToLower(r) == 'k' || unicode.ToLower(r) == 's'
+		}) {
+			words = append(words, neededWord{strings.ToLower(w), true})
+		}
+		return words
+	case syntax.OpConcat, syntax.OpCapture, syntax.OpPlus:
+	case syntax.OpRepeat:
+		if re.Min == 0 {
+			return words
+		}
+	default:
+		return words
+	}
+	for _, sub := range re.Sub {
+		words = neededWords(words, sub)
+	}
+	return words
 }
 
 type detectRule struct {
@@ -115,14 +173,19 @@ func (g *detectGate) compile() error {
 	for i := range g.Contains {
 		g.Contains[i] = strings.ToLower(g.Contains[i])
 	}
-	compile := func(patterns []string) ([]*regexp.Regexp, error) {
-		var out []*regexp.Regexp
+	compile := func(patterns []string) ([]detectRegexp, error) {
+		var out []detectRegexp
 		for _, p := range patterns {
-			re, err := regexp.Compile(rustEscape.ReplaceAllString(p, `\x{$1}`))
+			p = rustEscape.ReplaceAllString(p, `\x{$1}`)
+			re, err := regexp.Compile(p)
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, re)
+			tree, err := syntax.Parse(p, syntax.Perl)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, detectRegexp{re, neededWords(nil, tree)})
 		}
 		return out, nil
 	}
@@ -185,8 +248,13 @@ func (g *detectGate) matchesText(r *cachedRegion) bool {
 			return false
 		}
 	}
-	for _, re := range g.regex {
-		if !re.MatchString(r.text) {
+	for i := range g.regex {
+		if re := &g.regex[i]; !re.possible(r) || !re.MatchString(r.text) {
+			return false
+		}
+	}
+	for i := range g.lineRegex {
+		if !g.lineRegex[i].possible(r) {
 			return false
 		}
 	}

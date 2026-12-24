@@ -1,6 +1,9 @@
 package app
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+	"time"
+)
 
 // dirtyFlag says the screen needs redrawing and wakes the draw loop. Waking it
 // is what keeps echo latency low: a character that comes back from the
@@ -30,3 +33,34 @@ func (d *dirtyFlag) Store(dirty bool) {
 }
 
 func (d *dirtyFlag) Load() bool { return d.v.Load() }
+
+// How soon a redraw is asked for again when none has begun, and at most how
+// seldom: a window that is hidden draws nothing for as long as it is.
+const redrawRetry, redrawRetryMax = 4 * time.Millisecond, 500 * time.Millisecond
+
+// redraw calls ask each time the screen needs redrawing, and again until a
+// frame has begun, which clears the flag. Asking once is not enough: Gio drops
+// what it is asked while it hands an event or a frame over, and with the flag
+// set nothing would ask again. The window then stood still while its session
+// went on, until a key or the mouse woke it.
+func (d *dirtyFlag) redraw(ask func()) {
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	wait := redrawRetry
+	for {
+		select {
+		case _, ok := <-d.wake: // dirty again: the last frame has begun
+			if !ok {
+				return
+			}
+			wait = redrawRetry
+		case <-timer.C:
+			if !d.Load() {
+				continue // drawn; the next wake starts over
+			}
+			wait = min(2*wait, redrawRetryMax)
+		}
+		ask()
+		timer.Reset(wait)
+	}
+}

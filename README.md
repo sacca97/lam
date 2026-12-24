@@ -39,7 +39,8 @@ system-wide install when you have permission to write there. `./install.sh` chec
 dependencies and runs `make install`.
 
 Other useful targets: `make build`, `make check` (format check, vet, and tests),
-`make test-race`, `make clean`, and `make help`.
+`make test-race`, `make bench` (speed, memory and start times against the last run; see
+[docs/performance.md](docs/performance.md)), `make clean`, and `make help`.
 
 ## Development
 
@@ -117,8 +118,8 @@ they do not, the window says which one is older, and `lam update` (or `make inst
 ## The window
 
 - Sessions are named as herdr names its panes: a terminal after its folder (`api`), and after the folder and the agent while an agent runs in it (`api-claude`), so a folder's sessions sit together when listed by name. When two or more would share a name on one machine they are numbered by age (`api-claude-1`, `api-claude-2`); one alone has no number. A session you rename keeps your name. `lam attach` takes these names too.
-- The sidebar is laid out as herdr's window: the sidebar toggle at the top (beside the window's own buttons on macOS), *Search or run* (the command palette: settings, shortcuts, sorting, every session; ⇧⌘P or Ctrl+Shift+P), then *Spaces* with its + for a new session. Under it come the machines: *This computer*, the host connected, and the hosts connected to before. Each machine row has + (a new session there, or connect), a dot (green while connected) and a chevron that folds it; right-click a host to disconnect from it, or to forget one not connected. *Connect machine* at the bottom adds one. Each session shows its name and either the foreground agent’s icon or its own coloured square. The status dot on the right is yellow for working, red for blocked, and teal for done (finished and not looked at yet). Sessions are listed by name, or with *Sort sessions by: Recent* (in Settings or the palette) the ones typed into last first; the server keeps when each was last given input, so the order is the same in every window. The sessions of a split stay together, as one card; drag a session onto another to put them in one split (it leaves any split it was in). Each machine keeps the splits of its own sessions, so every window on them, here or connected from another machine, shows the same splits. Right-click a session for its menu. For Claude Code, Codex, OpenCode, Pi and Antigravity the state is read from the agent's screen with [herdr](https://github.com/ogulcancelik/herdr)'s detection rules, with no hooks to install. An agent that reports its state itself over the terminal (OSC 7501, the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status): recent Claude Code, Codex, pi, omp and OpenCode) is taken at its word instead, over SSH too. Any other agent becomes done when it rings the terminal bell or sends a terminal notification (OSC 9 or 777); the notification's text is shown on the desktop. At the bottom, as in herdr, is the machine you are on (click it to switch, connect or disconnect) and the settings wheel. Panes have no headings: with panes split, an outline marks the pane the keys go to, and the buttons at the top (split, rename, zoom, close) act on it.
-- The header shows the folder the session's program is in and its git branch; clicking either copies it.
+- The sidebar is laid out as herdr's window: the sidebar toggle at the top (beside the window's own buttons on macOS), *Search or run* (the command palette: settings, shortcuts, sorting, every session; ⇧⌘P or Ctrl+Shift+P), then *Spaces* with its + for a new session. Under it come the machines: *This computer*, the host connected, and the hosts connected to before. Each machine row has + (a new session there, or connect), a dot (green while connected) and a chevron that folds it; right-click a host to disconnect from it, or to forget one not connected. *Connect machine* at the bottom adds one. Each session shows its name and either the foreground agent’s icon or its own coloured square. The status dot on the right is yellow for working, red for blocked, and teal for done (finished and not looked at yet). Sessions are listed by name, or with *Sort sessions by: Recent* (in Settings or the palette) the ones typed into last first; the server keeps when each was last given input, so the order is the same in every window. The sessions of a split stay together, as one card; drag a session onto another to put them in one split (it leaves any split it was in). Each machine keeps the splits of its own sessions, so every window on them, here or connected from another machine, shows the same splits. Right-click a session for its menu. For Claude Code, Codex, OpenCode, Pi and Antigravity the state is read from the agent's screen with [herdr](https://github.com/ogulcancelik/herdr)'s detection rules, with no hooks to install. An agent that reports its state itself over the terminal (OSC 7501, the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status): recent Claude Code, Codex, pi, omp and OpenCode) is taken at its word instead, over SSH too. Any other agent becomes done when it rings the terminal bell or sends a terminal notification (OSC 9 or 777); the notification's text is shown on the desktop. At the bottom, as in herdr, is the machine you are on (click it to switch, connect or disconnect) and the settings wheel. Panes have no headings: with panes split, an outline marks the pane the keys go to, and the buttons at the top (split, close) act on it; rename and zoom are in the palette and on their shortcuts.
+- The header shows what runs in the pane (`claude`, `agy`, `terminal`), the folder it is in and its git branch; clicking the folder or the branch copies it.
 - Settings (`Ctrl+Shift+,`, `⌘,`) has pages for appearance, the terminal, the keyboard, sessions, notifications and updates; typing searches all of them. The theme is Dark, Light or the system's, followed as it changes (or set `LAM_GUI_THEME`), with a colour scheme for each: lam's own, Catppuccin, Dracula, GitHub, Gruvbox, Nord, One, Rosé Pine, Solarized or Tokyo Night. The terminal's font is any monospaced one installed, with or without its ligatures.
 - In a small window the sidebar and the file drawer go over the terminal instead of beside it.
 - Dragging the edge of the sidebar or a divider between panes resizes it, and double-clicking the sidebar edge restores its default width.
@@ -181,8 +182,8 @@ and the new server answers them. It hangs up on attached windows, writes the inp
 socket to the new server over a Unix socket (`SCM_RIGHTS`), along with each screen and its
 scrollback, and exits. The programs in the sessions never notice. Open panes and `lam attach`
 attach again by themselves and redraw, and output printed meanwhile waits in the PTY. If the
-handover fails, the old server goes on serving every session as before. This works on Linux;
-on macOS a newer lam uses the running server until it exits.
+handover fails, the old server goes on serving every session as before. A server on macOS from
+v0.4.1 or before cannot hand over: a newer lam uses it until it exits.
 
 When an agent finishes something it worked on for at least 15 seconds, LAM shows a desktop
 notification through the system's own mechanism: Notification Center on macOS (`osascript`),
@@ -203,11 +204,11 @@ download against its published SHA-256 and swaps the binary in place. `lam updat
 only reports. When `lam ssh` finds the two ends speaking different protocols, it says which one
 is older; update that one.
 
-Installing a new lam does not restart the lam server that runs your sessions. On Linux, when the
+Installing a new lam does not restart the lam server that runs your sessions. When the
 old and the new lam hand sessions over the same way, the new lam takes the server over live:
 right after `make install`, `install.sh` or `lam update` (each runs `lam server --upgrade`), or
 else with the next lam command, window or `lam ssh`. Nothing in the sessions restarts. That
-cannot happen when the handover itself changed between the two versions, or on macOS. There a
+cannot happen when the handover itself changed between the two versions, or from a macOS server of v0.4.1 or before. There a
 server from an older lam that still speaks the new one's protocol keeps serving until it exits;
 one that does not is reported ("the lam server running here … is from another lam version"),
 by the commands, by `lam ssh`, and in the window, which offers to restart it. To restart it

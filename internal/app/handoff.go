@@ -66,10 +66,6 @@ func (s *lamServer) handOff(conn *net.UnixConn) {
 		data, _ := json.Marshal(handoffState{Version: handoffVersion, Error: err.Error()})
 		_ = writeFrame(conn, answerState, data)
 	}
-	if !handoffSupported {
-		refuse(errors.New("this server cannot hand its sessions over"))
-		return
-	}
 	list, ok := s.beginHandoff()
 	if !ok {
 		refuse(errServerBusy)
@@ -213,10 +209,18 @@ func (s *lamServer) anyEnding() bool {
 // resume starts again.
 func (h *hostSession) handOver(fds *[]int) (handoffSession, error) {
 	h.hangUpClients()
-	if err := h.ptmx.SetReadDeadline(time.Now()); err != nil {
+	if err := h.ptyOut.stop(); err != nil {
 		return handoffSession{}, fmt.Errorf("stop reading the pty: %w", err)
 	}
-	<-h.ptyDone // what the program prints from now on waits in the pty
+	var late <-chan time.Time
+	if selectPTY { // its reader can be told to go on after all
+		late = time.After(handoffWait)
+	}
+	select { // what the program prints from now on waits in the pty
+	case <-h.ptyDone:
+	case <-late:
+		return handoffSession{}, errors.New("its output does not stop")
+	}
 	if err := h.flushInput(); err != nil {
 		return handoffSession{}, err
 	}
@@ -294,7 +298,9 @@ func (h *hostSession) flushInput() error {
 // resume serves a session again after a handoff that failed, whatever step
 // it got to.
 func (h *hostSession) resume() {
-	_ = h.ptmx.SetReadDeadline(time.Time{})
+	if h.ptyOut.again() {
+		<-h.ptyDone
+	}
 	select {
 	case <-h.ptyDone:
 		h.ptyDone = make(chan struct{})
@@ -315,7 +321,7 @@ func (s *lamServer) takeOver() (bool, error) {
 	if err != nil {
 		return false, nil
 	}
-	if !handoffSupported || hello.Built >= s.built {
+	if hello.Built >= s.built {
 		return false, errServerCurrent // the running one serves on
 	}
 	if hello.Version != handoffVersion {
@@ -382,7 +388,7 @@ func (s *lamServer) receive(conn *net.UnixConn) error {
 	}
 	if err != nil {
 		for _, h := range adopted {
-			h.ptmx.Close()
+			h.ptyOut.Close()
 			h.closeTerminal()
 		}
 		if ln != nil {
@@ -452,7 +458,7 @@ func readHandoffState(conn *net.UnixConn) (handoffState, []int, error) {
 // adopt builds a handed-over session, its pty open and its emulator showing
 // what the old server saw, without starting it.
 func adopt(hs handoffSession, fds []int) (*hostSession, error) {
-	ptmx, err := fdFile(fds, hs.PTY, "/dev/ptmx")
+	ptmx, err := fdPTY(fds, hs.PTY)
 	if err != nil {
 		return nil, err
 	}
@@ -497,6 +503,27 @@ func fdAt(fds []int, i int) (int, error) {
 func fdFile(fds []int, i int, name string) (*os.File, error) {
 	fd, err := fdAt(fds, i)
 	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
+
+// fdPTY is a session's pty. One read with select stays in blocking mode, a
+// mode it shares with the old server's descriptor.
+func fdPTY(fds []int, i int) (*os.File, error) {
+	const name = "/dev/ptmx"
+	if !selectPTY {
+		return fdFile(fds, i, name)
+	}
+	if i < 0 || i >= len(fds) {
+		return nil, fmt.Errorf("descriptor %d missing", i)
+	}
+	fd, err := unix.FcntlInt(uintptr(fds[i]), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.SetNonblock(fd, false); err != nil {
+		unix.Close(fd)
 		return nil, err
 	}
 	return os.NewFile(uintptr(fd), name), nil

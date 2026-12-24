@@ -259,10 +259,8 @@ func (d *paletteDialog) layout(g *guiApp, gtx layout.Context) {
 	h := fieldH + pad + visible*rowH + pad
 	top := panelTop(gtx, size.Y, h)
 	card := image.Rect((size.X-w)/2, top, (size.X+w)/2, top+h)
-	step := 0
-	if sy := g.dialogCard(gtx, &d.dialogFrame, card); sy != 0 {
-		step = map[bool]int{true: 1, false: -1}[sy > 0]
-	}
+	step, done := g.dialogCard(gtx, &d.dialogFrame, card, rowH)
+	defer done()
 	d.scroll = max(0, min(d.scroll+step, maxTop))
 
 	defer g.shift(gtx, card.Min)()

@@ -7,7 +7,9 @@ import (
 	"slices"
 	"testing"
 
+	"gioui.org/f32"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 )
 
 func TestChordsAreSavedAndRead(t *testing.T) {
@@ -87,5 +89,37 @@ func TestInstalledFontsHaveSamples(t *testing.T) {
 			t.Errorf("%s has no A", name)
 		}
 		tf.close()
+	}
+}
+
+// The wheel and the trackpad scroll the settings wherever the pointer is on
+// the page, and steps of less than a pixel add up.
+func TestSettingsScroll(t *testing.T) {
+	g := newTestApp(t, testPane(t, 80, 24))
+	r := &guiDriver{t: t, g: g}
+	r.frame()
+	for _, page := range []settingsPage{pageAppearance, pageKeyboard} {
+		g.openSettingsAt(page)
+		r.frame()
+		r.frame()
+		d := g.overlay.(*settingsDialog)
+		for y := float32(120); y < 640; y += 25 {
+			for x := float32(330); x < 970; x += 40 {
+				d.scroll = 0
+				for range 40 {
+					r.router.Queue(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: f32.Pt(x, y), Scroll: f32.Pt(0, 0.5)})
+				}
+				r.frame()
+				whole := d.scroll
+				d.scroll = 0
+				for range 4 {
+					r.router.Queue(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: f32.Pt(x, y), Scroll: f32.Pt(0, 0.5)})
+					r.frame()
+				}
+				if whole != 20 || d.scroll != 2 {
+					t.Fatalf("page %d at %v,%v: scrolled %v and %v, want 20 and 2", page, x, y, whole, d.scroll)
+				}
+			}
+		}
 	}
 }

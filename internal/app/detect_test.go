@@ -1,8 +1,11 @@
 package app
 
 import (
+	"math/rand"
+	"regexp/syntax"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 func TestDetectRulesCompile(t *testing.T) {
@@ -99,5 +102,115 @@ func BenchmarkDetectAgentState(b *testing.B) {
 				_ = detectAgentState(claudeAgent, tc.in)
 			}
 		})
+	}
+}
+
+// Looking for a pattern's word first never hides a match of the pattern.
+func TestNeededWordsAreInEveryMatch(t *testing.T) {
+	for _, c := range []struct{ pattern, words string }{
+		{`(?m)^a.*esc to interrupt(?:x|$)`, "a|esc to interrupt"},
+		{`(?:one|two)\s+x`, "x"},
+		{`(three)?four`, "four"},
+		{`(three)+4`, "three|4"},
+		{`(three){0,2}`, ""},
+		{`(?i)tasks open`, "ta| open"},
+		{`(?i)Yes\b`, "ye"},
+		{`\S`, ""},
+	} {
+		tree, err := syntax.Parse(c.pattern, syntax.Perl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, w := range neededWords(nil, tree) {
+			got = append(got, w.text)
+		}
+		if g := strings.Join(got, "|"); g != c.words {
+			t.Errorf("%s needs %q, want %q", c.pattern, g, c.words)
+		}
+	}
+	// Texts the patterns are made to match, from the patterns themselves.
+	all, err := loadDetectRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := rand.New(rand.NewSource(1))
+	matched := 0
+	var check func(g *detectGate)
+	check = func(g *detectGate) {
+		for _, res := range [][]detectRegexp{g.regex, g.lineRegex} {
+			for i := range res {
+				tree, err := syntax.Parse(res[i].String(), syntax.Perl)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for range 300 {
+					var b strings.Builder
+					example(&b, tree, r)
+					reg := &cachedRegion{text: b.String()}
+					if !res[i].MatchString(reg.text) {
+						continue
+					}
+					matched++
+					if !res[i].possible(reg) {
+						t.Fatalf("%s matches %q, without one of %v", res[i], reg.text, res[i].words)
+					}
+				}
+			}
+		}
+		for _, nested := range [][]detectGate{g.All, g.Any, g.Not} {
+			for i := range nested {
+				check(&nested[i])
+			}
+		}
+	}
+	for _, rules := range all {
+		for i := range rules {
+			check(&rules[i].detectGate)
+		}
+	}
+	if matched < 5000 {
+		t.Errorf("only %d examples matched", matched)
+	}
+}
+
+// example writes a text that re is likely to match.
+func example(b *strings.Builder, re *syntax.Regexp, r *rand.Rand) {
+	times := func(from, to int) {
+		if to < 0 {
+			to = from + 3
+		}
+		for range from + r.Intn(to-from+1) {
+			example(b, re.Sub[0], r)
+		}
+	}
+	switch re.Op {
+	case syntax.OpLiteral:
+		for _, c := range re.Rune {
+			if re.Flags&syntax.FoldCase != 0 && r.Intn(2) == 0 {
+				c = unicode.SimpleFold(c)
+			}
+			b.WriteRune(c)
+		}
+	case syntax.OpCharClass:
+		i := 2 * r.Intn(len(re.Rune)/2)
+		b.WriteRune(re.Rune[i] + rune(r.Intn(min(int(re.Rune[i+1]-re.Rune[i])+1, 60))))
+	case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+		b.WriteByte('q')
+	case syntax.OpStar:
+		times(0, -1)
+	case syntax.OpPlus:
+		times(1, -1)
+	case syntax.OpQuest:
+		times(0, 1)
+	case syntax.OpRepeat:
+		times(re.Min, re.Max)
+	case syntax.OpAlternate:
+		example(b, re.Sub[r.Intn(len(re.Sub))], r)
+	case syntax.OpConcat, syntax.OpCapture:
+		for _, sub := range re.Sub {
+			example(b, sub, r)
+		}
+	default: // places, not text
 	}
 }

@@ -577,7 +577,8 @@ func (d *settingsDialog) layout(g *guiApp, gtx layout.Context) {
 	size := gtx.Constraints.Max
 	w, h := min(size.X-gtx.Dp(32), gtx.Dp(settingsW)), min(size.Y-gtx.Dp(32), gtx.Dp(settingsH))
 	r := image.Rectangle{Max: image.Pt(w, h)}.Add(image.Pt((size.X-w)/2, (size.Y-h)/2))
-	scrolled := int(g.dialogCard(gtx, &d.dialogFrame, r))
+	scrolled, done := g.dialogCard(gtx, &d.dialogFrame, r, 1)
+	defer done()
 	defer g.shift(gtx, r.Min)()
 
 	narrow := w < gtx.Dp(settingsNarrow)

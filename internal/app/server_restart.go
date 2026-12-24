@@ -1,7 +1,7 @@
 package app
 
 // A server from another lam version. A newer lam takes an older server over
-// live (handoff.go) when both speak one handoff version, on Linux. Otherwise
+// live (handoff.go) when both speak one handoff version. Otherwise
 // the old server keeps running and cannot answer this lam: it is stale, and
 // `lam server --restart` stops it, starts this lam's and brings its sessions
 // back from the restore list (manifest.go). Their programs start again.

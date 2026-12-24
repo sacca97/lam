@@ -3,6 +3,8 @@
 package app
 
 import (
+	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -161,9 +163,19 @@ func (d *previewDoc) colour(from, to int) {
 	if from > 0 {
 		st = d.syn[from-1]
 	}
+	var spans, kept []synSpan // the line's, and room for those of many lines
 	for i := from; i < len(d.lines); i++ {
 		was := d.syn[i]
-		d.spans[i], st.until, st.kind = d.lang.scan(d.lines[i], st.until, st.kind)
+		spans, st.until, st.kind = d.lang.scan(spans, d.lines[i], st.until, st.kind)
+		if len(kept)+len(spans) > cap(kept) {
+			// Opening a file colours all its lines; a key pressed, one.
+			kept = make([]synSpan, 0, max(len(spans), min(to-i, 512)*4))
+		}
+		d.spans[i] = nil
+		if n := len(kept); len(spans) > 0 {
+			kept = append(kept, spans...)
+			d.spans[i] = kept[n:len(kept):len(kept)]
+		}
 		d.syn[i] = st
 		if i >= to-1 && st == was {
 			return
@@ -212,12 +224,34 @@ func (p *previewPane) replace(from, to docPos, text string) {
 func (p *previewPane) change(from, to docPos, text string) {
 	p.lspChange(from, to, text)
 	p.doc.splice(from, to, text)
-	p.rows, p.refind = nil, true
+	p.rewrap(from.item, to.item, strings.Count(text, "\n"))
+	p.refind = true
 	p.ed.seq++
 	p.ed.goalX, p.ed.follow = -1, true
 	p.ed.draftDue = time.Now().Add(draftDelay)
 	p.ed.pageDue = time.Now().Add(pageDelay)
 	p.line = 0
+}
+
+// rewrap brings the rows up to date after the lines from first to last were
+// replaced with one more than added: only those are wrapped again, as a long
+// file takes milliseconds and this is done at every key.
+func (p *previewPane) rewrap(first, last, added int) {
+	if p.rows == nil {
+		return // wrap makes them all
+	}
+	from := sort.Search(len(p.rows), func(i int) bool { return p.rows[i].line >= first })
+	to := sort.Search(len(p.rows), func(i int) bool { return p.rows[i].line > last })
+	in := wrapRows(p.doc.lines[first:first+added+1], max(10, p.rowCols))
+	for i := range in {
+		in[i].line += first
+	}
+	if by := first + added - last; by != 0 {
+		for i := to; i < len(p.rows); i++ {
+			p.rows[i].line += by
+		}
+	}
+	p.rows = slices.Replace(p.rows, from, to, in...)
 }
 
 func (p *previewPane) setCaret(at docPos) {

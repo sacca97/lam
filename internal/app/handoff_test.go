@@ -34,9 +34,6 @@ func testServer(t *testing.T, built int64) *lamServer {
 // oldTestServer claims a fresh socket folder and serves it.
 func oldTestServer(t *testing.T) *lamServer {
 	t.Helper()
-	if !handoffSupported {
-		t.Skip("no handoff on this system")
-	}
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
 	if err := ensurePrivateDir(socketDir()); err != nil {
 		t.Fatal(err)

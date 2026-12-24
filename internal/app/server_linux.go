@@ -9,17 +9,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// On Linux a server can hand its sessions to a newer one: the pty is served
-// by Go's poller (epoll), so a deadline stops its reader between two reads.
-const handoffSupported = true
-
-func servedHandoffVersion() int { return handoffVersion }
-
 // pollablePTY replaces the pty creack/pty returns, which its size call has
 // put in blocking mode, with a non-blocking one Go's poller serves: a read
 // on it waits without holding a thread, and a deadline stops it, which a
 // handoff needs.
 func pollablePTY(f *os.File) (*os.File, error) {
+	if selectPTY {
+		return f, nil
+	}
 	fd, err := dupFD(f)
 	if err != nil {
 		f.Close()

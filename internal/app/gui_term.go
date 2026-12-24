@@ -3,6 +3,7 @@
 package app
 
 import (
+	"encoding/binary"
 	"errors"
 	"image"
 	"image/color"
@@ -14,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unsafe"
 
 	"gioui.org/f32"
 	"gioui.org/io/clipboard"
@@ -76,7 +76,6 @@ type termView struct {
 	gesture      termGesture // what the press in progress does; nil when none
 	hoverBar     bool
 	blinkStart   time.Time
-	gbuf         []byte
 	graphemes    map[string]string // the non-ASCII cell texts seen, interned
 	onPress      func()            // a click in the pane: it takes the keyboard
 	onLink       func(string) bool // a Ctrl or Cmd click on a link: reports whether it opened
@@ -104,7 +103,7 @@ type termView struct {
 	scrollSpeed float32
 
 	contrast *contrastCache
-	style    ghosttyStyle
+	reader   rowReader
 
 	images    termImages
 	preedit   preedit
@@ -553,162 +552,6 @@ func mix(a, b color.NRGBA, t float32) color.NRGBA {
 	return color.NRGBA{R: m(a.R, b.R), G: m(a.G, b.G), B: m(a.B, b.B), A: 255}
 }
 
-func (v *termView) readRow(line *termLine) bool {
-	line.cells = line.cells[:0]
-	if v.ri.Cells(v.rc) != nil {
-		return false
-	}
-	defFg, defBg := rgbOf(v.colors.Foreground), rgbOf(v.colors.Background)
-	var st gh.RenderCellStyle
-	var selected *gh.RenderStateRowSelection
-	if v.sel.active {
-		selected, _ = v.ri.Selection()
-	}
-	var raw gh.CellsView
-	var readRaw bool
-	wideTail := false
-	for x := 0; v.rc.Next(); x++ {
-		c := termCell{span: 1, fg: defFg, bg: defBg}
-		if v.readCellText(&c) && v.cellIsWide(x, &raw, &readRaw) {
-			c.span = 2
-		}
-		c.skip = wideTail && c.text == ""
-		wideTail = c.span == 2
-		v.styleCell(&c, &st)
-		if selected != nil && x >= int(selected.StartX) && x <= int(selected.EndX) {
-			c.bg = v.th.Selection
-			if c.fg == c.bg {
-				c.fg = defFg
-			}
-		}
-		line.cells = append(line.cells, c)
-	}
-	return true
-}
-
-// Borrow the packed cells once per row when width checks are needed.
-func (v *termView) cellIsWide(x int, raw *gh.CellsView, readRaw *bool) bool {
-	if !*readRaw {
-		*raw, _ = v.ri.CellsRaw()
-		*readRaw = true
-	}
-	var cell *gh.Cell
-	if x < raw.Len() {
-		cell = raw.Cell(x)
-	} else {
-		cell, _ = v.rc.Raw()
-	}
-	if cell == nil {
-		return false
-	}
-	wide, _ := cell.Wide()
-	return wide == gh.CellWideWide
-}
-
-// readCellText reports whether the characters need a width check.
-func (v *termView) readCellText(c *termCell) bool {
-	v.gbuf, _ = v.rc.AppendGraphemes(v.gbuf[:0])
-	switch {
-	case len(v.gbuf) == 1 && v.gbuf[0] < 0x80:
-		c.text = asciiText[v.gbuf[0]]
-	case len(v.gbuf) > 0:
-		// Kept once per distinct text: a screen of CJK or box drawing
-		// would otherwise make a string per cell on every redraw.
-		t, ok := v.graphemes[string(v.gbuf)] // looking up does not allocate
-		if !ok {
-			if strings.HasPrefix(string(v.gbuf), imagePlaceholder) {
-				return false // a picture is drawn there
-			}
-			if v.graphemes == nil || len(v.graphemes) >= 4096 {
-				v.graphemes = make(map[string]string)
-			}
-			t = string(v.gbuf)
-			v.graphemes[t] = t
-		}
-		c.text = t
-		return true
-	}
-	return false
-}
-
-// styleCell gives the current cell its colours and style, and makes its
-// text legible on its background.
-func (v *termView) styleCell(c *termCell, st *gh.RenderCellStyle) {
-	faint := false
-	if v.rc.StyleInto(st) == nil {
-		faint = v.applyStyle(c, st)
-	}
-	if c.text != "" && c.fg != c.bg { // the same colour is hidden on purpose
-		want := 3.0
-		if faint {
-			want = 2
-		}
-		c.fg = v.contrast.legible(c.fg, c.bg, want)
-	}
-}
-
-// applyStyle applies a cell's style to c and reports whether it is faint.
-func (v *termView) applyStyle(c *termCell, st *gh.RenderCellStyle) (faint bool) {
-	// An erased cell can carry only a background (\e[41m\e[K): that
-	// is not "styling", but it still has to be drawn.
-	if st.HasForeground {
-		c.fg = rgbOf(st.Foreground)
-	}
-	if st.HasBackground {
-		c.bg = rgbOf(st.Background)
-	}
-	if !st.HasStyling {
-		return false
-	}
-	if st.Bold {
-		c.style |= styleBold
-	}
-	if st.Italic {
-		c.style |= styleItalic
-	}
-	if st.Inverse {
-		c.fg, c.bg = c.bg, c.fg
-	}
-	if st.Faint {
-		c.fg = mix(c.fg, c.bg, 0.45)
-	}
-	c.strike = st.Strikethrough
-	if st.Underline {
-		c.ul, c.ulColor = v.underlineStyle(c.fg)
-	}
-	return st.Faint
-}
-
-// ghosttyStyle mirrors libghostty's GhosttyStyle, so that the underline of
-// a cell is read without Style()'s allocations.
-type ghosttyStyle struct {
-	size   uintptr
-	colors [3]struct {
-		tag, _ int32
-		value  [8]byte
-	} // foreground, background, underline
-	flags     [8]bool // bold to overline
-	underline int32
-}
-
-// underlineStyle is the cell's underline and its colour, def when it has none.
-func (v *termView) underlineStyle(def color.NRGBA) (gh.SGRUnderline, color.NRGBA) {
-	st := &v.style
-	*st = ghosttyStyle{size: unsafe.Sizeof(*st)}
-	keys, vals := [1]gh.RenderStateRowCellsData{gh.RenderStateRowCellsDataStyle}, [1]unsafe.Pointer{unsafe.Pointer(st)}
-	if v.rc.GetMulti(keys[:], vals[:]) != nil {
-		return gh.UnderlineNone, def
-	}
-	switch c := st.colors[2]; gh.StyleColorTag(c.tag) {
-	case gh.StyleColorRGB:
-		def = color.NRGBA{R: c.value[0], G: c.value[1], B: c.value[2], A: 255}
-	case gh.StyleColorPalette:
-		def = rgbOf(v.colors.Palette[c.value[0]])
-	case gh.StyleColorNone:
-	}
-	return gh.SGRUnderline(st.underline), def
-}
-
 const contrastCacheLimit = 4096
 
 type contrastKey struct {
@@ -722,6 +565,10 @@ type contrastCache struct {
 	colors map[contrastKey]color.NRGBA
 	order  []contrastKey
 	next   int
+
+	last   contrastKey
+	answer color.NRGBA
+	known  bool
 }
 
 // legible is fg, moved toward black or white until it reads on bg: a program
@@ -730,7 +577,11 @@ type contrastCache struct {
 // "minimum contrast"). Answers are kept, as a screen has few colour pairs.
 func (c *contrastCache) legible(fg, bg color.NRGBA, want float64) color.NRGBA {
 	k := contrastKey{fg, bg, want}
+	if k == c.last && c.known { // most cells are coloured as the one before
+		return c.answer
+	}
 	if result, ok := c.colors[k]; ok {
+		c.last, c.answer, c.known = k, result, true
 		return result
 	}
 	out := fg
@@ -764,14 +615,20 @@ func (c *contrastCache) legible(fg, bg color.NRGBA, want float64) color.NRGBA {
 func (v *termView) drawRow(line *termLine) {
 	f := v.font
 	cw, ch := f.cellW, f.cellH
-	w, h := max(1, v.cols*cw), ch
-	line.cur ^= 1
-	img := line.buf[line.cur]
-	if img == nil || img.Rect.Dx() != w || img.Rect.Dy() != h {
-		img = image.NewRGBA(image.Rect(0, 0, w, h))
-		line.buf[line.cur] = img
+	line.valid = true
+	bg := rgbOf(v.colors.Background)
+	drawn := drawnCells(line.cells, bg)
+	if drawn == 0 { // the ground is there already
+		line.op = paint.ImageOp{}
+		return
 	}
-	fillRowBackground(img, line.cells, cw, rgbOf(v.colors.Background))
+	line.cur ^= 1
+	// Room for a glyph that leans out of the last cell; in steps, so that rows
+	// of about one length share a size.
+	cols := min((drawn+rowStep)/rowStep*rowStep, max(v.cols, drawn))
+	img := rowImage(line.buf[line.cur], cols*cw, ch)
+	line.buf[line.cur] = img
+	fillRowBackground(img, line.cells, cw, bg)
 	joined := 0 // cells before it are part of a ligature drawn already
 	for x, c := range line.cells {
 		if c.skip || c.text == "" || x < joined {
@@ -803,7 +660,32 @@ func (v *termView) drawRow(line *termLine) {
 	}
 	line.op = paint.NewImageOp(img)
 	line.op.Filter = paint.FilterNearest
-	line.valid = true
+}
+
+const rowStep = 16 // cells
+
+// drawnCells is how many cells of a row there is something to draw in, up to
+// the last that is not plain ground.
+func drawnCells(cells []termCell, bg color.NRGBA) int {
+	for x := len(cells) - 1; x >= 0; x-- {
+		c := &cells[x]
+		if c.bg != bg || c.ul != gh.UnderlineNone || c.strike || c.text != "" && c.text != " " {
+			return min(x+max(1, int(c.span)), len(cells))
+		}
+	}
+	return 0
+}
+
+// rowImage is an image of w by h pixels, in the memory of old if it fits.
+func rowImage(old *image.RGBA, w, h int) *image.RGBA {
+	r := image.Rect(0, 0, max(1, w), h)
+	switch {
+	case old == nil || cap(old.Pix) < 4*r.Dx()*h:
+		return image.NewRGBA(r)
+	case old.Rect == r:
+		return old
+	}
+	return &image.RGBA{Pix: old.Pix[:4*r.Dx()*h], Stride: 4 * r.Dx(), Rect: r}
 }
 
 // drawCells draws the characters of cells from to to, and returns to.
@@ -852,9 +734,11 @@ func stamp(img *image.RGBA, g *glyphMask, x int, c color.NRGBA) {
 	if r.Empty() {
 		return
 	}
-	const m = 1<<16 - 1
 	mp := r.Min.Sub(at)
-	sr, sg, sb := uint32(c.R)*0x101, uint32(c.G)*0x101, uint32(c.B)*0x101
+	// Two channels in one number, 16 bits each: a pixel is two sums, not three.
+	const two = 0x00ff00ff
+	solid := uint32(c.R) | uint32(c.G)<<8 | uint32(c.B)<<16 | 255<<24
+	rb, ga := solid&two, solid>>8&two
 	i0 := img.PixOffset(r.Min.X, r.Min.Y)
 	mi0 := g.mask.PixOffset(mp.X, mp.Y)
 	w := r.Dx()
@@ -866,17 +750,18 @@ func stamp(img *image.RGBA, g *glyphMask, x int, c color.NRGBA) {
 			case 0:
 				continue
 			case 255:
-				d := row[j*4 : j*4+4 : j*4+4]
-				d[0], d[1], d[2], d[3] = c.R, c.G, c.B, 255
+				binary.LittleEndian.PutUint32(row[j*4:j*4+4], solid)
 				continue
 			}
-			ma := uint32(ma8) * 0x101
-			a := (m - ma) * 0x101
-			d := row[j*4 : j*4+4 : j*4+4]
-			d[0] = uint8((uint32(d[0])*a + sr*ma) / m >> 8)
-			d[1] = uint8((uint32(d[1])*a + sg*ma) / m >> 8)
-			d[2] = uint8((uint32(d[2])*a + sb*ma) / m >> 8)
-			d[3] = 255
+			ma, a := uint32(ma8), 255-uint32(ma8)
+			d := row[j*4 : j*4+4]
+			under := binary.LittleEndian.Uint32(d)
+			x := under&two*a + rb*ma
+			y := under>>8&two*a + ga*ma
+			// x/255 for each half, without one spilling into the other.
+			x = (x + x>>7&0x01ff01ff + 0x00010001) >> 8 & two
+			y = (y + y>>7&0x01ff01ff + 0x00010001) >> 8 & two
+			binary.LittleEndian.PutUint32(d, x|y<<8|255<<24)
 		}
 		i0 += img.Stride
 		mi0 += g.mask.Stride
@@ -920,11 +805,11 @@ func fillRGBA(img *image.RGBA, r image.Rectangle, c color.NRGBA) {
 		return
 	}
 	px := [4]uint8{c.R, c.G, c.B, c.A}
-	first := img.Pix[img.PixOffset(r.Min.X, r.Min.Y):]
-	for i := 0; i < r.Dx(); i++ {
-		copy(first[i*4:], px[:])
-	}
 	n := r.Dx() * 4
+	first := img.Pix[img.PixOffset(r.Min.X, r.Min.Y):][:n]
+	for done := copy(first, px[:]); done < n; done *= 2 {
+		copy(first[done:], first[:done])
+	}
 	for y := r.Min.Y + 1; y < r.Max.Y; y++ {
 		copy(img.Pix[img.PixOffset(r.Min.X, y):], first[:n])
 	}
@@ -980,7 +865,7 @@ func (v *termView) Layout(gtx layout.Context, focused bool) layout.Dimensions {
 	sub := v.subPx()
 	for i := range v.lines {
 		line := &v.lines[i]
-		if !line.valid || (i == 0 && sub == 0) {
+		if !line.valid || line.op == (paint.ImageOp{}) || (i == 0 && sub == 0) {
 			continue
 		}
 		st := op.Offset(image.Pt(0, (i-1)*ch+sub)).Push(gtx.Ops)

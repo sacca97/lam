@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -608,5 +609,40 @@ func TestAFormatterThatHangsHoldsNoSave(t *testing.T) {
 	until(t, g, "saved", func() bool { return !p.dirty() })
 	if b, _ := os.ReadFile(file); string(b) != "yx\n" {
 		t.Errorf("saved %q", b)
+	}
+}
+
+// After any edit the rows and the colours are those of the text made anew.
+func TestEditsKeepRowsAndColours(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 1))
+	pieces := []string{"x", "\n", "\n\n\n", "\t", " ", "some words that are long enough to wrap", "/* open", "close */", "`", "\"text\"", "func f() int {\n\treturn 1\n}\n", "語", ""}
+	src := strings.Repeat("func value(n int) string { return \"n\" } // some words\n\tx := 1\n\n", 20)
+	d, err := newPreviewDoc(fileInfo{Path: "/a.go", Size: int64(len(src))}, []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &previewPane{doc: d, raw: true, rowCols: 24}
+	p.startEditor()
+	p.wrap()
+	for n := range 3000 {
+		at := func(line int) docPos {
+			line = max(0, min(line, len(d.lines)-1))
+			return docPos{line, r.IntN(len(d.lines[line]) + 1)}
+		}
+		from := at(r.IntN(len(d.lines)))
+		p.selA, p.selB = from, from
+		if r.IntN(3) == 0 {
+			p.selB = at(from.item + r.IntN(5) - 2)
+		}
+		p.typeIn(pieces[r.IntN(len(pieces))], true)
+		if want := wrapRows(d.lines, 24); !slices.Equal(p.rows, want) {
+			t.Fatalf("edit %d: rows %v, want %v", n, p.rows, want)
+		}
+		want := d.lang.highlight(d.lines)
+		for i := range want {
+			if !slices.Equal(d.spans[i], want[i]) {
+				t.Fatalf("edit %d: line %d %q is coloured %v, want %v", n, i, d.lines[i], d.spans[i], want[i])
+			}
+		}
 	}
 }

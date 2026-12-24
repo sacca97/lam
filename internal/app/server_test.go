@@ -75,9 +75,6 @@ func TestServerHostsEverySession(t *testing.T) {
 // running, an attached client attaches again and gets the screen, and the
 // scrollback comes along.
 func TestServerTakeoverKeepsSessions(t *testing.T) {
-	if !handoffSupported {
-		t.Skip("no handoff on this system")
-	}
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
 	b := localClient
 	if err := b.Create("keep", t.TempDir(), "cat"); err != nil {
@@ -145,9 +142,6 @@ func TestServerTakeoverKeepsSessions(t *testing.T) {
 // Output a program prints while the server changes hands is all kept, in
 // order.
 func TestServerTakeoverLosesNoOutput(t *testing.T) {
-	if !handoffSupported {
-		t.Skip("no handoff on this system")
-	}
 	t.Setenv("LAM_SOCKET_DIR", shortTempDir(t))
 	b := localClient
 	if err := b.Create("count", t.TempDir(), "i=0; while [ $i -lt 500 ]; do i=$((i+1)); echo n$i; [ $((i % 5)) = 0 ] && sleep 0.002; done; sleep 60"); err != nil {

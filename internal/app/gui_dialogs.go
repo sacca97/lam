@@ -43,7 +43,8 @@ type dialog interface {
 // tags of the scrim around it and of its card.
 type dialogFrame struct {
 	opened  time.Time
-	scroll  int // pixels the content of a tall card is scrolled up; the palette's first row shown
+	scroll  int     // pixels the content of a tall card is scrolled up; the palette's first row shown
+	rest    float32 // pixels scrolled that made no whole step yet
 	scrim   bool
 	cardTag bool
 }
@@ -122,22 +123,25 @@ func (g *guiApp) dialogScrim(gtx layout.Context, f *dialogFrame) (pressed bool) 
 }
 
 // dialogCard draws a dialog's card at r, keeps presses on it from the scrim,
-// and returns how far it was scrolled.
-func (g *guiApp) dialogCard(gtx layout.Context, f *dialogFrame, r image.Rectangle) (scrollY float32) {
+// and returns how many steps of unit pixels it was scrolled. What is on the
+// card is drawn before done is called: only then does a scroll over a row or
+// a button, which takes the pointer, reach the card too.
+func (g *guiApp) dialogCard(gtx layout.Context, f *dialogFrame, r image.Rectangle, unit int) (steps int, done func()) {
+	g.panel(gtx, r)
 	area := clip.Rect(r).Push(gtx.Ops)
 	event.Op(gtx.Ops, &f.cardTag)
-	area.Pop()
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: &f.cardTag, Kinds: pointer.Press | pointer.Scroll, ScrollY: pointer.ScrollRange{Min: -1 << 20, Max: 1 << 20}})
 		if !ok {
 			break
 		}
 		if pe, ok := ev.(pointer.Event); ok && pe.Kind == pointer.Scroll {
-			scrollY += pe.Scroll.Y
+			f.rest += pe.Scroll.Y
 		}
 	}
-	g.panel(gtx, r)
-	return scrollY
+	steps = int(f.rest / float32(unit))
+	f.rest -= float32(steps * unit)
+	return steps, area.Pop
 }
 
 // scrollThumb draws a scroll bar's thumb at the right edge of track: of
@@ -177,7 +181,9 @@ func (g *guiApp) layoutCard(gtx layout.Context, f *dialogFrame, c card) {
 	}
 	top := panelTop(gtx, size.Y, h)
 	r := image.Rect((size.X-w)/2, top, (size.X+w)/2, top+h)
-	f.scroll = max(0, min(f.scroll+int(g.dialogCard(gtx, f, r)), maxScroll))
+	scrolled, done := g.dialogCard(gtx, f, r, 1)
+	defer done()
+	f.scroll = max(0, min(f.scroll+scrolled, maxScroll))
 
 	defer g.shift(gtx, r.Min)()
 	inner := w - 2*pad

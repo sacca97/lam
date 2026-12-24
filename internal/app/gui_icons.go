@@ -13,6 +13,7 @@ import (
 
 	"gioui.org/f32"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 )
@@ -56,7 +57,6 @@ const (
 	icSplitRight
 	icSplitDown
 	icZoomIn
-	icZoomOut
 	icClosePane
 	icServer
 	icSortRecent
@@ -110,7 +110,6 @@ var iconSource = map[iconID][]string{
 	icSplitRight:   {lucideRect(3, 3, 18, 18, 2), "M12 3v18"},                                                // columns-2
 	icSplitDown:    {lucideRect(3, 3, 18, 18, 2), "M3 12h18"},                                                // rows-2
 	icZoomIn:       {"M15 3h6v6", "m21 3-7 7", "m3 21 7-7", "M9 21H3v-6"},                                    // maximize-2
-	icZoomOut:      {"m14 10 7-7", "M20 10h-6V4", "m3 21 7-7", "M4 14h6v6"},                                  // minimize-2
 	icClosePane:    {lucideRect(3, 3, 18, 18, 2), "m15 9-6 6", "m9 9 6 6"},                                   // square-x
 	icServer:       {lucideRect(2, 2, 20, 8, 2), lucideRect(2, 14, 20, 8, 2), "M6 6h.01", "M6 18h.01"},
 	icSortRecent:   {lucideCircle(12, 12, 10), "M12 6v6l4 2"},             // clock
@@ -169,23 +168,60 @@ func iconPath(id iconID) []iconSeg {
 	return iconSegs[id]
 }
 
+// iconShape is an icon as drawn at one size, in one colour.
+type iconShape struct {
+	id    iconID
+	size  int
+	width float32
+	col   color.NRGBA
+}
+
+// drawnIcons are the icons drawn before. Gio keeps the outline of a stroke it
+// has seen, if it comes from the same recording: made afresh each frame, the
+// icons took a good part of drawing one.
+var drawnIcons struct {
+	sync.Mutex
+	calls map[iconShape]op.CallOp
+}
+
+const drawnIconsLimit = 512
+
 // drawIcon draws an icon centred on c, size pixels across.
 func drawIcon(gtx layout.Context, id iconID, c image.Point, size int, col color.NRGBA) {
-	segs := iconPath(id)
-	if len(segs) == 0 {
+	if len(iconPath(id)) == 0 {
 		return
 	}
+	k := iconShape{id, size, iconStroke(gtx), col}
+	drawnIcons.Lock()
+	call, ok := drawnIcons.calls[k]
+	if !ok {
+		if drawnIcons.calls == nil || len(drawnIcons.calls) >= drawnIconsLimit {
+			drawnIcons.calls = make(map[iconShape]op.CallOp)
+		}
+		own := new(op.Ops)
+		m := op.Record(own)
+		strokeIcon(own, k)
+		call = m.Stop()
+		drawnIcons.calls[k] = call
+	}
+	drawnIcons.Unlock()
+	defer op.Offset(c).Push(gtx.Ops).Pop()
+	call.Add(gtx.Ops)
+}
+
+// strokeIcon draws an icon centred on the origin.
+func strokeIcon(to *op.Ops, shape iconShape) {
+	segs, size, col, width := iconPath(shape.id), shape.size, shape.col, shape.width
 	k := float32(size) / 24
-	o := f32.Pt(float32(c.X)-float32(size)/2, float32(c.Y)-float32(size)/2)
+	o := f32.Pt(-float32(size)/2, -float32(size)/2)
 	at := func(p f32.Point) f32.Point { return f32.Pt(o.X+p.X*k, o.Y+p.Y*k) }
 	// Each stroke is filled on its own: Gio's stroker draws stray seams when
 	// one path holds several.
-	width := iconStroke(gtx)
 	var p clip.Path
 	open := false
 	flush := func() {
 		if open {
-			paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: width}.Op())
+			paint.FillShape(to, col, clip.Stroke{Path: p.End(), Width: width}.Op())
 			open = false
 		}
 	}
@@ -193,7 +229,7 @@ func drawIcon(gtx layout.Context, id iconID, c image.Point, size int, col color.
 		switch s.op {
 		case 'M':
 			flush()
-			p.Begin(gtx.Ops)
+			p.Begin(to)
 			open = true
 			p.MoveTo(at(s.p))
 		case 'L':

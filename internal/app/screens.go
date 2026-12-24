@@ -184,9 +184,9 @@ func (h *hostSession) textToSaveLocked() string {
 		return ""
 	}
 	defer f.Close()
-	s, err := f.FormatString()
+	s, err := f.Format()
 	if err != nil {
 		return ""
 	}
-	return s
+	return textOf(s)
 }

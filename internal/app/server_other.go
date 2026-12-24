@@ -9,19 +9,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Elsewhere (macOS) the pty stays in blocking mode, as lam always had it:
-// kqueue's handling of ptys is not trusted with every session's output, and
-// a blocking read cannot be stopped between two reads. So the server keeps
-// its sessions; a newer lam uses it until it exits, a minute after its last
-// session ends, and the next session starts the newer one.
-const handoffSupported = false
-
-func servedHandoffVersion() int { return 0 }
-
+// The pty stays in blocking mode, see ptyread.go.
 func pollablePTY(f *os.File) (*os.File, error) { return f, nil }
 
-// watchExit calls done once process pid has exited. Only a takeover adopts
-// a process it did not start, and there is none here; this is the fallback.
+// watchExit calls done once process pid has exited. The server that started
+// a session reaps it; one that took it over is not its parent, and looks.
 func watchExit(pid int, done func()) {
 	go func() {
 		for processAlive(pid) {

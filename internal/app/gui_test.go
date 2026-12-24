@@ -745,7 +745,7 @@ func TestGUIButtonsRespondToClicks(t *testing.T) {
 	for _, c := range []struct {
 		id   string
 		want string
-	}{{"rename", "*app.renameDialog"}, {"stop", "*app.stopDialog"}} {
+	}{{"stop", "*app.stopDialog"}} {
 		p, ok := find(c.id)
 		if !ok {
 			t.Fatalf("button %q not found", c.id)
@@ -1008,6 +1008,8 @@ func TestGUIExitClosesThePaneQuietly(t *testing.T) {
 	}
 	defer killAndWait(t, b, "bye")
 	g := newGUIState()
+	// It saves the fonts it found aside: not while the test's folder goes.
+	defer func() { termFonts(); saveFontCache() }()
 	g.settings = defaultSettings()
 	g.settings.GUIFontSize = defaultGUIFontSize
 	g.applySessions(listSessionsWithError())

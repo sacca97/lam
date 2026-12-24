@@ -72,6 +72,14 @@ type docPos struct{ item, off int }
 
 func (a docPos) less(b docPos) bool { return a.item < b.item || a.item == b.item && a.off < b.off }
 
+// sameAs is whether saving the document as it is would write data.
+func (d *previewDoc) sameAs(data []byte) bool {
+	if d.bom || d.crlf {
+		return bytes.Equal(d.bytes(), data)
+	}
+	return d.data == string(data) // compared without a copy
+}
+
 // textRow is a piece of a line as wide as the preview.
 type textRow struct{ line, from, to int }
 
@@ -156,7 +164,7 @@ func newPreviewDoc(info fileInfo, data []byte) (*previewDoc, error) {
 	switch {
 	case d.cut || len(whole) > maxEditSize:
 		d.why = "too long to edit here"
-	case !bytes.Equal(d.bytes(), whole):
+	case !d.sameAs(whole):
 		d.why = "not UTF-8 text" // saving it would change more than was edited
 	default:
 		d.editable = true

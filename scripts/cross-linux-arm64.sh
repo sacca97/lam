@@ -43,6 +43,7 @@ if [ -z "$TAGS" ]; then
     chmod +x "$CC_WRAP"
     export PKG_CONFIG_PATH="$PREFIX/share/pkgconfig" CC="$CC_WRAP"
 else
+    unset PKG_CONFIG_PATH # this machine's libraries, searched before the sysroot's
     command -v aarch64-linux-gnu-gcc >/dev/null || { echo "the window build needs aarch64-linux-gnu-gcc (Fedora: dnf install gcc-aarch64-linux-gnu)" >&2; exit 1; }
     SYS="$DEPS/sysroot-linux-arm64"
     if [ ! -f "$SYS/.done" ]; then
