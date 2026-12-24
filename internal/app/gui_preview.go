@@ -27,8 +27,8 @@ import (
 	"gioui.org/unit"
 )
 
-// The preview shows one file over the panes, read only: markdown laid out, a
-// picture scaled to fit, or text with line numbers. The sidebar and the file
+// The preview shows one file over the panes: markdown laid out, a picture
+// scaled to fit, or text with line numbers, which can be edited (gui_editor.go). The sidebar and the file
 // drawer stay in reach beside it, so a click there shows the next file. It
 // belongs to the session it was opened from, and follows the file as it
 // changes. Esc closes it.
@@ -69,6 +69,7 @@ type previewPane struct {
 
 	origin      f32.Point // of the text, scrolled
 	rowH, charW float32
+	codeSize    float32
 
 	selA, selB docPos
 	hasSel     bool
@@ -80,10 +81,32 @@ type previewPane struct {
 	finding bool
 	find    textField
 	hits    []findHit
-	hit     int  // the one gone to
+	hit     int // the one gone to
+	typing  typingIn
 	refind  bool // the text or the query changed
 	toHit   bool // scroll to it once laid out
+
+	replacing bool
+	with      textField // what takes the place of what is found
+
+	ed       editor
+	page     *previewPane // the page the text makes, beside it
+	windowAt image.Point  // where in the window the view is
+	inset    unit.Dp      // the margin of a page, 0 for the usual one
+	clicks   int
+	clicked  time.Time
+	clickedY f32.Point
+	code     codeHelp
 }
+
+// typingIn is where typed text goes.
+type typingIn int
+
+const (
+	typeInText typingIn = iota
+	typeInFind
+	typeInReplace
+)
 
 type previewLink struct {
 	r    image.Rectangle
@@ -105,13 +128,24 @@ func (g *guiApp) shownPreview() *previewPane {
 // openPreview shows a file of a session's machine, at a line when that is
 // not 0. In a preview already open it takes the place of the file there.
 func (g *guiApp) openPreview(ref sessionRef, file string, line int) {
+	if p := g.shownPreview(); p != nil && p.ref == ref && p.path == file && p.doc != nil && p.dirty() {
+		if line > 0 {
+			p.goTo(docPos{line - 1, 0})
+		}
+		return // it is open, with changes to keep
+	}
+	g.leavePreview(func() { g.showPreview(ref, file, line) })
+}
+
+func (g *guiApp) showPreview(ref sessionRef, file string, line int) {
 	old := g.focusedView()
 	p := &previewPane{ref: ref, host: ref.Host, path: file, line: line, reveal: line > 0}
 	p.raw = line > 0 // a line of the source, not of the page made of it
 	if q := g.shownPreview(); q != nil {
 		p.opened = q.opened
 	}
-	g.preview, g.focus = p, focusMain
+	g.setPreview(p)
+	g.focus = focusMain
 	g.tellFocus(old)
 	if d := g.openDrawer(); d != nil {
 		d.reveal(g, file)
@@ -121,22 +155,33 @@ func (g *guiApp) openPreview(ref sessionRef, file string, line int) {
 }
 
 func (g *guiApp) closePreview() {
-	g.preview = nil
-	if v := g.focusedView(); v != nil {
-		g.tellFocus(nil)
-	}
-	g.wake()
+	g.leavePreview(func() {
+		g.setPreview(nil)
+		if v := g.focusedView(); v != nil {
+			g.tellFocus(nil)
+		}
+		g.wake()
+	})
 }
 
 func (p *previewPane) load(g *guiApp) {
 	p.loads++
 	p.busy, p.asked = true, time.Now()
-	n, host, file, shaper := p.loads, p.host, p.path, g.docFonts.shaper
+	n, host, file, shaper, custom := p.loads, p.host, p.path, g.docFonts.shaper, g.settings.EditorTools
 	go func() {
 		c, err := g.clientFor(host)
 		var doc *previewDoc
+		var tools *fileTools
+		var kept *draft
 		if err == nil {
+			looked := make(chan *fileTools, 1)
+			go func() { looked <- lookForTools(c, file, custom) }()
 			doc, err = readPreview(c, file)
+			tools = <-looked
+			kept = readDraft(host, file)
+		}
+		if err == nil && tools.old != "" {
+			doc.editable, doc.why = false, tools.old
 		}
 		if shaper == nil {
 			shaper = docShaperOnce()
@@ -158,7 +203,8 @@ func (p *previewPane) load(g *guiApp) {
 			if err != nil {
 				p.err = err.Error()
 			}
-			p.show(doc)
+			p.code.tools = tools
+			p.arrive(g, doc, kept)
 		})
 	}()
 }
@@ -180,7 +226,7 @@ func (p *previewPane) outdated(now fileInfo) bool {
 
 // follow reads the file again once it has changed.
 func (p *previewPane) follow(g *guiApp, gtx layout.Context) {
-	if p.doc == nil || p.busy {
+	if p.doc == nil || p.busy || p.ed.saving {
 		return
 	}
 	next := p.looked.Add(previewPoll)
@@ -229,7 +275,12 @@ func (p *previewPane) key(g *guiApp, gtx layout.Context, ev key.Event) {
 	mods := ev.Modifiers
 	cmd := mods&(key.ModCtrl|key.ModCommand) != 0
 	page := max(p.viewH-p.rowH*2, p.rowH)
+	if p.editKey(g, gtx, ev) {
+		return
+	}
 	switch {
+	case ev.Name == key.NameLeftArrow && mods.Contain(key.ModAlt):
+		p.goBack(g)
 	case ev.Name == key.NameEscape && p.finding:
 		p.finding, p.hits = false, nil
 	case ev.Name == key.NameEscape:
@@ -274,9 +325,15 @@ func (p *previewPane) key(g *guiApp, gtx layout.Context, ev key.Event) {
 
 // text is what is typed, or pasted, over the preview.
 func (p *previewPane) text(s string) {
-	if p.finding {
-		p.find.insert(s)
+	s1 := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(s)
+	switch {
+	case p.finding && p.replacing && p.typing == typeInReplace:
+		p.with.insert(s1)
+	case p.finding && (p.typing != typeInText || !p.editable()):
+		p.find.insert(s1)
 		p.refind, p.toHit = true, true
+	case p.editable():
+		p.typed(s)
 	}
 }
 
@@ -303,6 +360,9 @@ func (p *previewPane) layout(g *guiApp, gtx layout.Context, area image.Rectangle
 	}
 	m := gtx.Dp(10)
 	w := min(area.Dx()-2*m, gtx.Dp(1120))
+	if p.beside(g) {
+		w = area.Dx() - 2*m
+	}
 	x := area.Min.X + (area.Dx()-w)/2
 	r := image.Rect(x, area.Min.Y+m, x+w, area.Max.Y-m)
 	if r.Dx() < gtx.Dp(120) || r.Dy() < gtx.Dp(80) {
@@ -343,7 +403,7 @@ func (p *previewPane) layoutCard(g *guiApp, gtx layout.Context, r image.Rectangl
 		g.drawTextMid(gtx, image.Pt(r.Min.X+gtx.Dp(18), body.Max.Y+gtx.Dp(14)), g.th.SmallSize, font.Normal, g.th.TextDim,
 			"The first "+byteSize(previewTextMax)+" of "+byteSize(p.doc.info.Size), r.Dx()-gtx.Dp(36))
 	}
-	p.layoutBody(g, gtx, body)
+	p.layoutEditor(g, gtx, body)
 }
 
 // layoutHeader draws the file's name, the find field and the buttons.
@@ -368,7 +428,7 @@ func (p *previewPane) layoutHeader(g *guiApp, gtx layout.Context, r image.Rectan
 	// The name first: with little room, what else can be done with the file
 	// gives way to it. Its keys work all the same.
 	room := func(dp int) bool { return x-r.Min.X-gtx.Dp(18) > gtx.Dp(unit.Dp(dp)) }
-	hasText := (p.asText() || p.asPage()) && p.doc.data != ""
+	hasText := p.asPage() && p.doc.data != "" || p.asText()
 	if hasText && room(140) && btn("find", "Find  "+macOr("⌘F", "Ctrl+F"), icSearch) {
 		if p.finding {
 			p.finding, p.hits = false, nil
@@ -377,11 +437,13 @@ func (p *previewPane) layoutHeader(g *guiApp, gtx layout.Context, r image.Rectan
 		}
 	}
 	if p.doc != nil && p.doc.page() && room(180) {
-		label := map[bool]string{false: "Raw", true: "Page"}[p.raw]
-		bw, hit := g.button(gtx, clickID{name: "preview-raw"}, label, image.Pt(x-gtx.Dp(4), cy), true, btnToast)
+		x = p.layoutViews(g, gtx, x-gtx.Dp(4), cy) - gtx.Dp(8)
+	}
+	if p.dirty() && room(150) {
+		bw, hit := g.button(gtx, clickID{name: "preview-save"}, "Save", image.Pt(x-gtx.Dp(4), cy), true, btnToast)
 		x -= bw + gtx.Dp(8)
 		if hit {
-			p.toggleRaw()
+			p.save(g, nil)
 		}
 	}
 	if hasText && p.finding {
@@ -391,6 +453,11 @@ func (p *previewPane) layoutHeader(g *guiApp, gtx layout.Context, r image.Rectan
 	free := x - left - gtx.Dp(12)
 	if free < gtx.Dp(20) {
 		return
+	}
+	if p.dirty() { // a dot: not saved yet
+		d := gtx.Dp(7)
+		paint.FillShape(gtx.Ops, g.th.Accent, clip.Ellipse{Min: image.Pt(left, cy-d/2), Max: image.Pt(left+d, cy-d/2+d)}.Op(gtx.Ops))
+		left, free = left+d+gtx.Dp(8), free-d-gtx.Dp(8)
 	}
 	tw := g.drawTextMid(gtx, image.Pt(left, cy), g.th.UISize, font.SemiBold, g.th.Text, path.Base(p.path), free)
 	if rest := free - tw - gtx.Dp(12); rest > gtx.Dp(60) {
@@ -407,7 +474,11 @@ func (p *previewPane) where(g *guiApp) string {
 		case p.doc.kind == previewImage:
 			s += fmt.Sprintf("  ·  %d × %d", p.doc.size.X, p.doc.size.Y)
 		case p.asText() && !p.doc.cut && len(p.doc.lines) > 1:
-			s += fmt.Sprintf("  ·  %d lines", len(p.doc.lines))
+			n := len(p.doc.lines)
+			if p.doc.lines[n-1] == "" {
+				n-- // what comes after the last line
+			}
+			s += fmt.Sprintf("  ·  %d lines", n)
 		}
 		s += "  ·  "
 	}
@@ -437,7 +508,9 @@ func (p *previewPane) layoutFind(g *guiApp, gtx layout.Context, right, cy, maxW 
 	if count != "" {
 		cw = g.drawTextRightMid(gtx, image.Pt(r.Max.X-gtx.Dp(10), cy), g.th.TinySize, col, count) + gtx.Dp(8)
 	}
-	g.fieldText(gtx, &p.find, image.Rect(r.Min.X+gtx.Dp(10), r.Min.Y, r.Max.X-gtx.Dp(10)-cw, r.Max.Y), g.th.SmallSize, "Find", g.focus == focusMain)
+	if g.fieldText(gtx, &p.find, image.Rect(r.Min.X+gtx.Dp(10), r.Min.Y, r.Max.X-gtx.Dp(10)-cw, r.Max.Y), g.th.SmallSize, "Find", g.focus == focusMain && (p.typing == typeInFind || !p.editable())) {
+		p.typing = typeInFind
+	}
 	return r.Min.X
 }
 
@@ -455,7 +528,7 @@ func (p *previewPane) layoutBody(g *guiApp, gtx layout.Context, r image.Rectangl
 		note = "Reading…"
 	case p.doc.kind == previewBinary:
 		note = "This file is not text or a picture"
-	case p.doc.kind != previewImage && p.doc.data == "":
+	case p.doc.kind != previewImage && p.doc.data == "" && !p.editable():
 		note = "The file is empty"
 	}
 	if note != "" {
@@ -465,6 +538,7 @@ func (p *previewPane) layoutBody(g *guiApp, gtx layout.Context, r image.Rectangl
 	}
 	defer clip.Rect(r).Push(gtx.Ops).Pop()
 	defer op.Offset(r.Min).Push(gtx.Ops).Pop()
+	p.windowAt = r.Min
 	view := image.Rectangle{Max: r.Size()}
 	switch {
 	case p.doc.kind == previewImage:
@@ -484,7 +558,7 @@ func (p *previewPane) layoutBody(g *guiApp, gtx layout.Context, r image.Rectangl
 		p.showHit()
 	}
 	p.input(g, gtx, view)
-	if g.preview != p {
+	if !p.shownIn(g) {
 		return // a link led elsewhere
 	}
 	p.scrollY = max(0, min(p.scrollY, p.contentH-p.viewH))
@@ -494,6 +568,7 @@ func (p *previewPane) layoutBody(g *guiApp, gtx layout.Context, r image.Rectangl
 		p.drawMarkdown(g, gtx)
 	} else {
 		p.drawRows(g, gtx, view)
+		p.drawEditing(g, gtx, view)
 	}
 	if maxY := int(p.contentH - p.viewH); maxY > 0 {
 		g.scrollThumb(gtx, image.Rect(0, 0, view.Max.X-gtx.Dp(3), view.Max.Y), int(p.scrollY), maxY, int(p.contentH))
@@ -533,28 +608,37 @@ func (p *previewPane) codePx(gtx layout.Context) float32 { return float32(gtx.Dp
 
 func (p *previewPane) layoutRows(g *guiApp, gtx layout.Context, view image.Rectangle) {
 	px := p.codePx(gtx)
+	p.codeSize = px
 	p.charW = g.docShape(strings.Repeat("0", 100), px, false, false, true).w / 100
 	p.rowH = float32(int(px*1.55 + 0.5))
 	digits := max(3, len(fmt.Sprint(len(p.doc.lines))))
 	p.origin.X = float32(int(float32(gtx.Dp(34)) + float32(digits)*p.charW))
 	cols := max(10, int((float32(view.Dx()-gtx.Dp(18))-p.origin.X)/p.charW))
-	if p.rows == nil || cols != p.rowCols {
-		p.rows, p.rowCols, p.hasSel, p.dragging = wrapRows(p.doc.lines, cols), cols, false, false
+	if cols != p.rowCols && len(p.rows) > 0 { // the line at the top stays there
+		top := p.rows[max(0, min(int(p.scrollY/p.rowH), len(p.rows)-1))]
+		p.rows, p.rowCols = wrapRows(p.doc.lines, cols), cols
+		if p.scrollY > 0 {
+			p.scrollY = float32(p.rowOf(top.line, top.from)) * p.rowH
+		}
 	}
+	p.rowCols = cols
+	p.wrap()
 	p.contentH = float32(len(p.rows))*p.rowH + float32(2*p.top(gtx))
 	if p.reveal {
 		p.reveal = false
 		p.scrollY = float32(p.rowOf(p.line-1, 0))*p.rowH - p.viewH/3
+		p.ed.follow = false
 	}
+	p.followCaret()
 }
 
 // rowOf is the row that shows a byte of a line.
 func (p *previewPane) rowOf(line, at int) int {
 	i := sort.Search(len(p.rows), func(i int) bool {
 		r := p.rows[i]
-		return r.line > line || r.line == line && r.to > at
+		return r.line > line || r.line == line && r.from > at
 	})
-	return max(0, min(i, len(p.rows)-1))
+	return max(0, i-1)
 }
 
 func (p *previewPane) rowText(i int) string {
@@ -598,13 +682,15 @@ func (p *previewPane) drawRows(g *guiApp, gtx layout.Context, view image.Rectang
 			from, to := max(p.hits[h].from-row.from, 0), min(p.hits[h].to, row.to)-row.from
 			band(g.rowWidth(px, s[:from]), g.rowWidth(px, s[:to]), p.hitColor(g, h))
 		}
-		if p.hasSel && i >= lo.item && i <= hi.item {
-			from, to := float32(0), g.rowWidth(px, s)+p.charW/2
-			if i == lo.item {
-				from = g.rowWidth(px, s[:min(lo.off, len(s))])
+		if p.hasSel && lo.less(docPos{row.line, row.to + 1}) && (docPos{row.line, row.from}).less(hi) {
+			from, to := float32(0), g.rowWidth(px, s)
+			if lo.item == row.line && lo.off > row.from {
+				from = g.rowWidth(px, s[:lo.off-row.from])
 			}
-			if i == hi.item {
-				to = g.rowWidth(px, s[:min(hi.off, len(s))])
+			if hi.item == row.line && hi.off < row.to {
+				to = g.rowWidth(px, s[:hi.off-row.from])
+			} else if hi.item > row.line {
+				to += p.charW / 2 // the end of the line too
 			}
 			band(from, to, g.th.Selection)
 		}
@@ -673,7 +759,11 @@ func (g *guiApp) rowWidth(px float32, s string) float32 {
 func (p *previewPane) layoutMarkdown(g *guiApp, gtx layout.Context, view image.Rectangle) {
 	px := float32(gtx.Dp(previewBodyDp))
 	p.rowH = px * 1.5
-	w := min(view.Dx()-2*gtx.Dp(28), gtx.Dp(previewColumnDp))
+	inset := p.inset
+	if inset == 0 {
+		inset = 28
+	}
+	w := min(view.Dx()-2*gtx.Dp(inset), gtx.Dp(previewColumnDp))
 	w = max(w, gtx.Dp(120))
 	p.origin.X = float32((view.Dx() - w) / 2)
 	if p.md == nil || float32(w) != p.mdW {
@@ -844,10 +934,10 @@ func (p *previewPane) followLink(g *guiApp, dest string) {
 // Finding.
 
 func (p *previewPane) startFind(g *guiApp) {
-	if !p.asText() && !p.asPage() || p.doc.data == "" {
+	if !p.asText() && !p.asPage() {
 		return
 	}
-	g.focus = focusMain
+	g.focus, p.typing = focusMain, typeInFind
 	if s := p.selectedText(g); s != "" && !strings.Contains(s, "\n") {
 		p.find.set(s)
 	}
@@ -892,7 +982,8 @@ func (p *previewPane) search() {
 	}
 	if p.toHit { // the first one from where the view is
 		p.hit = 0
-		for p.hit < len(p.hits)-1 && p.hitY(p.hit) < p.scrollY {
+		lo, _ := p.selection()
+		for p.hit < len(p.hits)-1 && (p.editable() && (docPos{p.hits[p.hit].item, p.hits[p.hit].from}).less(lo) || !p.editable() && p.hitY(p.hit) < p.scrollY) {
 			p.hit++
 		}
 	}
@@ -919,6 +1010,9 @@ func (p *previewPane) hitY(i int) float32 {
 func (p *previewPane) showHit() {
 	if len(p.hits) == 0 {
 		return
+	}
+	if h := p.hits[p.hit]; p.editable() {
+		p.selA, p.selB, p.hasSel = docPos{h.item, h.from}, docPos{h.item, h.to}, true
 	}
 	if y := p.hitY(p.hit); y < p.scrollY || y+p.rowH*2 > p.scrollY+p.viewH {
 		p.scrollY = y - p.viewH/3
@@ -965,6 +1059,9 @@ func (p *previewPane) input(g *guiApp, gtx layout.Context, view image.Rectangle)
 			p.hover = f32.Pt(-1, -1)
 		case pointer.Press:
 			g.focus = focusMain
+			if p.asText() && p.pressed(g, gtx, pe, view) {
+				break
+			}
 			switch {
 			case !pe.Buttons.Contain(pointer.ButtonPrimary):
 			case p.contentH > p.viewH && int(pe.Position.X) > view.Max.X-gtx.Dp(12):
@@ -990,12 +1087,15 @@ func (p *previewPane) input(g *guiApp, gtx layout.Context, view image.Rectangle)
 					p.scrollY += (pe.Position.Y - p.viewH) / 4
 				}
 				p.selB = p.place(g, gtx, pe.Position)
+				p.widen()
 				p.hasSel = p.selA != p.selB
 			}
 		case pointer.Release:
 			dragged := p.dragging
 			p.dragging, p.dragBar = false, false
-			if dragged && p.hasSel {
+			if dragged && p.hasSel && p.editable() {
+				// Not copied: what is selected here is often to be pasted over.
+			} else if dragged && p.hasSel {
 				p.copySelection(g, gtx)
 			} else if dragged {
 				for _, l := range p.links {
@@ -1022,7 +1122,7 @@ func (p *previewPane) place(g *guiApp, gtx layout.Context, at f32.Point) docPos 
 		px := p.codePx(gtx)
 		i := max(0, min(int(y/p.rowH), len(p.rows)-1))
 		s := p.rowText(i)
-		return docPos{i, nearestOffset(s, x, func(n int) float32 { return g.rowWidth(px, s[:n]) })}
+		return docPos{p.rows[i].line, p.rows[i].from + nearestOffset(s, x, func(n int) float32 { return g.rowWidth(px, s[:n]) })}
 	}
 	best, bestDY, bestDX := -1, float32(1e9), float32(1e9)
 	for i, it := range p.md.Items {
@@ -1057,9 +1157,9 @@ func (p *previewPane) place(g *guiApp, gtx layout.Context, at f32.Point) docPos 
 
 func (p *previewPane) selectAll() {
 	switch {
-	case p.asText() && len(p.rows) > 0:
-		last := len(p.rows) - 1
-		p.selA, p.selB = docPos{}, docPos{last, len(p.rowText(last))}
+	case p.asText():
+		last := len(p.doc.lines) - 1
+		p.selA, p.selB = docPos{}, docPos{last, len(p.doc.lines[last])}
 	case p.asPage() && p.md != nil && len(p.md.Items) > 0:
 		last := len(p.md.Items) - 1
 		p.selA, p.selB = docPos{}, docPos{last, len(p.md.Items[last].Text)}
@@ -1085,16 +1185,10 @@ func (p *previewPane) selectedText(g *guiApp) string {
 		}
 		return s
 	}
-	var b strings.Builder
 	if p.asText() {
-		for i := lo.item; i <= hi.item && i < len(p.rows); i++ {
-			if i > lo.item && p.rows[i].from == 0 {
-				b.WriteByte('\n')
-			}
-			b.WriteString(piece(i, p.rowText(i)))
-		}
-		return b.String()
+		return p.doc.slice(p.doc.clamp(lo), p.doc.clamp(hi))
 	}
+	var b strings.Builder
 	lastY, lastEnd := float32(0), float32(0)
 	for i := lo.item; i <= hi.item && i < len(p.md.Items); i++ {
 		it := p.md.Items[i]

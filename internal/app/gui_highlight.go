@@ -153,6 +153,16 @@ scan:
 		}
 		r, n := utf8.DecodeRuneInString(rest)
 		switch {
+		case r == '\\' && l == langTeX:
+			end := 1
+			for end < len(rest) && (rest[end] >= 'a' && rest[end] <= 'z' || rest[end] >= 'A' && rest[end] <= 'Z' || rest[end] == '@') {
+				end++
+			}
+			if _, n := utf8.DecodeRuneInString(rest[1:]); end == 1 { // a sign, such as \%
+				end += n
+			}
+			add(at, at+end, synKeyword)
+			at += end
 		case strings.ContainsRune(l.quotes, r):
 			end := quoteEnd(rest, byte(r))
 			if end == 0 { // an apostrophe, or a string left open

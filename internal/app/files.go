@@ -17,7 +17,7 @@ import (
 
 // The window's preview and its file drawer read files on the machine a
 // session runs on: this one's directly, a host's through its server. Nothing
-// here writes. The client can already type into a shell there, so what the
+// here writes (files_write.go does). The client can already type into a shell there, so what the
 // account may read is not narrowed further.
 
 const (
@@ -230,7 +230,7 @@ func readFilePiece(r readFileRequest) (fileInfo, []byte, error) {
 	return info, data, err
 }
 
-// answerAboutFiles serves the three file requests. A piece of a file comes
+// answerAboutFiles serves the requests about files. A piece of a file comes
 // after its description and a newline, as it is.
 func answerAboutFiles(req request, payload []byte) ([]byte, error) {
 	switch req { //nolint:exhaustive // the caller sends only these
@@ -254,6 +254,10 @@ func answerAboutFiles(req request, payload []byte) ([]byte, error) {
 			return nil, err
 		}
 		return json.Marshal(list)
+	case reqWriteFile:
+		return answerWriteFile(payload)
+	case reqFindTools, reqRunTool:
+		return answerAboutTools(req, payload)
 	case reqReadFile:
 		var r readFileRequest
 		if err := json.Unmarshal(payload, &r); err != nil {
@@ -276,7 +280,7 @@ func answerAboutFiles(req request, payload []byte) ([]byte, error) {
 type errOldServer struct{ host string }
 
 func (e errOldServer) Error() string {
-	return fmt.Sprintf("the lam on %s is too old to show files: run `lam update` there", e.host)
+	return fmt.Sprintf("the lam on %s is too old for this: run `lam update` there", e.host)
 }
 
 // askFiles sends a file request. This machine's files are read here, whatever
@@ -287,6 +291,10 @@ func (c *lamClient) askFiles(req request, r any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return c.askFilesRaw(req, payload)
+}
+
+func (c *lamClient) askFilesRaw(req request, payload []byte) ([]byte, error) {
 	if c.local() {
 		return answerAboutFiles(req, payload)
 	}

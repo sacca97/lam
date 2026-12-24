@@ -71,8 +71,10 @@ type guiApp struct {
 	copyHooked   bool
 	drawers      map[sessionRef]*fileDrawer // the file drawers, one a session
 	filesEdge    bool                       // the tag of the drawer's edge
-	preview      *previewPane               // the file shown over a session's panes, nil for none
-	docFonts     docFonts                   // the text of files
+	servers      map[string]*lspServer      // the language servers running
+	serverFails  map[string]int
+	preview      *previewPane // the file shown over a session's panes, nil for none
+	docFonts     docFonts     // the text of files
 	th           guiTheme
 	win          *app.Window // set before the application starts its workers
 	dirty        *dirtyFlag
@@ -530,6 +532,7 @@ func (g *guiApp) run() error {
 	finished := make(chan struct{})
 	defer close(finished)
 	g.watch = newSessionWatchUntil(finished)
+	g.offerDrafts("")
 	go g.pollSessions(finished)
 	g.startUpdateChecks()
 	if g.themeChoice() == themeSystem {
@@ -610,6 +613,7 @@ func (g *guiApp) configure(c app.Config) {
 // shutdown leaves every session running, as detaching from the TUI does.
 func (g *guiApp) shutdown() {
 	saveFontCache() // fallback fonts found while it ran
+	g.shutEditor()
 	if g.stopSystem != nil {
 		g.stopSystem()
 	}
@@ -1466,7 +1470,7 @@ func (g *guiApp) pasteText(data []byte) {
 	case g.focus == focusFiles:
 		g.filesInsert(pasted)
 	case g.shownPreview() != nil:
-		g.shownPreview().text(pasted)
+		g.shownPreview().text(string(data))
 	case g.findView() != nil:
 		g.findView().find.field.insert(pasted)
 	}
@@ -1493,6 +1497,8 @@ func (g *guiApp) keyPress(gtx layout.Context, ev key.Event) {
 		g.dialogKey(gtx, ev)
 	case g.overlay != nil && ev.Name == key.NameEscape:
 		g.overlay = nil // the menu
+	case g.editorTakes(ev):
+		g.shownPreview().key(g, gtx, ev)
 	case g.shortcut(gtx, ev):
 	case g.focus == focusFilter:
 		g.filterKey(ev)

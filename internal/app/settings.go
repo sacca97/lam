@@ -28,7 +28,19 @@ type uiSettings struct {
 	GUIFont           string            `json:"guiFont,omitempty"`           // the terminal's font family; "" is the bundled JetBrains Mono
 	NoLigatures       bool              `json:"noLigatures,omitempty"`       // draw characters such as => apart
 	GUIKeys           map[string]string `json:"guiKeys,omitempty"`           // shortcuts that were changed, by action; "" is none
+	NoPageBeside      bool              `json:"noPageBeside,omitempty"`      // edit a markdown or LaTeX file without its page next to it
+	FormatOnSave      bool              `json:"formatOnSave,omitempty"`      // run the formatter before each save
+	NoLanguageServers bool              `json:"noLanguageServers,omitempty"` // edit without errors and completion
+	EditorTools       []editorTool      `json:"editorTools,omitempty"`       // the programs chosen for some kinds of file
+	EditorProjects    map[string]bool   `json:"editorProjects,omitempty"`    // projects ("host:folder") whose tools may run, or not
 	Layouts           []*savedPane      `json:"layouts,omitempty"`           // the split panes, by session name, in the window
+}
+
+// editorTool is what the editor runs for a kind of file, as typed in.
+type editorTool struct {
+	Kind      string `json:"kind"`                // the ending of the names, or a whole name
+	Server    string `json:"server,omitempty"`    // the language server
+	Formatter string `json:"formatter,omitempty"` // reads the text and writes it formatted
 }
 
 func settingsPath() string { return filepath.Join(stateDir(), "settings.json") }

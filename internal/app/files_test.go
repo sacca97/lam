@@ -33,6 +33,10 @@ func remoteTestClient(t *testing.T, old bool) *lamClient {
 			if old {
 				return // hangs up on what it does not know
 			}
+			if req == reqStartTool {
+				testServer(t, 0).tool(b, payload)
+				return
+			}
 			resp, err := answerAboutFiles(req, payload)
 			if err != nil {
 				_ = writeFrame(b, answerFailed, []byte(err.Error()))

@@ -702,12 +702,14 @@ func (g *guiApp) showFolder(ref sessionRef, dir string) {
 	if g.selected != ref {
 		return // another session was picked meanwhile
 	}
-	g.preview = nil
-	if !g.filesShown() {
-		g.toggleFiles()
-	}
-	if d := g.openDrawer(); d != nil {
-		d.asked = true
-		d.setRoot(g, dir)
-	}
+	g.leavePreview(func() {
+		g.setPreview(nil)
+		if !g.filesShown() {
+			g.toggleFiles()
+		}
+		if d := g.openDrawer(); d != nil {
+			d.asked = true
+			d.setRoot(g, dir)
+		}
+	})
 }

@@ -51,6 +51,16 @@ type previewDoc struct {
 	op    paint.ImageOp
 	size  image.Point // of the picture in the file
 	tex   *texDoc     // of a LaTeX document
+	files *texFiles   // that it takes in
+
+	// For the editor, see gui_editor.go.
+	hash     string // of the file as it is
+	editable bool
+	why      string // it cannot be edited
+	bom      bool   // the file starts with a byte order mark
+	crlf     bool   // its lines end as on Windows
+	lang     *language
+	syn      []synState // what each line leaves open; nil when it has no colours
 }
 
 // page is whether the file is shown as the page it describes.
@@ -97,20 +107,22 @@ func readPreview(c *lamClient, p string) (*previewDoc, error) {
 	d, err := newPreviewDoc(info, b.Bytes())
 	if err == nil && d.kind == previewLatex {
 		newTexSetter() // reads its font here, not while drawing
-		d.tex = parseLatex(d.data, newTexFiles(p, func(name string, limit int64) ([]byte, error) {
+		d.files = newTexFiles(p, func(name string, limit int64) ([]byte, error) {
 			var b bytes.Buffer
 			info, err := c.CopyFile(&b, name, limit)
 			if err == nil && info.Size > limit {
 				err = fmt.Errorf("%s is too big", name)
 			}
 			return b.Bytes(), err
-		}))
+		})
+		d.tex = parseLatex(d.data, d.files)
 	}
 	return d, err
 }
 
 func newPreviewDoc(info fileInfo, data []byte) (*previewDoc, error) {
-	d := &previewDoc{info: info, cut: info.Size > int64(len(data))}
+	d := &previewDoc{info: info, cut: info.Size > int64(len(data)), hash: textHash(data)}
+	whole := data
 	switch http.DetectContentType(data) {
 	case "image/png", "image/jpeg", "image/gif", "image/webp":
 		return d, d.readImage(data)
@@ -128,10 +140,26 @@ func newPreviewDoc(info fileInfo, data []byte) (*previewDoc, error) {
 		}
 	}
 	text := strings.TrimPrefix(strings.ToValidUTF8(string(data), "\uFFFD"), "\uFEFF")
-	d.data = strings.ReplaceAll(text, "\r\n", "\n")
-	d.lines = strings.Split(strings.TrimSuffix(d.data, "\n"), "\n")
-	if l := languageOf(info.Path); l != nil && len(d.data) <= highlightMax {
-		d.spans = l.highlight(d.lines)
+	d.bom = bytes.HasPrefix(data, []byte("\uFEFF"))
+	// Only when all lines end so: a mixed file keeps what it has.
+	n := strings.Count(text, "\r\n")
+	if d.crlf = n > 0 && n == strings.Count(text, "\n"); d.crlf {
+		text = strings.ReplaceAll(text, "\r\n", "\n")
+	}
+	d.data = text
+	d.lines = strings.Split(d.data, "\n")
+	d.lang = languageOf(info.Path)
+	if d.lang != nil && len(d.data) <= highlightMax {
+		d.spans, d.syn = make([][]synSpan, len(d.lines)), make([]synState, len(d.lines))
+		d.colour(0, len(d.lines))
+	}
+	switch {
+	case d.cut || len(whole) > maxEditSize:
+		d.why = "too long to edit here"
+	case !bytes.Equal(d.bytes(), whole):
+		d.why = "not UTF-8 text" // saving it would change more than was edited
+	default:
+		d.editable = true
 	}
 	if isMarkdownName(info.Path) && !d.cut && len(d.data) <= previewMDMax {
 		d.kind = previewMarkdown
@@ -210,7 +238,7 @@ func byteSize(n int64) string {
 
 // shownText is a piece of a line with its tabs as spaces.
 func shownText(s string) string {
-	if !strings.ContainsRune(s, '\t') {
+	if !strings.ContainsAny(s, "\t\r") {
 		return s
 	}
 	var b strings.Builder
@@ -220,6 +248,9 @@ func shownText(s string) string {
 			n := tabStop - col%tabStop
 			b.WriteString(strings.Repeat(" ", n))
 			col += n
+			continue
+		}
+		if r == '\r' {
 			continue
 		}
 		b.WriteRune(r)
@@ -237,6 +268,7 @@ func wrapRows(lines []string, cols int) []textRow {
 			continue
 		}
 		from, col := 0, 0
+		word, wordCol := 0, 0 // where the last word starts
 		for at, r := range l {
 			w := 1
 			switch {
@@ -246,13 +278,22 @@ func wrapRows(lines []string, cols int) []textRow {
 				w = 2
 			}
 			if col+w > cols && at > from {
-				rows = append(rows, textRow{i, from, at})
-				from, col = at, 0
+				// Before the word, unless it takes most of the row.
+				if word > from && wordCol*3 > cols {
+					rows = append(rows, textRow{i, from, word})
+					from, col = word, col-wordCol
+				} else {
+					rows = append(rows, textRow{i, from, at})
+					from, col = at, 0
+				}
 				if r == '\t' {
-					w = tabStop
+					w = tabStop - col%tabStop
 				}
 			}
 			col += w
+			if r == ' ' || r == '\t' {
+				word, wordCol = at+1, col
+			}
 		}
 		rows = append(rows, textRow{i, from, len(l)})
 	}

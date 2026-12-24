@@ -14,9 +14,11 @@ package app
 // attached windows attach again and get a fresh screen.
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/signal"
@@ -266,9 +268,22 @@ func (s *lamServer) acceptLoop() {
 	}
 }
 
+// readRequest reads a request. One with a file's text gets longer to come
+// over a slow link.
+func readRequest(conn net.Conn) (typ byte, payload []byte, err error) {
+	var hdr [5]byte
+	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+		return 0, nil, err
+	}
+	if req := request(hdr[0]); req == reqWriteFile || req == reqRunTool {
+		_ = conn.SetDeadline(time.Now().Add(fileTimeout))
+	}
+	return readRawFrame(io.MultiReader(bytes.NewReader(hdr[:]), conn))
+}
+
 func (s *lamServer) handle(conn *net.UnixConn) {
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	typ, payload, err := readRawFrame(conn)
+	typ, payload, err := readRequest(conn)
 	if err != nil {
 		conn.Close()
 		return
@@ -284,9 +299,11 @@ func (s *lamServer) handle(conn *net.UnixConn) {
 		var r watchRequest
 		_ = json.Unmarshal(payload, &r) // an older client sends nothing
 		s.watch(conn, r)
+	case reqStartTool:
+		s.tool(conn, payload)
 	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqFollowHistory, reqSend, reqStatus, reqClearUnread,
 		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable,
-		reqLayouts, reqSetLayouts, reqStatPath, reqListDir, reqReadFile:
+		reqLayouts, reqSetLayouts, reqStatPath, reqListDir, reqReadFile, reqWriteFile, reqFindTools, reqRunTool:
 		s.respond(conn, req, payload)
 	}
 	conn.Close()
@@ -308,7 +325,7 @@ func (s *lamServer) respond(conn *net.UnixConn, req request, payload []byte) {
 		// budget after all the sessions have been restored.
 		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	}
-	if req == reqReadFile {
+	if req == reqReadFile || req == reqRunTool {
 		_ = conn.SetWriteDeadline(time.Now().Add(fileTimeout)) // a slow link
 	}
 	switch {
@@ -379,9 +396,9 @@ func (s *lamServer) answer(req request, payload []byte) ([]byte, error) {
 		return nil, nil
 	case reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqRestore, reqDiscardRestorable:
 		return answerAboutMachine(req, payload)
-	case reqStatPath, reqListDir, reqReadFile:
+	case reqStatPath, reqListDir, reqReadFile, reqWriteFile, reqFindTools, reqRunTool:
 		return answerAboutFiles(req, payload)
-	case reqAttach, reqHandoff, reqWatch:
+	case reqAttach, reqHandoff, reqWatch, reqStartTool:
 	}
 	return nil, fmt.Errorf("request %d is not answered once", req)
 }
@@ -432,7 +449,7 @@ func answerAboutMachine(req request, payload []byte) ([]byte, error) {
 		restored, failures := restoreNamed(names)
 		return json.Marshal(restoreResult{Restored: restored, Failures: failures})
 	case reqHello, reqCreate, reqList, reqKill, reqRename, reqHistory, reqFollowHistory, reqSend, reqStatus, reqClearUnread,
-		reqAttach, reqHandoff, reqWatch, reqLayouts, reqSetLayouts, reqStatPath, reqListDir, reqReadFile:
+		reqAttach, reqHandoff, reqWatch, reqLayouts, reqSetLayouts, reqStatPath, reqListDir, reqReadFile, reqWriteFile, reqFindTools, reqRunTool, reqStartTool:
 	}
 	return nil, fmt.Errorf("request %d is not about the machine", req)
 }

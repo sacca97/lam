@@ -136,7 +136,26 @@ A new session is a shell in the home folder of its machine (this computer or the
 
 - `Ctrl`+click (`⌘`+click) a path in a terminal to preview it, at its line for `file.go:42`. A folder opens in the file drawer. Paths are looked for from the session's folder, then up to the top of its repository, then below it.
 - `Ctrl+Shift+E` (`⌘E`) or the header's button opens the file drawer: the session's folder as a tree, on this computer or on the host. Right-click a file to copy its path, send the path to the terminal or, from a host, download it.
-- The preview shows Markdown and LaTeX as a page (or their text, with Raw), pictures (PNG, JPEG, GIF, WebP) and text with line numbers and colours. It is read only and follows the file as it changes. Selecting copies, `Ctrl+F` (`⌘F`) finds, the left and right arrows go through the drawer's files, and `Esc` closes it.
+- The preview shows Markdown and LaTeX as a page, their text, or both side by side, pictures (PNG, JPEG, GIF, WebP) and text with line numbers and colours, and follows the file as it changes. Selecting on a page copies, `Ctrl+F` (`⌘F`) finds, the left and right arrows go through the drawer's files, and `Esc` closes it.
+- Text is edited where it is shown, up to 2 MB: just type. `Ctrl+S` saves, `Ctrl+Z` undoes, `Ctrl+H` replaces; the rest is in Settings → Keyboard. With both views, the page follows what you type.
+- A file that an agent changed meanwhile is never overwritten: the editor asks whether to keep yours, take the file's or put both together. Closing asks about changes that are not saved, and they are kept if the window goes.
+
+### Language servers and formatters
+
+The editor uses the language servers and formatters installed on the machine the file is on: errors, completion (`Ctrl+Space`), what a word means (rest the pointer on it), its definition (`F12` or `Ctrl`+click), renaming (`F2`) and formatting (`Alt+Shift+F`, or on each save if you turn it on). lam installs none; the line under the text says what is in use or what would help. It knows the usual ones, among them:
+
+| Files | Language server | Formatter |
+|---|---|---|
+| LaTeX, BibTeX | texlab | texres, tex-fmt, latexindent |
+| Go | gopls | goimports, gofmt |
+| Rust | rust-analyzer | rustfmt |
+| C, C++ | clangd | clang-format |
+| Python | basedpyright, pyright, pylsp, ruff | ruff, black |
+| JavaScript, TypeScript | typescript-language-server, vtsls | prettier, biome |
+| Shell | bash-language-server | shfmt |
+
+Any other works too: Settings → Editor takes a command for a kind of file. As such tools can run a project's own code, lam asks once for each project before it starts them.
+
 - Hosts need this version's server too: update lam there and run `lam server --restart`.
 
 ## Sessions

@@ -431,6 +431,9 @@ func (g *guiApp) switchLink(l *remoteLink) {
 	g.refreshMu.Lock()
 	g.gen.Add(1) // a refresh of the old host in flight must not land
 	g.link.Store(l)
+	if l != nil {
+		g.offerDrafts(l.host)
+	}
 	g.finishes.reset()
 	g.lastRemote, g.remoteListErr = nil, ""
 	g.mu.Lock()

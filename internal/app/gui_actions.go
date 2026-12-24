@@ -109,6 +109,7 @@ type actionTarget int
 
 const (
 	forAny     actionTarget = iota
+	forText                 // a file being edited
 	forSession              // a selected session
 	forView                 // a pane with the keyboard; without one, its keys go on
 )
@@ -140,6 +141,9 @@ func (a *guiAction) available(g *guiApp) bool {
 		return ok
 	case forView:
 		return g.focusedView() != nil
+	case forText:
+		p := g.shownPreview()
+		return p != nil && p.editable() && g.focus == focusMain
 	case forAny:
 	}
 	return true
@@ -152,6 +156,10 @@ func do(f func(g *guiApp)) func(*guiApp, layout.Context, key.Event) {
 
 func onView(f func(v *termView, gtx layout.Context)) func(*guiApp, layout.Context, key.Event) {
 	return func(g *guiApp, gtx layout.Context, _ key.Event) { f(g.focusedView(), gtx) }
+}
+
+func onText(f func(p *previewPane, g *guiApp)) func(*guiApp, layout.Context, key.Event) {
+	return do(func(g *guiApp) { f(g.shownPreview(), g) })
 }
 
 func textSize(delta float32) func(*guiApp, layout.Context, key.Event) {
@@ -230,6 +238,25 @@ var guiActions = []guiAction{
 	{id: "larger", help: "Larger text", keys: macOr([]chord{appKey("="), appKey("+"), {cmdShift, "+"}}, []chord{appKey("="), appKey("+")}), run: textSize(1)},
 	{id: "smaller", help: "Smaller text", keys: []chord{appKey("-")}, run: textSize(-1)},
 	{id: "default-size", help: "Default text size", keys: []chord{appKey("0")}, run: textSize(0)},
+
+	// Those without a run are the editor's own (editKey), and only listed.
+	{section: "Editor", help: "Save the file", label: "Save the file", icon: icDownload, target: forText, keys: []chord{{cmdMod, "S"}}, run: onText((*previewPane).saveNow)},
+	{help: "Format the file", label: "Format the file", icon: icPencil, target: forText, keys: []chord{{key.ModAlt | key.ModShift, "F"}}, run: onText((*previewPane).formatNow)},
+	{help: "Undo", keys: []chord{{cmdMod, "Z"}}},
+	{help: "Do again", keys: []chord{{cmdMod | key.ModShift, "Z"}}},
+	{help: "Find and replace", label: "Find and replace", icon: icSearch, target: forText, keys: []chord{macOr(chord{key.ModCommand | key.ModAlt, "F"}, chord{key.ModCtrl, "H"})}, run: onText((*previewPane).startReplace)},
+	{help: "Make the lines a comment, or not", keys: []chord{{cmdMod, "/"}}},
+	{help: "Move the lines up or down", keys: []chord{{key.ModAlt, key.NameUpArrow}, {key.ModAlt, key.NameDownArrow}}},
+	{help: "Complete the word", keys: []chord{{key.ModCtrl, key.NameSpace}}},
+	{help: "Go to where the word is defined", keys: []chord{{0, key.NameF12}, {cmdMod, "Click"}}},
+	{help: "Go back", keys: []chord{{key.ModAlt, key.NameLeftArrow}}},
+	{help: "Rename the word everywhere", label: "Rename the word everywhere", icon: icPencil, target: forText, keys: []chord{{0, key.NameF2}}, run: onText((*previewPane).askRename)},
+	{help: "Next problem", keys: []chord{{0, key.NameF8}}},
+	{label: "Choose tools for this kind of file", icon: icSettings, target: forText, run: onText(func(p *previewPane, g *guiApp) {
+		if p.code.tools != nil {
+			g.openToolsFor(p)
+		}
+	})},
 
 	{
 		id: "palette", section: "Window", help: "Command palette", keys: []chord{keyPalette, macOr(chord{cmdShift, "P"}, appKey("P"))},

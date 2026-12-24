@@ -29,6 +29,7 @@ type settingsPage int
 const (
 	pageAppearance settingsPage = iota
 	pageTerminal
+	pageEditor
 	pageKeyboard
 	pageSessions
 	pageNotifications
@@ -41,6 +42,7 @@ var settingsPages = []struct {
 }{
 	pageAppearance:    {"Appearance", icPalette},
 	pageTerminal:      {"Terminal", icTerminal},
+	pageEditor:        {"Editor", icPencil},
 	pageKeyboard:      {"Keyboard", icKeyboard},
 	pageSessions:      {"Sessions", icSidebar},
 	pageNotifications: {"Notifications", icBell},
@@ -158,6 +160,48 @@ var settingRows = []settingRow{
 	},
 
 	{
+		page: pageEditor, section: "Files", label: "Page beside the text", desc: "Edit Markdown and LaTeX with the page they make next to them", words: "preview split latex markdown", kind: settingToggle,
+		value:  func(g *guiApp) string { return onOff(!g.settings.NoPageBeside) },
+		change: func(g *guiApp, _ int) { g.settings.NoPageBeside = !g.settings.NoPageBeside },
+	},
+	{
+		page: pageEditor, label: "Format when saving", desc: "Run the formatter for the kind of file, when it is installed", words: "prettier gofmt black", kind: settingToggle,
+		value:  func(g *guiApp) string { return onOff(g.settings.FormatOnSave) },
+		change: func(g *guiApp, _ int) { g.settings.FormatOnSave = !g.settings.FormatOnSave },
+	},
+	{
+		page: pageEditor, section: "Tools", label: "Language servers", desc: "Errors, completion and more, from the servers installed where the file is", words: "lsp errors completion", kind: settingToggle,
+		value: func(g *guiApp) string { return onOff(!g.settings.NoLanguageServers) },
+		change: func(g *guiApp, _ int) {
+			g.settings.NoLanguageServers = !g.settings.NoLanguageServers
+			g.stopServers()
+			if p := g.preview; p != nil && p.doc != nil && !g.settings.NoLanguageServers {
+				p.lookAgain(g)
+			}
+		},
+	},
+	{
+		page: pageEditor, label: "Projects allowed to run tools", desc: "Each is asked about once", words: "trust forget", kind: settingAction,
+		shown: func(g *guiApp) bool { return len(g.settings.EditorProjects) > 0 },
+		value: func(*guiApp) string { return "Ask again" },
+		change: func(g *guiApp, step int) {
+			if step > 0 {
+				g.settings.EditorProjects = nil
+				g.stopServers()
+			}
+		},
+	},
+	{
+		page: pageEditor, label: toolsRowLabel, desc: "Choose the language server and the formatter yourself", words: "lsp add custom", kind: settingAction,
+		value: func(*guiApp) string { return "Add…" },
+		change: func(g *guiApp, step int) {
+			if step > 0 {
+				g.editTools("")
+			}
+		},
+	},
+
+	{
 		page: pageSessions, section: "Sidebar", label: "Sort sessions by", desc: "Alphabetically, or the ones typed into last first", words: "order", kind: settingChoice,
 		choices: []string{"Name", "Recent"},
 		value:   func(g *guiApp) string { return map[bool]string{false: "Name", true: "Recent"}[g.sortByRecentUse()] },
@@ -252,6 +296,20 @@ func (d *settingsDialog) rows(g *guiApp) []settingRow {
 		add(r)
 		if len(out) > n && r.kind != settingSample && (n == 0 || out[n-1].kind == settingSample || query != "") {
 			out[n].section = section
+		}
+		if len(out) > n && r.label == toolsRowLabel {
+			for _, e := range g.settings.EditorTools {
+				out = append(out, settingRow{
+					page: r.page, label: "." + e.Kind, desc: strings.Join(slices.DeleteFunc([]string{e.Server, e.Formatter}, func(s string) bool { return s == "" }), "  ·  "),
+					kind:  settingAction,
+					value: func(*guiApp) string { return "Change…" },
+					change: func(g *guiApp, step int) {
+						if step > 0 {
+							g.editTools(e.Kind)
+						}
+					},
+				})
+			}
 		}
 		if len(out) > n && r.label == "Font" && d.fonts {
 			for _, name := range append([]string{bundledFontName}, g.fontList.names...) {

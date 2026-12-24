@@ -75,6 +75,12 @@ const (
 	reqStatPath request = 49 // statPathRequest -> fileInfo
 	reqListDir  request = 50 // listDirRequest -> dirListing
 	reqReadFile request = 51 // readFileRequest -> fileInfo, a newline, the bytes
+
+	// The editor's, see files_write.go and tools.go. An older server hangs up.
+	reqWriteFile request = 52 // writeFileRequest, a newline, the text -> writeFileAnswer
+	reqFindTools request = 53 // findToolsRequest -> foundTools
+	reqRunTool   request = 54 // toolRequest, a newline, its input -> toolResult
+	reqStartTool request = 55 // toolRequest; after answerOK the connection is the program's
 )
 
 // changesSessions reports whether the request changes a session or starts
@@ -85,7 +91,7 @@ func (r request) changesSessions() bool {
 		return true
 	case reqHello, reqHandoff, reqWatch, reqList, reqHistory, reqFollowHistory, reqStatus,
 		reqResolveDir, reqCompleteDir, reqLaunchers, reqRestorable, reqDiscardRestorable, reqLayouts, reqSetLayouts,
-		reqStatPath, reqListDir, reqReadFile:
+		reqStatPath, reqListDir, reqReadFile, reqWriteFile, reqFindTools, reqRunTool, reqStartTool:
 	}
 	return false
 }

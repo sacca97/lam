@@ -16,6 +16,7 @@ import (
 	"github.com/yuin/goldmark/extension"
 	east "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 // Markdown is laid out into positioned items in pixels, independent of the
@@ -395,7 +396,11 @@ func (b *mdBuilder) inline(n ast.Node, st mdWord, out *[]mdWord) {
 	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
 		switch c := c.(type) {
 		case *ast.Text:
-			b.splitWords(string(c.Segment.Value(b.src)), st, out)
+			t := c.Segment.Value(b.src)
+			if !c.IsRaw() { // \* and &amp; stand for a sign
+				t = util.ResolveEntityNames(util.ResolveNumericReferences(util.UnescapePunctuations(t)))
+			}
+			b.splitWords(string(t), st, out)
 			if c.HardLineBreak() {
 				*out = append(*out, mdWord{newline: true})
 			} else if c.SoftLineBreak() {

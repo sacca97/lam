@@ -13,8 +13,8 @@ func TestPreviewDocKinds(t *testing.T) {
 		kind       previewKind
 		lines      int
 	}{
-		{"/a.md", "# hi\r\nthere\r\n", previewMarkdown, 2},
-		{"/a.go", "package a\n", previewText, 1},
+		{"/a.md", "# hi\r\nthere\r\n", previewMarkdown, 3},
+		{"/a.go", "package a\n", previewText, 2},
 		{"/a", "\x7fELF\x00\x00", previewBinary, 0},
 		{"/a.txt", "", previewText, 1},
 	} {
